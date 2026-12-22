@@ -1,0 +1,299 @@
+"""估值提示词系统
+
+包含完整的估值方法论系统提示词、数据契约规范、用户提示词模板。
+这是整个系统估值质量的核心——所有方法论纪律都编码在此。
+"""
+
+import logging
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+# references 目录
+_REF_DIR = Path(__file__).parent / "references"
+
+# ================================================================
+#  系统提示词：估值方法论（五拍框架完整版）
+# ================================================================
+
+# ================================================================
+#  数据契约规范（输出 JSON 的结构定义）
+# ================================================================
+
+DATA_CONTRACT = """## 数据契约（输出 JSON 结构规范，20 个必填顶层字段）
+
+1. 基础：code、market(sh/sz)、symbol("sh"+代码)、name、dataTimestamp(YYYY-MM-DD)、shares(总股本/亿股)
+2. snapshot：price、marketCap(亿)、epsTTM、bps、netProfitTTM(亿)、equityParent(归母净资产/亿)、peTTM、pb、divYield(%)、epsFwd(自建基准情景下一年度EPS，非卖方一致预期)、dps、forwardNetProfit(自建基准情景下一年度归母净利/亿)、high52、low52、note
+3. fairRange：{low, high, lowCap, highCap, text, capText}。text 只写价格区间（如 "5.8 ~ 13.0 元"），禁止含"市值"；市值写 capText。
+4. buyLine：{zone(击球区上限), watch(偏低区上限), text(≤24字), watchText(≤24字), zoneNote(≤24字)}
+5. midPoint：数字（中间价格/中枢，不是对象）
+6. levels：{fairLow, fairHigh, watchLine, buyZone, midPoint}，须与 fairRange/buyLine/midPoint 一致，且 fairLow <= buyZone <= watchLine <= midPoint <= fairHigh
+7. zones：**必须恰好 4 个对象**（少一个都会被校验器判错），按顺序覆盖 击球区/偏低区/偏贵区/极端定价，min/max 与 levels 完全一致：
+   [{"min":0,"max":buyZone,"label":"击球区","tone":"green","conclusion":"现价 {price} 元处于击球区…（每条≥60字）","weighing":"…"},
+    {"min":buyZone,"max":watchLine,"label":"偏低区","tone":"blue","conclusion":"…","weighing":"…"},
+    {"min":watchLine,"max":fairHigh,"label":"偏贵区","tone":"amber","conclusion":"…","weighing":"…"},
+    {"min":fairHigh,"max":9999,"label":"极端定价","tone":"red","conclusion":"…","weighing":"…"}]
+   conclusion 与 weighing 每条≥60字，可含 {price}/{cap} 占位符
+8. traps：[{k,fact,meaning}] 至少 3 条；fact 必须引用具体数字/百分比
+9. segments：[{biz,fin,moat,anchor}] 至少 3 条；fin 必须写真实分部收入/毛利率等数字
+10. scenarios：{main:[{name,bear,base,bull}...], cross:[{name,bear,base,bull}] 至少2-3条公式文本, bearCap, baseCap, bullCap, note}；main 最后一行必须是 {"name":"归母口径加总","bear":..,"base":..,"bull":..,"total":true}；total 与 caps 由程序按分部之和自动对齐，你只需保证各分部数字合理
+11. peers：{names:[...], pe:[...], pb:[...], note, bullets:[...]}；names≥3（本股+至少2家真实同业）；pe/pb 全为数字禁null，长度=names长度；bullets≥3条；家数少须在 note 说明"稀缺/仅返回N家"
+12. marketPricing：字符串（不是对象），≥150字，可含 {cap}/{price}/{pe}/{peFwd}/{pb}/{divYield} 占位符；须含正向逻辑与反向风险
+13. triggers：[{t,confirm,falsify,action}] ≥2条（建议4-5条），至少2条能在下一份定期报告直接验证
+14. gaps：[{item,impact,verify}]（数据缺口逐条列出）
+15. footer：数据来源与免责声明字符串
+"""
+
+
+# ================================================================
+#  两阶段提示词系统
+# ================================================================
+
+# 阶段1: 深度分析（先思考再出 JSON）
+ANALYSIS_SYSTEM_PROMPT = """你是一位资深 A 股估值分析师。根据底座数据做深度估值：先简要文字推理，再输出严格符合数据契约的 JSON。
+
+## 方法论（五步，不可跳）
+1. 选锚：成熟价值 PE/股息率；成长 PE/PS/终局反推（按成功率折回）；景气周期 低PS/PB/吨利润；困境反转 净资产折扣；资源股 NAV/股息率/中枢利润；平台混合 必须 SOTP；高负债 真实PE=(市值+负债-现金-合同负债)/利润。
+2. 建假设：每个输入标注依据，区分事实与猜测；只用底座数据、公司公告与公开事实，禁止凭记忆编数字；数据不足写进 gaps。
+3. 算区间：bear/base/bull 三情景，逐行列式；bear=已兑现趋势线性外推，base=最可能，bull=成长兑现（默认概率20-30%）；终局反推须按成功率折回；"利润兑现×泡沫倍数"双重乐观不得入主情景。
+4. 分价格状态：按确定性打 10-40% 得击球区上限；四档=击球区/偏低区/偏贵区/极端定价；边界 fairLow<=buyZone<=watchLine<=midPoint<=fairHigh。
+5. 跟踪验证：量/价/利三类硬数据触发器≥2条，能在下一季报或定期报告直接验证。
+
+## 交叉验证（至少两条独立路径）
+分部加总之外换锚再算：PB×归母净资产、利润×PE、DCF/股息率反推、历史底部、NAV 等。
+- 多条路径差异 >30% 时，必须解释差异来源（品牌/ROIC/周期/资产质量/口径），fairRange 以中性或加权折中定价，不得直接取最低/最高一条路径当主区间；
+- 估值倍数须与行情 PE(TTM)、同业 PE/PB 中位数相互校准；偏离同业中位数 >50% 必须在 cross/gaps 说明理由；
+- 不一致禁止简单取平均，但也不能忽略其他路径代表的盈利或资产价值。
+
+## 必查口径坑
+归母 vs 扣非；少数股东权益占总权益>10% 必查并在 SOTP 加总后扣减；投资收益/资产减值/公允价值变动对单季利润的扰动；送转/增发/可转债导致的股本摊薄；区分成长与周期+期权；报百分比/PE 前先确认分母与口径。
+
+## 同业要求
+至少 3 家（本股+至少2家真实同业）；pe/pb 必须全为真实数字禁 null；亏损行业 PE 可为负但 PB 至少 2 家真实值；同业倍数只用于锚定取值相对位置，不直接套用。
+
+## 禁用词（任何字段值不得出现）
+雷雨季节、雷雨、GPT-5.5、模型、skill、组件、工具、调用、WorkBuddy、程序内、换到、复核、估值专家框架、选锚→建假设、选锚 → 建假设、触发器应尽量落到、低估可买、持有观望、观察区、观察线、追高赔率转差
+替代：其他权益工具→其他权益科目；光伏组件→光伏下游制品；盈利模型→盈利预测；复核→核对/验证。
+
+只输出一个 JSON 对象，不要任何其他文字。
+"""
+
+
+def load_reference_supplement(data_context: str) -> str:
+    """根据底座数据动态加载分析方法论文档片段
+
+    从 references/ 目录中提取与当前估值对象最相关的方法论指引，
+    注入用户提示词中，提升 LLM 分析深度。
+
+    选择逻辑：
+    - 始终加载：valuation-pricing（核心估值）、moat-quality（质地评估）
+    - 条件加载：根据行业/数据特征匹配
+
+    Returns:
+        格式化的方法论补充文本，或空字符串
+    """
+    if not _REF_DIR.exists():
+        return ""
+
+    parts = []
+    data_lower = data_context.lower()
+
+    # --- 始终加载的核心参考 ---
+    core_text = _extract_ref_sections("valuation-pricing.md")
+    if core_text:
+        parts.append("### 估值与定价方法论\n" + core_text)
+
+    moat_text = _extract_ref_sections("moat-quality.md")
+    if moat_text:
+        parts.append("### 护城河与质地评估\n" + moat_text)
+
+    # --- 根据数据特征条件加载 ---
+    has_dividend = "分红" in data_context and "每10股派" in data_context
+    has_fund_flow = "资金流向" in data_context and "主力净流入" in data_context
+    has_shareholder = "十大股东" in data_context
+    has_north = "北向资金" in data_context
+    is_cyclical = any(k in data_context for k in ["铝", "铜", "钢", "煤", "水泥", "化工", "造纸", "航运", "有色", "能源", "石油", "海运"])
+    is_growth = any(k in data_context for k in ["科技", "半导体", "芯片", "新能源", "锂电", "医药", "生物", "软件", "互联网", "AI"])
+
+    if has_dividend:
+        text = _extract_ref_sections("dividend-buyback.md")
+        if text:
+            parts.append("### 分红与回购分析\n" + text)
+
+    if has_fund_flow or has_north:
+        text = _extract_ref_sections("fund-flow.md")
+        if text:
+            parts.append("### 资金流向分析\n" + text)
+
+    if has_shareholder or has_north:
+        text = _extract_ref_sections("institutional-holding.md")
+        if text:
+            parts.append("### 机构持仓分析\n" + text)
+
+    if is_cyclical:
+        text = _extract_ref_sections("industry-chain.md")
+        if text:
+            parts.append("### 产业链分析\n" + text)
+        text2 = _extract_ref_sections("risk-stress.md")
+        if text2:
+            parts.append("### 风险与压力测试\n" + text2)
+
+    if is_growth:
+        text = _extract_ref_sections("quality-growth.md")
+        if text:
+            parts.append("### 成长股质量评估\n" + text)
+
+    # peer comparison 始终加载（因为同业是估值核心环节）
+    peer_text = _extract_ref_sections("peer-comparison.md")
+    if peer_text:
+        parts.append("### 同业比较方法论\n" + peer_text)
+
+    # earnings-review: 有财报数据时加载
+    if "利润表" in data_context or "利润" in data_context:
+        text = _extract_ref_sections("earnings-review.md")
+        if text:
+            parts.append("### 财报审阅方法论\n" + text)
+
+    if not parts:
+        return ""
+
+    header = "## 分析方法论补充指引（根据公司特征动态选取）\n"
+    header += "以下方法论来自专业投研框架，请在你的分析中应用这些分析步骤和避坑要点：\n\n"
+    return header + "\n\n".join(parts) + "\n"
+
+
+def _extract_ref_sections(filename: str, max_chars: int = 1200) -> str:
+    """从参考文档中提取核心章节（分析步骤 + 避坑），控制总长度
+
+    Args:
+        filename: references/ 下的文件名
+        max_chars: 最大提取字符数
+    """
+    filepath = _REF_DIR / filename
+    if not filepath.exists():
+        return ""
+
+    try:
+        text = filepath.read_text(encoding="utf-8")
+    except Exception as e:
+        logger.debug(f"读取参考文档失败 {filename}: {e}")
+        return ""
+
+    lines = text.split("\n")
+    result_lines = []
+    in_target = False
+    char_count = 0
+
+    for line in lines:
+        # 进入目标章节
+        if line.startswith("## 分析步骤") or line.startswith("### 分析步骤"):
+            in_target = True
+        elif line.startswith("## 避坑"):
+            in_target = True
+        elif line.startswith("## 核心目标"):
+            in_target = True
+        elif line.startswith("## ") and in_target:
+            # 遇到新的 ## 章节，停止
+            if not line.startswith("## 避坑"):
+                in_target = False
+
+        if in_target:
+            result_lines.append(line)
+            char_count += len(line)
+            if char_count >= max_chars:
+                result_lines.append("...(截断)")
+                break
+
+    return "\n".join(result_lines) if result_lines else ""
+
+
+def _load_author_case_doc(company_class: str, max_chars: int = 3000) -> str:
+    """按分类加载作者案例 few-shot 文档（references/author-cases/）"""
+    mapping = {
+        "C1_cycle_price": "c1-cycle-price.md",
+        "C2_high_debt": "c2-high-debt.md",
+        "C3_capacity_driven": "c3-capacity-driven.md",
+        "C4_dividend_stable": "c4-dividend-stable.md",
+        "C5_event_catalyst": "c5-event-catalyst.md",
+        "C6_sotp_mixed": "c6-sotp-mixed.md",
+        "C7_growth_endgame": "c7-growth-endgame.md",
+        "C8_bank": "c8-bank.md",
+    }
+    fname = mapping.get(company_class)
+    if not fname:
+        return ""
+    path = Path(__file__).parent / "references" / "author-cases" / fname
+    try:
+        text = path.read_text(encoding="utf-8")
+        return f"## 作者方法论案例（{company_class} 分类的实证依据，遵循其中的纪律）\n{text[:max_chars]}"
+    except Exception:
+        return ""
+
+
+def build_analysis_user_prompt(code: str, data_context: str, web_context: str = "", peers_context: str = "", reference_supplement: str = "", method_directives: str = "", company_class: str = "") -> str:
+    """构建阶段1的用户提示词（深度分析 + JSON 输出）
+
+    Args:
+        code: 股票代码
+        data_context: 底座数据文本
+        web_context: 网络搜索补充信息（可选）
+        peers_context: 同业数据（可选）
+        reference_supplement: 方法论补充指引（可选，由 load_reference_supplement 生成）
+        method_directives: 方法路由指令（可选，method_routing.build_directives 生成）
+        company_class: 分类 ID（可选，用于加载对应作者案例 few-shot）
+    """
+    parts = [f"请对以下公司进行完整的深度估值分析。\n\n{data_context}\n"]
+
+    if web_context:
+        parts.append(f"\n{web_context}\n")
+
+    if peers_context:
+        parts.append(f"\n【同业可比公司行情（实取）】\n{peers_context}\n")
+        parts.append("⚠️ 以上同业行情数据是实时获取的真实数据，你在 peers.pe/peers.pb 中必须直接使用这些数值，不可凭记忆编造。\n")
+
+    if reference_supplement:
+        parts.append(f"\n{reference_supplement}\n")
+
+    if method_directives:
+        parts.append(method_directives)
+        # 按分类追加作者案例 few-shot 全文
+        case_doc = _load_author_case_doc(company_class)
+        if case_doc:
+            parts.append(f"\n{case_doc}\n")
+
+    parts.append("""
+## 输出要求
+
+先简要写出推理过程（选锚理由、关键假设、三情景推导），再输出严格符合数据契约的 JSON 代码块（```json 开头）。
+
+### 数据使用纪律
+1. 底座数字为真实数据：traps/segments/scenarios/snapshot 优先使用精确数字，禁止用"约/推算/估计"替代已知值；没有精确数据时明确标注假设并写入 gaps。
+2. 有【主营构成（分部数据）】时，segments 必须引用真实分部收入/毛利率等；有同业行情时，peers.pe/pb 必须使用实取值，禁止凭记忆编造。
+3. 财务报表数字（归母净资产、少数股东权益、资产负债率、经营现金流等）必须在 traps.fact 中精确引用。
+4. 本系统不提供卖方一致预期、机构评级或目标价：严禁编造或引用"机构一致预期/券商目标价/覆盖机构数"。snapshot 的 epsFwd/forwardNetProfit 必须来自自建基准情景（用近5年年度历史、单季运行率、分部收入毛利率、行业供需与产能推导）；数据不足填 0 并在 gaps 说明；估值区间以自建三情景为准，不得把外部预测当公允价值锚。
+5. 数据契约关键约束见系统提示词；scenarios.main 分部之和由程序自动对齐，不必手算加总；禁用词不得出现在任何字段。
+
+### 质量标杆
+traps: {"k":"少数股东权益占比极高","fact":"2025年末归母净资产749亿，少数股东权益约476亿（占总权益39%）；合并利润中少数股东分走约131亿（占利润总额51%）。","meaning":"必须用归母口径估值；SOTP不轻易把少数股东资产全额计入。"}
+segments: {"biz":"原铝（核心）","fin":"2025收入1455.6亿（占60.4%），毛利率18.88%（+8.57pp）；产量808万吨（+6.2%），产能世界第一。","moat":"电解铝价格中枢上移+自备电降本","anchor":"按吨利润×产量×周期PE称重"}
+
+推理过程结束后，输出 JSON（以 ```json 开头）：
+""")
+    return "\n".join(parts)
+
+
+# ================================================================
+#  向后兼容（保留旧接口）
+# ================================================================
+
+SYSTEM_PROMPT = ANALYSIS_SYSTEM_PROMPT
+
+
+def build_user_prompt(code: str, data_context: str) -> str:
+    """向后兼容的旧接口"""
+    return build_analysis_user_prompt(code, data_context)
+
+
+def build_full_system_prompt() -> str:
+    """构建完整系统提示词"""
+    return ANALYSIS_SYSTEM_PROMPT + "\n\n" + DATA_CONTRACT

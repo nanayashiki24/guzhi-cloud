@@ -1,0 +1,821 @@
+"""批量估值运行器
+
+支持：
+- 单只估值
+- 批量估值（并行波次）
+- 进度恢复（基于 run 文件）
+- 失败重试
+"""
+
+import json
+import re
+import time
+import logging
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Optional
+
+from .config import AppConfig
+from .data_sources import DataFetcher
+from .llm_client import LLMClient
+from .prompts import build_full_system_prompt, build_analysis_user_prompt, load_reference_supplement
+from .validator import Validator, ValidationResult
+from .output_manager import OutputManager
+from .utils import normalize_code, market_of, symbol_of, now_iso_local
+
+logger = logging.getLogger(__name__)
+
+
+class ValuationEngine:
+    """单股估值引擎"""
+
+    def __init__(self, config: AppConfig):
+        self.config = config
+
+        self.fetcher = DataFetcher(timeout=config.data.timeout)
+        self.llm = LLMClient(config.llm)
+        self.validator = Validator()  # 分类专属校验在 value_single 内按股重建
+        self.output = OutputManager(
+            config.resolve_output_dir(),
+            config.resolve_assets_dir()
+        )
+        self.system_prompt = build_full_system_prompt()
+
+    def _prevalidate_fix(self, data: dict, code: str) -> list:
+        """写盘前的确定性校正（不改分析结论，只修算术自洽）。
+
+        2026-11-07 新增：把「LLM 必须自己算对」的结构约束改为程序保证——
+          1. scenarios.main 的 total 行 = 各分部之和（原规则要 LLM 心算 ±10%，
+             gpt-6-luna 频繁算错并触发无意义修复轮）；
+          2. scenarios.bearCap/baseCap/bullCap 与 total 行对齐（同一数据两套值）。
+        返回修改说明列表（空=无修改）。
+        """
+        notes = []
+        try:
+            # 2026-11-07 追加：levels 单调链预校正（最高频返工源，实测占比 >40%）。
+            # 报错形态总是「buyZone 略低于 fairLow」这类 0.1~0.2 元的轻微越界，
+            # 但每触发一次就要 LLM 重生成整份 9000 字报告（~90s），3 轮即 4.5 分钟，
+            # 且最终仍由确定性矫正兜底——纯浪费。这里提前按单调链夹逼修正，
+            # 语义保持（buyZone 不得低于 fairLow，midPoint 不得低于 watchLine）。
+            lv0 = data.get("levels")
+            if isinstance(lv0, dict):
+                try:
+                    lo0 = float(lv0.get("fairLow") or 0)
+                    hi0 = float(lv0.get("fairHigh") or 0)
+                    bz0 = float(lv0.get("buyZone") or 0)
+                    wl0 = float(lv0.get("watchLine") or 0)
+                    mp0 = float(lv0.get("midPoint") or 0)
+                    if lo0 > 0 and hi0 > lo0:
+                        nb = min(max(bz0, lo0), hi0)
+                        nw = min(max(wl0, nb), hi0)
+                        nm = min(max(mp0, nw), hi0)
+                        if (abs(nb - bz0) > 1e-9 or abs(nw - wl0) > 1e-9
+                                or abs(nm - mp0) > 1e-9):
+                            lv0["buyZone"], lv0["watchLine"], lv0["midPoint"] = nb, nw, nm
+                            data["midPoint"] = nm
+                            bl0 = data.get("buyLine")
+                            if isinstance(bl0, dict):
+                                bl0["zone"], bl0["watch"] = nb, nw
+                                bl0["text"] = "≤ " + str(nb) + " 元"
+                            zones0 = data.get("zones")
+                            if isinstance(zones0, list) and len(zones0) == 4:
+                                for z, (mn, mx) in zip(zones0,
+                                                       [(0, nb), (nb, nw), (nw, hi0), (hi0, 9999)]):
+                                    if isinstance(z, dict):
+                                        z["min"], z["max"] = mn, mx
+                            notes.append("levels 单调链夹逼 buyZone " + str(bz0) + "->" + str(nb)
+                                         + " / watch " + str(wl0) + "->" + str(nw)
+                                         + " / mid " + str(mp0) + "->" + str(nm))
+                except (TypeError, ValueError):
+                    pass
+
+            sc = data.get("scenarios")
+            if not isinstance(sc, dict):
+                return notes
+            rows = sc.get("main")
+            if not isinstance(rows, list):
+                return notes
+            total_row = None
+            segs = []
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                if r.get("total") is True:
+                    total_row = r
+                else:
+                    segs.append(r)
+            if total_row is None or not segs:
+                return notes
+            for key in ("bear", "base", "bull"):
+                vals = [r.get(key) for r in segs if isinstance(r.get(key), (int, float))]
+                if not vals:
+                    continue
+                ssum = round(sum(vals), 2)
+                cur = total_row.get(key)
+                if not isinstance(cur, (int, float)) or abs(ssum - cur) > max(abs(ssum) * 0.02, 0.5):
+                    total_row[key] = ssum
+                    notes.append("total." + key + " " + str(cur) + "->" + str(ssum) + "(=分部之和)")
+            for cap_key, row_key in (("bearCap", "bear"), ("baseCap", "base"), ("bullCap", "bull")):
+                tv = total_row.get(row_key)
+                if isinstance(tv, (int, float)):
+                    cv = sc.get(cap_key)
+                    if not isinstance(cv, (int, float)) or abs(cv - tv) > 0.01:
+                        sc[cap_key] = tv
+                        notes.append(cap_key + " " + str(cv) + "->" + str(tv) + "(对齐 total)")
+
+            # 2026-11-07 追加：用 fairRange.lowCap/highCap 作市值权威锚。
+            # 实测 000936/000952：LLM 的分部与 caps 同源出错（480 亿 vs 应 31 亿），
+            # 但 fairRange.lowCap/highCap 往往是对的（它由模型从股价×股本反推）。
+            # 若 caps 与 lowCap/highCap 差 >3 倍，判定市值量级错误 → 整表按比例缩放。
+            fr_anchor0 = data.get("fairRange")
+            if isinstance(fr_anchor0, dict):
+                a_lo, a_hi = fr_anchor0.get("lowCap"), fr_anchor0.get("highCap")
+                cur_lo, cur_hi = sc.get("bearCap"), sc.get("bullCap")
+                if (isinstance(a_lo, (int, float)) and a_lo > 0
+                        and isinstance(cur_lo, (int, float)) and cur_lo > 0):
+                    r_lo = cur_lo / a_lo
+                    if r_lo > 3 or r_lo < 1 / 3:
+                        scale0 = a_lo / cur_lo
+                        for r0 in [total_row] + segs:
+                            for k0 in ("bear", "base", "bull"):
+                                v0 = r0.get(k0)
+                                if isinstance(v0, (int, float)) and v0 != 0:
+                                    r0[k0] = round(v0 * scale0, 2)
+                        for ck0 in ("bearCap", "baseCap", "bullCap"):
+                            v0 = sc.get(ck0)
+                            if isinstance(v0, (int, float)):
+                                sc[ck0] = round(v0 * scale0, 2)
+                        notes.append("caps 按 lowCap 缩放 x" + ("%.4f" % scale0)
+                                     + "(bearCap " + str(cur_lo) + "->" + str(sc.get("bearCap")) + ")")
+                        # 对齐到锚点（消除四舍五入残差）
+                        if isinstance(a_hi, (int, float)) and a_hi > 0:
+                            sc["bearCap"], sc["bullCap"] = a_lo, a_hi
+                            mid_cap = round((a_lo + a_hi) / 2, 1)
+                            sc["baseCap"] = mid_cap
+                            # total 行同步（保持 = 分部之和的同时贴近锚点）
+                            for k0, target in (("bear", a_lo), ("base", mid_cap), ("bull", a_hi)):
+                                vals0 = [r0.get(k0) for r0 in segs if isinstance(r0.get(k0), (int, float))]
+                                if vals0:
+                                    need0 = target / sum(vals0) if sum(vals0) else 1
+                                    for r0 in segs:
+                                        v0 = r0.get(k0)
+                                        if isinstance(v0, (int, float)) and v0 != 0:
+                                            r0[k0] = round(v0 * need0, 2)
+                                    total_row[k0] = round(sum(r0.get(k0, 0) for r0 in segs
+                                                              if isinstance(r0.get(k0), (int, float))), 2)
+                            notes.append("caps 锚定 lowCap/highCap 并对齐分部")
+
+            # 2026-11-07 单位一致性校验（000881 事故）：LLM 偶发把整个 scenarios.main
+            # 按「千万元」而非「亿元」出数（分部 3000 而 fairRange.lowCap 只有 37.8）。
+            # 用 fairRange.lowCap/highCap 做锚（这两值来自模型自己的股价区间换算，
+            # 与 snapshot 现价同量级，可信度最高）；若 total 与它们差 >10 倍，判定
+            # 单位错误，整表按比例缩放后重算。
+            fr_anchor = data.get("fairRange") if isinstance(data.get("fairRange"), dict) else {}
+            cap_lo, cap_hi = fr_anchor.get("lowCap"), fr_anchor.get("highCap")
+            t_bear = total_row.get("bear")
+            if (isinstance(cap_lo, (int, float)) and cap_lo > 0
+                    and isinstance(t_bear, (int, float)) and t_bear > 0):
+                ratio = t_bear / cap_lo
+                if ratio > 10 or ratio < 0.1:
+                    scale = cap_lo / t_bear
+                    scaled = []
+                    for r in [total_row] + segs:
+                        for k in ("bear", "base", "bull"):
+                            v = r.get(k)
+                            if isinstance(v, (int, float)) and v != 0:
+                                r[k] = round(v * scale, 2)
+                        scaled.append(r)
+                    notes.append("scenarios 整体缩放 x" + ("%.4f" % scale)
+                                 + "(单位不一致：total.bear=" + str(t_bear)
+                                 + " vs fairRange.lowCap=" + str(cap_lo) + ")")
+                    # 缩放后按 cap_hi/cap_lo 微调，使 bull 与 highCap 对齐
+                    if isinstance(cap_hi, (int, float)) and cap_hi > 0:
+                        ssum_bull = round(sum(r.get("bull", 0) for r in segs
+                                              if isinstance(r.get("bull"), (int, float))), 2)
+                        if ssum_bull > 0 and abs(ssum_bull - cap_hi) / cap_hi > 0.15:
+                            f2 = cap_hi / ssum_bull
+                            for r in [total_row] + segs:
+                                v = r.get("bull")
+                                if isinstance(v, (int, float)) and v != 0:
+                                    r["bull"] = round(v * f2, 2)
+                            notes.append("bull 再对齐 highCap x%.4f" % f2)
+                    # 重算 total = 分部之和，caps 跟随
+                    for k in ("bear", "base", "bull"):
+                        vals = [r.get(k) for r in segs if isinstance(r.get(k), (int, float))]
+                        if vals:
+                            total_row[k] = round(sum(vals), 2)
+                            sc[k + "Cap"] = total_row[k]
+
+            # 2026-11-07 追加：fairRange（股价）与 cap/总股本 换算自洽。
+            # 同样是「让 LLM 做算术」的返工源：模型给的股价区间常与自己给的
+            # 情景市值对不上（实测 000881：low=4.02 元 vs 28亿/9.45亿股=3元）。
+            # 股本与市值都是确定的，直接由程序重算股价区间，并联动 levels/zones。
+            shares = data.get("shares")
+            fr = data.get("fairRange")
+            bear, bull = sc.get("bearCap"), sc.get("bullCap")
+            if (isinstance(shares, (int, float)) and shares > 0
+                    and isinstance(fr, dict)
+                    and isinstance(bear, (int, float)) and isinstance(bull, (int, float))
+                    and bear > 0 and bull > 0):
+                new_low = round(bear / shares, 2)
+                new_high = round(bull / shares, 2)
+                old_low, old_high = fr.get("low"), fr.get("high")
+                # 2026-11-07 安全护栏（血泪教训）：必须先验证「cap/股本」算出的股价
+                # 落在合理量级，才允许覆盖。实测 000881 曾把 4.0~9.5 元覆盖成
+                # 317~1047 元 —— 原因是该股 LLM 给的 shares 单位不是「亿股」而是
+                # 「股」（或市值单位不是亿元），除出来放大 100 倍。宁可保留 LLM 的
+                # 数字交给校验器报错（会触发修复轮），也绝不能写入量级错误的数据。
+                plausible = False
+                # 分支 A：LLM 压根没给（None/0）→ 程序的 cap/股本 就是唯一正确答案，
+                # 直接采用。原实现把这种情况也判为「量级不符」放弃，导致 000581/
+                # 002690/301031 白白浪费修复轮（2026-11-08 夜间统计 15 次拦截中
+                # 有 3 次是这类误判）。
+                if not isinstance(old_low, (int, float)) or old_low <= 0 \
+                        or not isinstance(old_high, (int, float)) or old_high <= 0:
+                    plausible = True
+                elif 0.2 <= new_low / old_low <= 5.0 and 0.2 <= new_high / old_high <= 5.0:
+                    plausible = True
+                elif (1.0 / 15) <= (new_low / old_low) <= 15 or (1.0 / 15) <= (new_high / old_high) <= 15:
+                    # 分支 B：量级差在 15 倍以内（常见 10 倍，LLM 把「元」当「角」或
+                    # 股本按百万股算）——这是可判定的单位漂移，按最接近的 10 的幂
+                    # 归一后采用，而不是放弃（放弃要浪费 1~3 轮修复，每轮 ~90s）。
+                    for pow10 in (10, 100):
+                        lo_r = (new_low / pow10) / old_low if old_low else 0
+                        hi_r = (new_high / pow10) / old_high if old_high else 0
+                        if 0.5 <= lo_r <= 2.0 and 0.5 <= hi_r <= 2.0:
+                            new_low = round(new_low / pow10, 2)
+                            new_high = round(new_high / pow10, 2)
+                            plausible = True
+                            notes.append("fairRange 按 1/" + str(pow10) + " 归一（检测到单位漂移）")
+                            break
+                if not plausible:
+                    logger.warning(
+                        f"[{code}] 预校正跳过 fairRange 重算：cap/股本="
+                        f"{new_low}~{new_high} 与 LLM 给的 {old_low}~{old_high} 量级不符"
+                        f"（疑似 shares/cap 单位不一致），保留原值交校验器判断")
+                drift = False
+                for old_v, new_v in ((old_low, new_low), (old_high, new_high)):
+                    if not isinstance(old_v, (int, float)) or old_v <= 0:
+                        drift = True
+                    elif abs(old_v - new_v) / old_v > 0.05:
+                        drift = True
+                if drift and plausible:
+                    fr["low"], fr["high"] = new_low, new_high
+                    fr["text"] = str(new_low) + " ~ " + str(new_high) + " 元"
+                    notes.append("fairRange " + str(old_low) + "~" + str(old_high)
+                                 + " -> " + str(new_low) + "~" + str(new_high)
+                                 + "(=cap/股本)")
+                    # 联动 levels/zones（保持单调，避免再触发 R7）
+                    lv = data.get("levels")
+                    if isinstance(lv, dict):
+                        span = new_high - new_low
+                        lv["fairLow"], lv["fairHigh"] = new_low, new_high
+                        buy_z = round(new_low + span * 0.30, 2)
+                        watch = round(new_low + span * 0.55, 2)
+                        mid = round(new_low + span * 0.60, 2)
+                        lv["buyZone"], lv["watchLine"], lv["midPoint"] = buy_z, watch, mid
+                        data["midPoint"] = mid
+                        bl = data.get("buyLine")
+                        if isinstance(bl, dict):
+                            bl["zone"], bl["watch"] = buy_z, watch
+                            bl["text"] = "≤ " + str(buy_z) + " 元"
+                        zones = data.get("zones")
+                        if isinstance(zones, list) and len(zones) == 4:
+                            bounds = [(0, buy_z), (buy_z, watch), (watch, new_high), (new_high, 9999)]
+                            for z, (mn, mx) in zip(zones, bounds):
+                                if isinstance(z, dict):
+                                    z["min"], z["max"] = mn, mx
+                        notes.append("levels/zones 已按新区间重排")
+        except Exception as e:
+            logger.debug(f"[{code}] 预校正异常（跳过）: {e}")
+        return notes
+
+    def value_single(self, code: str, auto_fix: bool = True, prep: dict | None = None) -> tuple[bool, dict, list[str]]:
+        """对单只股票执行完整估值
+
+        流程:
+        1. 获取底座数据（行情/财务/分红/研报）
+        2. 网络搜索补充信息（年报分部/同业/事件）
+        3. 获取同业可比公司行情
+        4. LLM 深度估值分析 → JSON
+        5. 四重校验
+        6. 写入文件
+
+        Returns:
+            (success, data_dict, error_list)
+        """
+        code = normalize_code(code)
+        errors = []
+
+        # 2026-11-09 优化：本轮重试时复用底座数据，跳过 Step 1~3。
+        # 实测 LLM 网关抖动导致的重试若从 Step 1 重跑，每只要多花 20-60s
+        # 重新拉行情/深度数据/同业（603858 曾因此单只耗时 63 分钟）。
+        _use_prep = bool(prep and prep.get("raw_data"))
+        if _use_prep:
+            raw_data = prep["raw_data"]
+            data_context = prep.get("data_context", "")
+            web_context = prep.get("web_context", "")
+            peers_context = prep.get("peers_context", "")
+            name = prep.get("name", "")
+            logger.info(f"[{code}] 复用底座缓存（跳过 Step 1~3），直接重跑 LLM")
+        else:
+            # Step 1: 获取底座数据
+            logger.info(f"[{code}] Step 1: 获取底座数据...")
+            try:
+                raw_data = self.fetcher.fetch_all(code)
+            except Exception as e:
+                msg = f"数据获取失败: {e}"
+                logger.error(f"[{code}] {msg}")
+                return False, {}, [msg]
+
+            data_context = self.fetcher.format_data_context(raw_data)
+            web_context = ""
+            name = raw_data.get("name", "")
+
+            # Step 2: 同业可比公司（F9 前瞻 + 行情）
+            peers_context = ""
+            peer_data = []
+            try:
+                peer_codes = self.fetcher.get_peer_codes(code)
+                if peer_codes:
+                    logger.info(f"[{code}] Step 2: 获取 {len(peer_codes)} 家同业行情...")
+                    peer_data = self.fetcher.fetch_peers(peer_codes)
+                    if peer_data:
+                        peers_context = self.fetcher.format_peers_context(peer_data, code=code)
+                        logger.info(f"[{code}] 获取到 {len(peer_data)} 家同业数据")
+            except Exception as e:
+                logger.warning(f"[{code}] 同业行情获取失败: {e}")
+
+        # Step 4: LLM 深度估值分析
+        logger.info(f"[{code}] Step 4: LLM 深度估值分析...")
+
+        # 方法路由：公司分类 + 硬规则指令 + few-shot（雷雨季节方法论，可配置关闭）
+        method_directives = ""
+        company_class = ""
+        if getattr(self.config, "method_routing", None) and self.config.method_routing.enabled:
+            try:
+                from .method_routing import route
+                classification, method_directives = route(raw_data)
+                company_class = classification["company_class"]
+                logger.info(f"[{code}] 方法路由: {classification['class_name']}"
+                            f"（{classification['evidence'][:40]}）")
+            except Exception as e:
+                logger.warning(f"[{code}] 方法路由失败（退回通用框架）: {e}")
+
+        # 动态加载分析方法论文档
+        reference_supplement = load_reference_supplement(data_context)
+        if reference_supplement:
+            logger.info(f"[{code}] 已加载方法论补充指引 ({len(reference_supplement)} 字符)")
+
+        user_prompt = build_analysis_user_prompt(
+            code, data_context, web_context, peers_context, reference_supplement,
+            method_directives=method_directives, company_class=company_class,
+        )
+
+        # 2026-11-09 优化：修复轮 2→1。实测返工率仅 5.6%，且失败的多是算术类
+        # （已由预校正+确定性矫正接管），第 2 轮 LLM 修复的边际收益很低却要
+        # 多花 ~140s。改为 1 轮修复 → 不行就进确定性矫正兜底。
+        max_attempts = 1 + (1 if auto_fix else 0)  # 初始 + 最多1次修复
+        valuation_data = None
+
+        for attempt in range(1, max_attempts + 1):
+            try:
+                if attempt > 1:
+                    logger.info(f"[{code}] 估值修复第 {attempt - 1} 次...")
+                    # 把上次错误加入提示词
+                    fix_prompt = user_prompt + "\n\n## 上次校验错误（必须修正）\n" + "\n".join(f"- {e}" for e in errors)
+                    valuation_data = self.llm.chat_json(self.system_prompt, fix_prompt)
+                else:
+                    valuation_data = self.llm.chat_json(self.system_prompt, user_prompt)
+            except Exception as e:
+                msg = f"LLM 分析失败: {e}"
+                logger.error(f"[{code}] {msg}")
+                errors.append(msg)
+                continue
+
+            # 2026-11-07 流程优化：LLM 输出后立即做可确定性修复的算术校正
+            # （分部加总 total、cap 对齐），再进校验。根因：要求 LLM 手算
+            # 分部加总与 total 精确一致本质是要求模型做算术，必然出错；
+            # 修复轮只是让它再算一遍，属纯返工。程序算准则一次通过。
+            if valuation_data is not None:
+                _autofix = self._prevalidate_fix(valuation_data, code)
+                if _autofix:
+                    logger.info(f"[{code}] 预校正: " + "; ".join(_autofix[:3]))
+
+            # Step 5: 校验
+            logger.info(f"[{code}] Step 5: 质量校验...")
+            # 带分类重建校验器（触发 C1/C2 等专属数值规则）
+            validator = Validator(method_class=company_class or None)
+            result = validator.validate_json(valuation_data, code)
+
+            if result.ok:
+                logger.info(f"[{code}] 校验通过 ✓")
+                break
+            else:
+                errors = result.errors
+                logger.warning(f"[{code}] 校验失败 (attempt {attempt}): {len(errors)} 个错误")
+                for e in errors[:5]:
+                    logger.warning(f"  - {e}")
+                if attempt >= max_attempts:
+                    logger.error(f"[{code}] 校验在 {max_attempts} 次尝试后仍未通过")
+                    break
+
+        # 2026-11-01 兜底：修复循环耗尽后，用 research/fix_consistency 的确定性
+        # 矫正（R1 fairRange 换算 / R7 乱序链修正 / R5 zones 重建——9/2 大扫除
+        # 536 只验证的既定模式）做最后一次数学修复；仍不过才真正失败。
+        # 背景：gpt-6-luna 对个别股票反复输出 midPoint<watchLine 的排序违规，
+        # LLM 修复轮纠不动，但数学矫正可无损 salvage。
+        if valuation_data is not None and not result.ok:
+            try:
+                from .fix_consistency import fix as _fix_consistency
+                changed, fixlog = _fix_consistency(valuation_data)
+                if changed:
+                    logger.info(f"[{code}] 确定性矫正: {'; '.join(fixlog[:4])}")
+                    validator = Validator(method_class=company_class or None)
+                    result = validator.validate_json(valuation_data, code)
+                    if result.ok:
+                        logger.info(f"[{code}] 确定性矫正后校验通过 ✓（LLM 排序违规已数学修正）")
+                        errors = []
+            except Exception as e:
+                logger.warning(f"[{code}] 确定性矫正失败（维持原判定）: {e}")
+
+        if valuation_data is None or not result.ok:
+            if prep is not None:
+                prep.update({
+                    "raw_data": raw_data,
+                    "data_context": data_context,
+                    "web_context": web_context,
+                    "peers_context": peers_context,
+                    "name": name,
+                })
+            return False, valuation_data or {}, errors
+
+        # 2026-11-09 修复 dataTimestamp 由 LLM 自由填写导致的问题：实测 8 只落盘
+        # 出现未来日期（2026-11-10 ~ 11-17，而当时是 11-09），会让读者以为数据
+        # 更新到了未来，也让事件重估的「事件日期 > 估值日期」判定失真。
+        # 数据日期应等于本次实际取数日期（行情快照日），由程序强制覆写。
+        try:
+            import datetime as _dts
+            _real = _dts.date.today().isoformat()
+            _got = str(valuation_data.get("dataTimestamp") or "")[:10]
+            _bad = False
+            try:
+                _gd = _dts.date.fromisoformat(_got)
+                # 未来日期、或早于 30 天（明显陈旧）都视为违规
+                _bad = _gd > _dts.date.today() or (_dts.date.today() - _gd).days > 30
+            except ValueError:
+                _bad = True
+            if _bad:
+                valuation_data["dataTimestamp"] = _real
+                logger.warning(f"[{code}] dataTimestamp 非法({_got}) → 已修正为 {_real}")
+                _g = valuation_data.get("gaps")
+                if not isinstance(_g, list):
+                    _g = []
+                    valuation_data["gaps"] = _g
+                if not any(isinstance(x, dict) and "数据日期" in str(x.get("item", "")) for x in _g):
+                    _g.append({
+                        "item": "数据日期由系统修正",
+                        "impact": f"原 dataTimestamp={_got or '空'} 非法（未来/过旧/格式错），"
+                                  f"已按实际取数日 {_real} 覆写",
+                        "verify": "以 snapshot 行情与财报期次为准复核",
+                    })
+        except Exception as _e:
+            logger.debug(f"[{code}] dataTimestamp 校验失败: {_e}")
+
+        # 2026-11-08 产出层数据缺失保护：行情拿不到时，快照价/市值/PB 会是 0
+        # 或空，但模型和前端都不会提示（实测 301392/000061 落盘出现"现价 0"）。
+        # 这里不依赖模型是否听话，直接补一条 gaps 记录，并在 snapshot.note 打标，
+        # 保证读者一眼能看出「这不是真实行情，是数据缺失」。
+        try:
+            q = (raw_data or {}).get("quote") or {}
+            _p = q.get("price")
+            # 2026-11-08 加严：price 为 None 或 0 都算缺失（原只判 falsy，
+            # 但 0 在 JSON 里是合法数字，模型可能把 0 当真实价继续算）。
+            _missing = _p is None or (isinstance(_p, (int, float)) and _p <= 0) or _p == ""
+            if _missing:
+                snap = valuation_data.get("snapshot")
+                if isinstance(snap, dict):
+                    snap["note"] = ("⚠️ 实时行情缺失：现价/市值/PB 均未经行情源确认，"
+                                    "仅供结构性参考 | " + str(snap.get("note") or ""))[:200]
+                    # 把 0 改成 None：0 会被读者当真实值，None 才是"无数据"的语义
+                    for _k in ("price", "marketCap", "pb", "peTTM", "divYield", "bps",
+                               "epsTTM", "epsFwd", "high52", "low52"):
+                        if snap.get(_k) == 0:
+                            snap[_k] = None
+                gaps = valuation_data.get("gaps")
+                if not isinstance(gaps, list):
+                    gaps = []
+                    valuation_data["gaps"] = gaps
+                tag = "实时行情缺失"
+                if not any(isinstance(g, dict) and tag in str(g.get("item", "")) for g in gaps):
+                    gaps.append({
+                        "item": "实时行情缺失（数据源未返回价格）",
+                        "impact": "现价、市值、PB、股息率均不可用，"
+                                  "四档分区判断与安全边际测算缺少价格锚点",
+                        "verify": "行情源恢复后重跑；或人工以交易所收盘价核验后修正 snapshot",
+                    })
+                logger.warning(f"[{code}] 行情缺失：gaps 已补标，snapshot 0 值已改 null")
+        except Exception as e:
+            logger.debug(f"[{code}] 行情缺失标注失败: {e}")
+
+        # Step 6: 写入文件
+        logger.info(f"[{code}] Step 6: 写入数据文件...")
+        self.output.write_data_js(code, valuation_data)
+        self.output.update_manifest(
+            code,
+            name=valuation_data.get("name", raw_data.get("name", "")),
+            market=valuation_data.get("market", market_of(code))
+        )
+
+        # 把本次的底座产物写进 prep（供本轮重试复用，省去 Step 1~3）
+        if prep is not None:
+            prep.update({
+                "raw_data": raw_data,
+                "data_context": data_context,
+                "web_context": web_context,
+                "peers_context": peers_context,
+                "name": name,
+            })
+        return True, valuation_data, []
+
+
+class BatchRunner:
+    """批量估值运行器"""
+
+    def __init__(self, config: AppConfig):
+        self.config = config
+        self.engine = ValuationEngine(config)
+        self.output = self.engine.output
+
+    def _refresh_api_json(self) -> None:
+        """刷新对外 API JSON（guzhi.json），失败不影响估值"""
+        try:
+            import importlib.util as _ilu
+            _p = self.config.project_root / "scripts" / "gen_api_json.py"
+            _spec = _ilu.spec_from_file_location("gen_api_json", _p)
+            _mod = _ilu.module_from_spec(_spec)
+            _spec.loader.exec_module(_mod)
+            dest = _mod.generate()
+            logger.info(f"[api] guzhi.json 已更新 -> {dest.parent.name}/{dest.name}")
+        except Exception as e:
+            logger.debug(f"[api] guzhi.json 刷新失败: {e}")
+
+    def _deploy_if_enabled(self, force: bool = False) -> None:
+        """估值完成后按配置自动部署到 Cloudflare Pages（失败不阻断）
+
+        脚本优先级：nas/cf_upload.py（纯 Python，NAS/ARM）> deploy_cf_pages.py（wrangler，PC）
+        """
+        if not self.config.output.deploy_cf_pages:
+            return
+        try:
+            import subprocess
+            import sys as _sys
+            deploy_script = None
+            for cand in ("scripts/cf_upload.py",):
+                p = self.config.project_root / cand
+                if p.exists():
+                    deploy_script = p
+                    break
+            if not deploy_script:
+                logger.warning("[deploy] 未找到部署脚本（nas/cf_upload.py 或 deploy_cf_pages.py），跳过")
+                return
+            cmd = [_sys.executable, "-X", "utf8", str(deploy_script)]
+            if deploy_script.name == "cf_upload.py":
+                cmd += ["--force", "--branch", "main"]
+                import os as _os
+                proj = _os.environ.get("CF_PAGES_PROJECT", "").strip()
+                if proj:
+                    cmd += ["--project", proj]
+            elif force:
+                cmd.append("--force")
+            logger.info(f"[deploy] 推送 CF Pages（{deploy_script.name}）...")
+            result = subprocess.run(cmd, cwd=str(self.config.project_root), timeout=600)
+            if result.returncode == 0:
+                logger.info("[deploy] ✅ 已推送到 Cloudflare Pages")
+            else:
+                logger.warning(f"[deploy] 部署退出码 {result.returncode}（不影响本地产出）")
+        except Exception as e:
+            logger.warning(f"[deploy] 自动部署失败（不影响本地产出）: {e}")
+
+    def run_single(self, code: str) -> bool:
+        """运行单只估值"""
+        code = normalize_code(code)
+
+        # 复制模板
+        if self.config.output.copy_templates:
+            self.output.copy_templates()
+
+        # 执行估值
+        success, data, errors = self.engine.value_single(code)
+
+        if success:
+            # 单股模式：落盘即刷扫描索引（批量模式在波次收尾统一刷，见 run_batch）
+            try:
+                self.output.generate_scan_index()
+                self._refresh_api_json()
+            except Exception as e:
+                logger.debug(f"scan-index/api 刷新失败（不影响）: {e}")
+            print(f"\n{'='*60}")
+            print(f"✓ 估值完成: {data.get('name', '')}({code})")
+            print(f"  合理区间: {data.get('fairRange', {}).get('text', 'N/A')}")
+            levels = data.get('levels', {})
+            print(f"  击球区上限: {levels.get('buyZone', 'N/A')} 元")
+            print(f"  偏低区上限: {levels.get('watchLine', 'N/A')} 元")
+            print(f"  中枢: {data.get('midPoint', 'N/A')} 元")
+            print(f"  输出: {self.output.data_dir / f'{code}.js'}")
+            print(f"  查看: guzhi.html?stock={code}")
+            print(f"{'='*60}")
+            self._deploy_if_enabled()
+            return True
+        else:
+            print(f"\n✗ 估值失败: {code}")
+            for e in errors[:10]:
+                print(f"  - {e}")
+            return False
+
+    def run_batch(
+        self,
+        codes: list[str],
+        label: str = "",
+        resume_run_id: Optional[str] = None,
+    ) -> bool:
+        """运行批量估值
+
+        Args:
+            codes: 股票代码列表
+            label: 批量标识
+            resume_run_id: 恢复已有 run（传入 runId）
+        """
+        codes = [normalize_code(c) for c in codes]
+        codes = list(dict.fromkeys(codes))  # 去重保序
+
+        if len(codes) < 2:
+            return self.run_single(codes[0])
+
+        # 复制模板
+        if self.config.output.copy_templates:
+            self.output.copy_templates()
+
+        # 创建或恢复 run
+        if resume_run_id:
+            run = self.output.load_run(resume_run_id)
+            if run is None:
+                logger.error(f"找不到 run 文件: {resume_run_id}")
+                return False
+            logger.info(f"恢复 run: {run['runId']}")
+        else:
+            run = self.output.create_run(codes, label)
+
+        wave_size = self.config.batch.wave_size
+        max_retries = self.config.batch.max_retries
+
+        # 计算未完成
+        missing = self.output.get_missing_codes(run)
+        total = len(run["targetCodes"])
+        completed = total - len(missing)
+
+        print(f"\n批量估值: {total} 只, 已完成 {completed}, 待处理 {len(missing)}")
+        print(f"Run ID: {run['runId']}")
+        print(f"并行波次: 每波 {wave_size} 只")
+        print(f"{'='*60}")
+
+        wave_num = 0
+        while missing:
+            # 2026-11-17 熔断：上一波若触发熔断（网关整站故障），立刻停止整批，
+            # 不再继续处理剩余几百只，把进度留在 run 文件等人工处理后续跑。
+            try:
+                from .llm_breaker import is_tripped, stats as _bstats
+                if is_tripped():
+                    print(f"\n⛔ LLM 熔断已触发（{_bstats()}），停止本批。"
+                          f"剩余 {len(missing)} 只留待恢复后续跑。")
+                    logger.error(f"LLM 熔断触发，提前结束批次；剩余 {len(missing)} 只")
+                    self.output.save_run(run)
+                    return False
+            except Exception:
+                pass
+
+            wave_num += 1
+            wave_codes = missing[:wave_size]
+            missing = missing[wave_size:]
+
+            print(f"\n--- 波次 {wave_num}: {', '.join(wave_codes)} ---")
+
+            # 并行执行波次
+            wave_results = self._run_wave(wave_codes, run, wave_num)
+
+            # 处理失败：串行重试
+            for code, success, data, errors in wave_results:
+                if success:
+                    run["completedCodes"].append(code)
+                    if code in run.get("failedCodes", []):
+                        run["failedCodes"].remove(code)
+                    print(f"  ✓ {code} {data.get('name', '')} 完成")
+                else:
+                    # 串行重试（2026-11-09：复用底座缓存，不从 Step 1 重跑）
+                    retried = False
+                    _prep = {}
+                    for retry in range(max_retries):
+                        try:
+                            from .llm_breaker import is_tripped as _is_tripped
+                            if _is_tripped():
+                                logger.error(f"[{code}] LLM 熔断已触发，跳过串行重试")
+                                break
+                        except Exception:
+                            pass
+                        logger.info(f"[{code}] 串行重试 {retry + 1}/{max_retries}"
+                                    f"{'（复用底座数据）' if retry else ''}...")
+                        success2, data2, errors2 = self.engine.value_single(
+                            code, prep=(_prep or None))
+                        if success2:
+                            run["completedCodes"].append(code)
+                            if code in run.get("failedCodes", []):
+                                run["failedCodes"].remove(code)
+                            print(f"  ✓ {code} {data2.get('name', '')} 完成 (重试 {retry + 1})")
+                            retried = True
+                            break
+
+                    if not retried:
+                        if code not in run.get("failedCodes", []):
+                            run["failedCodes"].append(code)
+                        print(f"  ✗ {code} 失败: {'; '.join(errors[:3])}")
+
+            # 更新 run
+            self.output.save_run(run)
+
+            # 波次收尾：刷新 scan-index + 周期性推 CF
+            # （scan-index 每波都刷保持流式可看；CF 推送每 10 波一次——
+            #   全量 500 波×1次/波会撞 CF Pages 500部署/月限频，10波一推=50次/月安全）
+            try:
+                self.output.generate_scan_index()
+            except Exception as e:
+                logger.debug(f"scan-index 波次刷新失败: {e}")
+            run.setdefault("_wave_count", 0)
+            run["_wave_count"] += 1
+            if run["_wave_count"] % 10 == 0:
+                self._refresh_api_json()
+                self._deploy_if_enabled()
+
+            # 进度
+            done = len(run["completedCodes"])
+            print(f"\n  进度: {done}/{total} ({done*100//total}%)")
+
+            # 波次间隔
+            if missing:
+                time.sleep(self.config.batch.wave_interval)
+
+        # 收尾
+        self.output.generate_scan_index()
+        self._refresh_api_json()
+        # 批量结束（含部分失败）统一推送一次，避免每波重复部署
+        self._deploy_if_enabled()
+
+        failed = run.get("failedCodes", [])
+        if failed:
+            run["status"] = "partial"
+            self.output.save_run(run)
+            print(f"\n{'='*60}")
+            print(f"批量部分完成: {len(run['completedCodes'])}/{total} 成功, {len(failed)} 失败")
+            print(f"失败代码: {', '.join(failed)}")
+            print(f"{'='*60}")
+            return False
+        else:
+            run["status"] = "completed"
+            run["notes"].append(f"{now_iso_local()}: 批量全部完成")
+            self.output.save_run(run)
+            print(f"\n{'='*60}")
+            print(f"✓ 本批已完成: {len(run['completedCodes'])}/{total} 全部成功")
+            print(f"{'='*60}")
+            return True
+
+    def _run_wave(self, wave_codes: list[str], run: dict, wave_num: int) -> list:
+        """执行一个并行波次
+
+        Returns:
+            [(code, success, data, errors), ...]
+        """
+        results = []
+        wave_name = f"wave-{wave_num}"
+
+        with ThreadPoolExecutor(max_workers=len(wave_codes)) as executor:
+            futures = {
+                executor.submit(self.engine.value_single, code): code
+                for code in wave_codes
+            }
+            for future in as_completed(futures):
+                code = futures[future]
+                try:
+                    success, data, errors = future.result()
+                except Exception as e:
+                    success, data, errors = False, {}, [str(e)]
+                results.append((code, success, data, errors))
+
+        # 记录波次信息到 run
+        run.setdefault("waveAgents", []).append({
+            "wave": wave_name,
+            "codes": wave_codes,
+            "completed": [r[0] for r in results if r[1]],
+            "failed": [r[0] for r in results if not r[1]],
+            "timestamp": now_iso_local(),
+        })
+
+        return results

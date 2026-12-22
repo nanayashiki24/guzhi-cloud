@@ -1,0 +1,40 @@
+# 估值专家（云端版）配置 —— 仓库里不放任何密钥
+# 密钥来源优先级：环境变量 GUZHI_LLM_* > config.local.yaml > 本文件
+
+llm:
+  # 云端由 GitHub Actions 注入 Secrets: GUZHI_LLM_BASE_URL / GUZHI_LLM_API_KEY / GUZHI_LLM_MODEL
+  # 本地测试请写 config.local.yaml（已 gitignore）
+  base_url: ""
+  api_key: ""
+  model: ""
+  model_schedule:
+    enabled: false
+    daytime_model: ""
+    night_model: ""
+    night_start_hour: 23
+    night_end_hour: 7
+  # high 档：实测 low 时 reasoning_tokens=0（跳过推演，返工率高）
+  reasoning_effort: "high"
+  temperature: 0.3
+  # 16384：实测 32768 会把网关打崩（SSL 超时/连接重置，成功率 33%），16384 稳定
+  max_tokens: 16384
+  timeout: 180
+  max_retries: 3
+
+output:
+  dir: "output"
+  copy_templates: true
+  # 云端由 CI 的 finalize 步骤统一部署（见 scripts/finalize_site.py / cf_upload.py）
+  deploy_cf_pages: false
+
+method_routing:
+  enabled: true
+
+batch:
+  wave_size: 2
+  max_retries: 2
+  wave_interval: 10
+
+data:
+  timeout: 15
+  cache: true

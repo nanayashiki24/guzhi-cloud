@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5" />
+  <title>市场扫描 · 价格区间分布｜估值专家</title>
+  <style>
+    /* 兼容约束：不用 CSS 变量 / flex / grid；float + 块级布局，适配通达信与手机 */
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+    body { margin: 0; font-family: "Microsoft YaHei", "Segoe UI", Arial, sans-serif; background: #f7f8fb; color: #162033; line-height: 1.62; }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 24px 56px; }
+    a { color: #2563eb; text-decoration: none; }
+    code { background: #eef2f7; padding: 1px 6px; border-radius: 6px; font-size: 12px; word-break: break-all; }
+
+    .hero { background: #ffffff; background: linear-gradient(135deg, #ffffff 0%, #eef4ff 100%); border: 1px solid #e5e7eb; border-radius: 22px; padding: 28px; box-shadow: 0 8px 24px rgba(16, 24, 40, 0.08); }
+    h1 { margin: 0 0 6px; font-size: 26px; word-wrap: break-word; }
+    .sub { color: #667085; margin: 0; font-size: 14px; word-wrap: break-word; }
+    .live-row { margin-top: 14px; font-size: 13px; color: #667085; }
+    .live-badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; margin-left: 6px; vertical-align: middle; }
+    .live-badge.on { background: #dcfae6; color: #067647; }
+    .live-badge.off { background: #fee4e2; color: #b42318; }
+    .btn { display: inline-block; background: #2563eb; color: #fff; border-radius: 10px; padding: 8px 16px; font-size: 13px; font-weight: 700; cursor: pointer; border: none; }
+    .btn.ghost { background: #fff; color: #2563eb; border: 1px solid #b3c6f0; }
+
+    /* KPI 区 */
+    .kpis { margin-top: 18px; }
+    .kpis:after { content: ""; display: table; clear: both; }
+    .kpi { float: left; width: 23.5%; margin-right: 2%; background: #fff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 14px 16px; box-shadow: 0 4px 14px rgba(16, 24, 40, 0.05); cursor: pointer; }
+    .kpi.mlast { margin-right: 0; }
+    .kpi .n { font-size: 26px; font-weight: 800; line-height: 1.1; }
+    .kpi .l { font-size: 12px; color: #667085; margin-top: 4px; }
+    .kpi .bar { height: 5px; border-radius: 4px; background: #eef2f6; margin-top: 8px; overflow: hidden; }
+    .kpi .bar i { display: block; height: 100%; width: 0; }
+    .green { color: #079455; } .blue { color: #2563eb; } .amber { color: #b54708; } .red { color: #d92d20; }
+    .bg-green { background: #079455; } .bg-blue { background: #2563eb; } .bg-amber { background: #b54708; } .bg-red { background: #d92d20; }
+    .kpi.sel { box-shadow: 0 0 0 2px #2563eb, 0 8px 24px rgba(37, 99, 235, 0.18); }
+
+    /* 分布图 */
+    .section { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 20px; padding: 22px; margin-top: 20px; box-shadow: 0 8px 24px rgba(16, 24, 40, 0.08); }
+    h2 { margin: 0 0 4px; font-size: 20px; }
+    .dist { margin-top: 16px; }
+    .drow { margin-bottom: 12px; }
+    .drow .dlab { font-size: 13px; font-weight: 700; }
+    .drow .dtrack { height: 26px; border-radius: 8px; background: #f1f3f7; margin-top: 5px; overflow: hidden; position: relative; }
+    .drow .dfill { height: 100%; border-radius: 8px; }
+    .drow .dnum { position: absolute; top: 0; left: 10px; line-height: 26px; color: #fff; font-size: 12px; font-weight: 700; text-shadow: 0 1px 2px rgba(0,0,0,.25); }
+    .drow .dpct { font-size: 12px; color: #667085; margin-left: 8px; }
+
+    /* 工具条 */
+    .tools { margin-top: 16px; }
+    .tools:after { content: ""; display: table; clear: both; }
+    .search { width: 60%; float: left; height: 40px; border: 1px solid #d0d5dd; border-radius: 10px; padding: 0 12px; font-size: 14px; font-family: inherit; color: #162033; background: #fff; -webkit-appearance: none; appearance: none; }
+    .sortwrap { float: right; }
+    .sortwrap select { height: 40px; border: 1px solid #d0d5dd; border-radius: 10px; padding: 0 10px; font-size: 13px; font-family: inherit; color: #162033; background: #fff; }
+
+    /* 表格 */
+    .table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin-top: 14px; }
+    table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom: 1px solid #eef0f4; padding: 9px 8px; text-align: left; vertical-align: middle; word-break: break-all; }
+    th { color: #344054; background: #f9fafb; font-weight: 700; position: sticky; top: 0; }
+    td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
+    tr.row { cursor: pointer; }
+    tr.row:hover { background: #f5f8ff; }
+    .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+    .tag.green { background: #ecfdf3; color: #079455; } .tag.blue { background: #eff6ff; color: #2563eb; }
+    .tag.amber { background: #fffaeb; color: #b54708; } .tag.red { background: #fef3f2; color: #d92d20; }
+    .pname { font-weight: 700; }
+    .pcode { color: #98a2b3; font-size: 12px; }
+    .empty { color: #667085; padding: 30px 12px; text-align: center; }
+    .loading { color: #667085; padding: 40px 16px; text-align: center; }
+    .footer { color: #667085; font-size: 12px; margin-top: 20px; word-wrap: break-word; }
+    .chart { height: 300px; width: 100%; margin-top: 10px; }
+    .hide { display: none; }
+
+    /* 回到首页浮动按钮 */
+    .back-home-fab { position: fixed; top: 16px; right: 16px; z-index: 9999; display: inline-block; background: #2563eb; color: #fff !important; border-radius: 12px; padding: 10px 18px; font-size: 14px; font-weight: 700; text-decoration: none; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.3); white-space: nowrap; }
+    .back-home-fab:hover { background: #1d4ed8; }
+
+    @media (max-width: 820px) {
+      .wrap { padding: 18px 14px 48px; }
+      .hero { padding: 18px; border-radius: 16px; }
+      h1 { font-size: 21px; }
+      .kpi { width: 48.5%; margin-bottom: 10px; }
+      .kpi.m2 { margin-right: 0; }
+      .search { width: 100%; float: none; }
+      .sortwrap { float: none; margin-top: 10px; }
+      .sortwrap select { width: 100%; }
+      .section { padding: 16px; border-radius: 14px; }
+      h2 { font-size: 18px; }
+      .back-home-fab { top: 10px; right: 10px; padding: 8px 14px; font-size: 13px; }
+    }
+    @media (max-width: 420px) {
+      .wrap { padding: 12px 10px 40px; }
+      .kpi { width: 100%; margin-right: 0; }
+      .kpi .n { font-size: 22px; }
+      table { min-width: 540px; font-size: 12px; }
+      th, td { padding: 7px 6px; }
+      .chart { height: 240px; }
+      .back-home-fab { top: 8px; right: 8px; padding: 7px 12px; font-size: 12px; border-radius: 10px; }
+    }
+  </style>
+<script>window.__GZ_LIVE_QUOTE__ = { primary: "__GZ_LIVE_QUOTE_PRIMARY__", secondary: "__GZ_LIVE_QUOTE_SECONDARY__" };</script>
+</head>
+<body>
+  <div class="wrap">
+    <div id="appLoading" class="loading">正在载入市场扫描数据…</div>
+    <div id="appRoot" style="display:none">
+      <a href="index.html" class="back-home-fab">&#8592; 回到首页</a>
+      <section class="hero">
+        <h1>市场扫描 · 价格区间分布</h1>
+        <p class="sub">把全部标的按<b>实时股价</b>落入各自的估值价格区，看整体市场定价冷热。点击分区卡片或表格行跳转至该标的的估值报告。</p>
+        <p class="sub" style="margin-top:6px">价格区含义：<b>击球区</b>=低估；<b>偏低区</b>=合理偏低；<b>偏贵区</b>=合理偏贵；<b>极端定价</b>=过热异常。</p>
+        <div class="live-row">实时行情状态：<span id="liveStat">—</span><span id="liveBadge" class="live-badge off">快照</span>　<button id="btnRefresh" class="btn ghost" type="button">刷新行情</button>　<a href="index.html" class="btn ghost">返回标的列表</a></div>
+      </section>
+
+      <div class="kpis" id="kpis"></div>
+
+      <section class="section">
+        <h2>全市场估值分布</h2>
+        <p class="sub">按落入价格区的标的数量统计（实时价）。</p>
+        <div id="dist" class="dist"></div>
+        <div id="distChart" class="chart"></div>
+      </section>
+
+      <section class="section">
+        <h2 id="listTitle">全部标的</h2>
+        <div class="tools">
+          <input id="q" class="search" type="search" placeholder="输入代码或名称筛选（如 600519 / 茅台）" />
+          <div class="sortwrap"><select id="sort"><option value="upMid">按上行至中枢↓</option><option value="code">按代码</option><option value="cap">按市值↓</option><option value="pe">按PE↑</option><option value="pb">按PB↑</option><option value="dy">按股息↓</option></select></div>
+        </div>
+        <div class="table-scroll"><table><thead><tr>
+          <th>标的</th><th>价格区</th><th class="r">现价</th><th class="r">中性中枢</th><th class="r">上行至中枢</th><th class="r">PE</th><th class="r">PB</th><th class="r">股息%</th><th class="r">市值(亿)</th>
+        </tr></thead><tbody id="tbody"></tbody></table></div>
+        <p class="empty hide" id="emptyRow">没有匹配的标的。</p>
+      </section>
+
+      <p class="footer">说明：现价为页面打开时实时获取（主接口→备用接口→快照回退）；价格区来自各标的估值框架的 zones。上行至中枢=(中性中枢/现价−1)。仅作估值研究，不构成投资建议。</p>
+    </div>
+    <div id="appError" class="loading" style="display:none">未能载入扫描数据，请确认 <code>data/scan-index.js</code> 存在。</div>
+  </div>
+
+  <script charset="utf-8" src="https://cdn.jsdelivr.net/npm/echarts@4.9.0/dist/echarts.min.js"></script>
+  <script>
+  (function () {
+    "use strict";
+    var ITEMS = null;
+    var BUILT_AT = "";
+    var distChart = null;
+    var currentZone = "all";
+    var liveFetched = 0;
+    var liveTotal = 0;
+    var CONCURRENCY = 8;
+
+    function $(id) { return document.getElementById(id); }
+    function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+    function fmt(n, d) { if (d == null) d = 2; if (!isFinite(n)) return "—"; var p = Math.pow(10, d); return (Math.round(n * p) / p).toString(); }
+    function addEvent(o, e, f) { if (o.addEventListener) o.addEventListener(e, f, false); else if (o.attachEvent) o.attachEvent("on" + e, f); }
+
+    // ---- 价格区归类（与单股估值页一致的 zones 映射）----
+    var ZONE_ORDER = ["击球区", "偏低区", "偏贵区", "极端定价"];
+    var ZONE_TONE = { "击球区": "green", "偏低区": "blue", "偏贵区": "amber", "极端定价": "red" };
+    var ZONE_KEY = { "击球区": "hit", "偏低区": "watch", "偏贵区": "rich", "极端定价": "extreme" };
+    // zones 里 label 可能是 "观察"/"偏低"，统一归一到带"区"的显示名。
+    function normLabel(l) {
+      if (!l) return "极端定价";
+      if (l.indexOf("击球") === 0) return "击球区";
+      if (l.indexOf("观察") === 0 || l.indexOf("偏低") === 0) return "偏低区";
+      if (l.indexOf("偏贵") === 0) return "偏贵区";
+      if (l.indexOf("极端") === 0 || l.indexOf("过热") === 0) return "极端定价";
+      return l;
+    }
+    function zoneOf(it, price) {
+      var p = isFinite(price) ? price : it.snapPrice;
+      var zs = it.zones || [];
+      for (var i = 0; i < zs.length; i++) {
+        var z = zs[i];
+        if (p >= z.min && p <= z.max) return normLabel(z.label);
+      }
+      return zs.length ? normLabel(zs[zs.length - 1].label) : "极端定价";
+    }
+    function upMid(it, price) {
+      var p = isFinite(price) ? price : it.snapPrice;
+      if (!it.midPoint || !p) return NaN;
+      return (it.midPoint / p - 1) * 100;
+    }
+
+    // ---- 实时股价：主接口→备用接口→快照（与 guzhi.html 同源逻辑）----
+    function loadScript(src, timeout, cb) {
+      var s = document.createElement("script"), done = false;
+      var t = setTimeout(function () { if (!done) { done = true; if (s.parentNode) s.parentNode.removeChild(s); cb(new Error("timeout")); } }, timeout || 6000);
+      function ok() { if (!done) { done = true; clearTimeout(t); cb(null); } }
+      function bad() { if (!done) { done = true; clearTimeout(t); if (s.parentNode) s.parentNode.removeChild(s); cb(new Error("neterr")); } }
+      s.onload = ok; s.onerror = bad;
+      s.onreadystatechange = function () { if (this.readyState === "loaded" || this.readyState === "complete") ok(); };
+      s.charset = "utf-8"; s.src = src + (src.indexOf("?") >= 0 ? "&" : "?") + "_=" + (+new Date());
+      document.getElementsByTagName("head")[0].appendChild(s);
+    }
+    function fetchTencent(sym, cb) {
+      var live = window.__GZ_LIVE_QUOTE__ || {};
+      if (!live.primary) { cb(new Error("no-live-config")); return; }
+      loadScript(live.primary + sym, 6000, function (err) {
+        if (err) { cb(err); return; }
+        var v = window["v_" + sym]; var p = v ? String(v).split("~") : [];
+        var price = parseFloat(p[3]);
+        try { window["v_" + sym] = undefined; } catch (e) {}
+        if (!isFinite(price) || price <= 0) { cb(new Error("bad")); return; }
+        cb(null, price);
+      });
+    }
+    function fetchSina(sym, cb) {
+      var live = window.__GZ_LIVE_QUOTE__ || {};
+      if (!live.secondary) { cb(new Error("no-live-config")); return; }
+      loadScript(live.secondary + sym, 5000, function (err) {
+        if (err) { cb(err); return; }
+        var v = window["hq_str_" + sym]; var p = v ? String(v).split(",") : [];
+        var price = parseFloat(p[3]);
+        try { window["hq_str_" + sym] = undefined; } catch (e) {}
+        if (!isFinite(price) || price <= 0) { cb(new Error("bad")); return; }
+        cb(null, price);
+      });
+    }
+    function fetchLive(sym, cb) {
+      fetchTencent(sym, function (err, px) {
+        if (!err && isFinite(px)) { cb(px, true); return; }
+        fetchSina(sym, function (e2, px2) { cb(px2, !!isFinite(px2)); });
+      });
+    }
+
+    // 并发抓取全部实时价；每批 CONCURRENCY 个，完成后重渲染。
+    function fetchAllLive() {
+      if (!ITEMS || !ITEMS.length) return;
+      liveFetched = 0; liveTotal = ITEMS.length;
+      $("liveBadge").className = "live-badge off"; $("liveBadge").innerHTML = "取数中";
+      $("liveStat").innerHTML = "0 / " + liveTotal;
+      var q = ITEMS.slice(0);
+      function worker() {
+        var it = q.shift();
+        if (!it) return;
+        fetchLive(it.symbol, function (px, live) {
+          if (live && isFinite(px)) { it.livePrice = px; }
+          liveFetched++;
+          $("liveStat").innerHTML = liveFetched + " / " + liveTotal;
+          if (liveFetched >= liveTotal) {
+            $("liveBadge").className = "live-badge on"; $("liveBadge").innerHTML = "实时";
+            renderAll();
+          } else if (liveFetched % 40 === 0) {
+            renderAll(); // 增量刷新，体感更好
+          }
+          worker();
+        });
+      }
+      for (var i = 0; i < CONCURRENCY; i++) worker();
+    }
+
+    // ---- 渲染 ----
+    function curPrice(it) { return isFinite(it.livePrice) ? it.livePrice : it.snapPrice; }
+
+    function renderKpis() {
+      var counts = { "击球区": 0, "偏低区": 0, "偏贵区": 0, "极端定价": 0 };
+      var total = ITEMS.length;
+      for (var i = 0; i < total; i++) counts[zoneOf(ITEMS[i], curPrice(ITEMS[i]))]++;
+      var html = "";
+      var cards = [
+        { k: "击球区", t: "低估", cls: "green" },
+        { k: "偏低区", t: "合理偏低", cls: "blue" },
+        { k: "偏贵区", t: "合理偏贵", cls: "amber" },
+        { k: "极端定价", t: "过热异常", cls: "red" }
+      ];
+      for (var c = 0; c < cards.length; c++) {
+        var card = cards[c], n = counts[card.k], pct = total ? Math.round(n / total * 100) : 0;
+        var sel = (currentZone === ZONE_KEY[card.k]) ? " sel" : "";
+        var mlast = (c === cards.length - 1) ? " mlast" : (c % 2 === 1 ? " m2" : "");
+        html += '<div class="kpi ' + card.cls + mlast + sel + '" data-zone="' + ZONE_KEY[card.k] + '">' +
+          '<div class="n ' + card.cls + '">' + n + '<span style="font-size:13px;color:#98a2b3;font-weight:600;"> / ' + pct + '%</span></div>' +
+          '<div class="l">' + card.k + ' · ' + esc(card.t) + '</div>' +
+          '<div class="bar"><i class="bg-' + card.cls + '" style="width:' + pct + '%"></i></div></div>';
+      }
+      $("kpis").innerHTML = html;
+      var nodes = $("kpis").getElementsByTagName("div");
+      // 绑定点击切换分区
+      var cards2 = $("kpis").children;
+      for (var j = 0; j < cards2.length; j++) {
+        (function (node) {
+          addEvent(node, "click", function () {
+            var zk = node.getAttribute("data-zone");
+            currentZone = (currentZone === zk) ? "all" : zk;
+            renderKpis(); renderList();
+          });
+        })(cards2[j]);
+      }
+      return counts;
+    }
+
+    function renderDist(counts) {
+      var total = ITEMS.length, html = "";
+      for (var i = 0; i < ZONE_ORDER.length; i++) {
+        var k = ZONE_ORDER[i], n = counts[k], pct = total ? (n / total * 100) : 0;
+        var cls = ZONE_TONE[k];
+        html += '<div class="drow"><div class="dlab ' + cls + '">' + k + '<span class="dpct">' + pct.toFixed(1) + '%</span></div>' +
+          '<div class="dtrack"><div class="dfill bg-' + cls + '" style="width:' + Math.max(pct, n ? 2 : 0) + '%">' +
+          (n ? '<span class="dnum">' + n + ' 只</span>' : '') + '</div></div></div>';
+      }
+      $("dist").innerHTML = html;
+
+      // echarts 饼图
+      if (typeof echarts === "undefined") return;
+      if (!distChart) { if (!$("distChart")) return; distChart = echarts.init($("distChart")); }
+      var colorMap = { "击球区": "#079455", "偏低区": "#2563eb", "偏贵区": "#b54708", "极端定价": "#d92d20" };
+      var data = [];
+      for (var d = 0; d < ZONE_ORDER.length; d++) {
+        var kk = ZONE_ORDER[d];
+        data.push({ value: counts[kk], name: kk, itemStyle: { color: colorMap[kk] } });
+      }
+      distChart.setOption({
+        tooltip: { trigger: "item", formatter: "{b}: {c} 只 ({d}%)" },
+        legend: { bottom: 0, textStyle: { color: "#475467", fontSize: 12 } },
+        series: [{
+          type: "pie", radius: ["38%", "64%"], center: ["50%", "46%"],
+          label: { color: "#344054", fontSize: 12, formatter: "{b}\n{d}%" },
+          labelLine: { length: 10, length2: 10 },
+          data: data
+        }]
+      }, true);
+    }
+
+    function sortItems(list) {
+      var by = $("sort").value;
+      var sv = function (it) {
+        var p = curPrice(it);
+        if (by === "code") return it.code;
+        if (by === "cap") return -(it.marketCap || 0);
+        if (by === "pe") return (it.pe || 9999);
+        if (by === "pb") return (it.pb || 9999);
+        if (by === "dy") return -(it.divYield || 0);
+        return -upMid(it, p); // upMid 默认：大→小
+      };
+      list.sort(function (a, b) {
+        var x = sv(a), y = sv(b);
+        if (typeof x === "string") return x < y ? -1 : (x > y ? 1 : 0);
+        return x - y;
+      });
+      return list;
+    }
+
+    function renderList() {
+      var q = ($("q").value || "").trim().toLowerCase();
+      var filtered = [];
+      for (var i = 0; i < ITEMS.length; i++) {
+        var it = ITEMS[i];
+        if (currentZone !== "all" && ZONE_KEY[zoneOf(it, curPrice(it))] !== currentZone) continue;
+        if (q) {
+          var hay = (it.code + " " + it.name).toLowerCase();
+          if (hay.indexOf(q) < 0) continue;
+        }
+        filtered.push(it);
+      }
+      sortItems(filtered);
+
+      var title = "全部标的（" + filtered.length + "）";
+      if (currentZone !== "all") {
+        for (var z = 0; z < ZONE_ORDER.length; z++) if (ZONE_KEY[ZONE_ORDER[z]] === currentZone) title = ZONE_ORDER[z] + "（" + filtered.length + " 只）";
+      }
+      $("listTitle").innerHTML = esc(title);
+
+      var html = "", n = filtered.length;
+      for (var j = 0; j < n; j++) {
+        var it = filtered[j];
+        var p = curPrice(it), lab = zoneOf(it, p), cls = ZONE_TONE[lab];
+        var um = upMid(it, p);
+        var umCls = isFinite(um) ? (um >= 0 ? "green" : "red") : "";
+        var liveTag = isFinite(it.livePrice) ? "" : '<span class="pcode">快照</span> ';
+        var href = "guzhi.html?stock=" + encodeURIComponent(it.code);
+        html += '<tr class="row" data-href="' + href + '">' +
+          '<td><a href="' + href + '" class="pname">' + esc(it.name) + '</a> <span class="pcode">' + it.code + '</span></td>' +
+          '<td><span class="tag ' + cls + '">' + lab + '</span></td>' +
+          '<td class="r">' + liveTag + fmt(p) + '</td>' +
+          '<td class="r">' + (it.midPoint != null ? fmt(it.midPoint) : "—") + '</td>' +
+          '<td class="r ' + umCls + '">' + (isFinite(um) ? (um >= 0 ? "+" : "") + fmt(um, 1) + "%" : "—") + '</td>' +
+          '<td class="r">' + (it.pe != null ? fmt(it.pe, 1) : "—") + '</td>' +
+          '<td class="r">' + (it.pb != null ? fmt(it.pb) : "—") + '</td>' +
+          '<td class="r">' + (it.divYield != null ? fmt(it.divYield, 2) : "—") + '</td>' +
+          '<td class="r">' + (it.marketCap != null ? Math.round(it.marketCap) : "—") + '</td>' +
+          '</tr>';
+      }
+      $("tbody").innerHTML = html;
+      $("emptyRow").className = n ? "empty hide" : "empty";
+
+      // 整行可点击跳转
+      var rows = $("tbody").getElementsByTagName("tr");
+      for (var r = 0; r < rows.length; r++) {
+        (function (row) {
+          addEvent(row, "click", function (e) {
+            if (e && e.target && (e.target.tagName === "A")) return; // 链接自身已跳转
+            var h = row.getAttribute("data-href");
+            if (h) location.href = h;
+          });
+        })(rows[r]);
+      }
+    }
+
+    function renderAll() {
+      var counts = renderKpis();
+      renderDist(counts);
+      renderList();
+    }
+
+    function boot() {
+      loadScript("data/scan-index.js", 10000, function (err) {
+        if (err) { $("appLoading").style.display = "none"; $("appError").style.display = "block"; return; }
+        var s = window.GUZHI_SCAN || {};
+        ITEMS = s.items || [];
+        BUILT_AT = s.builtAt || "";
+        if (!ITEMS.length) { $("appLoading").style.display = "none"; $("appError").style.display = "block"; return; }
+        $("appLoading").style.display = "none";
+        $("appRoot").style.display = "block";
+        renderAll();
+        fetchAllLive();
+      });
+    }
+
+    addEvent($("q"), "input", function () { renderList(); });
+    addEvent($("sort"), "change", function () { renderList(); });
+    addEvent($("btnRefresh"), "click", function () {
+      for (var i = 0; i < ITEMS.length; i++) delete ITEMS[i].livePrice;
+      renderAll();
+      fetchAllLive();
+    });
+    addEvent(window, "resize", function () { try { if (distChart) distChart.resize(); } catch (e) {} });
+    boot();
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""生成对外 API JSON（guzhi.json）— 全标的估值区间速查表
+
+数据源：output/data/*.js（每只股票的估值产出，与 CF 线上同源）
+输出：output/api/guzhi.json，结构：
+{
+  "generatedAt": "2026-09-01 12:31:13",
+  "count": 2485,
+  "source": "guzhi-expert",
+  "items": {
+    "601600": {
+      "code": "601600", "name": "中国铝业", "market": "sh",
+      "price": 9.42,            // 估值时点快照价（非实时）
+      "marketCap": 1619,        // 亿
+      "peTTM": 11.0, "pb": 2.0,
+      "fairRange": [5.8, 13.0], // 合理区间
+      "midPoint": 10.0,
+      "zones": {                // 四档价格区（区间判断用）
+        "击球区": [0, 7.5],
+        "偏低区": [7.5, 10.0],
+        "偏贵区": [10.0, 13.0],
+        "极端定价": [13.0, 9999]
+      },
+      "zoneOfPrice": "偏低区",   // 快照价落入的区（实时判断请自行计算）
+      "dataTimestamp": "2026-08-31"
+    }, ...
+  }
+}
+
+更新时机：由 output_manager.write_data_js / generate_scan_index 后自动触发
+（挂进 batch_runner 已有的波次收尾链），也可手动：python nas/gen_api_json.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+OUTPUT_DIR = Path(os.environ.get("GUZHI_OUTPUT_DIR", str(PROJECT_ROOT / "output")))
+
+ZONE_ORDER = ["击球区", "偏低区", "偏贵区", "极端定价"]
+
+
+def _parse_stock_js(path: Path) -> dict | None:
+    try:
+        raw = path.read_text(encoding="utf-8")
+        start = raw.find("{", raw.find(f'GUZHI["{path.stem}"]'))
+        if start < 0:
+            return None
+        d, _ = json.JSONDecoder().raw_decode(raw, start)
+
+        zones = {}
+        for z in d.get("zones", []):
+            label = z.get("label", "")
+            if label in ZONE_ORDER:
+                zones[label] = [z.get("min", 0), z.get("max", 9999)]
+
+        levels = d.get("levels", {})
+        snap = d.get("snapshot", {})
+        price = snap.get("price")
+
+        # 快照价落区
+        zone_of = None
+        if isinstance(price, (int, float)):
+            for label in ZONE_ORDER:
+                rng = zones.get(label)
+                if rng and rng[0] <= price < rng[1]:
+                    zone_of = label
+                    break
+
+        fr = d.get("fairRange", {})
+        return {
+            "code": d.get("code", path.stem),
+            "name": d.get("name", ""),
+            "market": d.get("market", ""),
+            "price": price,
+            "marketCap": snap.get("marketCap"),
+            "peTTM": snap.get("peTTM"),
+            "pb": snap.get("pb"),
+            "divYield": snap.get("divYield"),
+            "fairRange": [fr.get("low"), fr.get("high")],
+            "midPoint": d.get("midPoint"),
+            "buyZone": levels.get("buyZone"),
+            "watchLine": levels.get("watchLine"),
+            "zones": zones,
+            "zoneOfPrice": zone_of,
+            "dataTimestamp": d.get("dataTimestamp", ""),
+        }
+    except Exception:
+        return None
+
+
+def generate(dest: Path | None = None, out_dir: Path | None = None) -> Path:
+    base = Path(out_dir) if out_dir is not None else OUTPUT_DIR
+    dest = dest or (base / "api" / "guzhi.json")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    items = {}
+    for f in sorted(base.glob("data/" + "[0-9]" * 6 + ".js")):
+        parsed = _parse_stock_js(f)
+        if parsed and parsed.get("name"):
+            items[parsed["code"]] = parsed
+
+    payload = {
+        "schemaVersion": "1.0",
+        # 统一用北京时间（GitHub runner 默认 UTC，Worker 看门狗按 +08:00 解析）
+        "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() + 8 * 3600)),
+        "count": len(items),
+        "source": "guzhi-expert",
+        "zoneOrder": ZONE_ORDER,
+        "items": items,
+    }
+    dest.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                    encoding="utf-8")
+    return dest
+
+
+if __name__ == "__main__":
+    out = generate()
+    import os as _os
+    print(f"✅ {out} ({_os.path.getsize(out) // 1024}KB, "
+          f"{json.loads(out.read_text(encoding='utf-8'))['count']} 只)")

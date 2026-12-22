@@ -1,0 +1,383 @@
+# -*- coding: utf-8 -*-
+"""云端版 DataFetcher：与旧版 DataFetcher 同接口，数据源全部换成公网无鉴权
+
+数据来源：
+- 行情：主行情接口 → 备用行情接口
+- 财务：公开财务数据接口（主要指标 + 四类资产负债表）
+- 简况：公开公司资料接口 + 本地 industry_map（L1）
+- 分红：公开分红数据接口
+- 主营构成：公开深度数据接口（公司自身披露）
+- 业绩预告/公司指引：公开公告数据（公司自身披露，非卖方预测）
+- 同业：industry_peers（L3/L2/L1 + 概念 + 主营文本相似度），只用真实行情
+- 不再使用卖方一致预期/机构评级/目标价
+
+已删除（用户确认）：资金流向 / 十大股东 / 北向资金 / 近期研报 / 近期新闻。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from pathlib import Path
+from typing import Optional
+
+from ..utils import normalize_code, market_of, symbol_of, safe_float
+from .common import make_session
+from .dividend import fetch_dividend
+from .f9 import fetch_segments
+from .finance import fetch_finance, fetch_forecast
+from .profile import fetch_profile
+from .quote import QuoteClient
+
+logger = logging.getLogger(__name__)
+
+_ROOT = Path(__file__).resolve().parents[2]
+_PEER_MAP_FILE = _ROOT / "data" / "seed" / "peer_mapping.json"
+
+
+class DataFetcher:
+    """A 股金融数据获取器（云端版）"""
+
+    _A_SHARE_RE = re.compile(r"^(60|68|00|30|43|83|87)\d{4}$")
+
+    def __init__(self, timeout: int = 15):
+        self.timeout = timeout
+        self.session = make_session(timeout)
+        self.quotes = QuoteClient(timeout)
+        self._peer_mapping: Optional[dict] = None
+
+    # ================================================================
+    #  实时行情
+    # ================================================================
+
+    def fetch_quote(self, code: str) -> dict:
+        code = normalize_code(code)
+        return self.quotes.fetch_quote(code, market_of(code), symbol_of(code))
+
+    # ================================================================
+    #  同业可比公司
+    # ================================================================
+
+    @property
+    def peer_mapping(self) -> dict:
+        if self._peer_mapping is None:
+            try:
+                self._peer_mapping = json.loads(_PEER_MAP_FILE.read_text(encoding="utf-8"))
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"peer_mapping.json 读取失败: {e}")
+                self._peer_mapping = {}
+        return self._peer_mapping
+
+    def get_peer_codes(self, code: str, industry_hint: str = "") -> list[str]:
+        """同业代码列表：硬编码映射（加行业校验）→ 行业映射推导"""
+        code = normalize_code(code)
+        if code in self.peer_mapping:
+            mapped = list(self.peer_mapping[code])
+            try:
+                from ..industry_peers import industry_of, peers_for
+                my_ind = industry_of(code) or (industry_hint or "")
+                if my_ind:
+                    same = [p for p in mapped
+                            if (industry_of(p) or my_ind) == my_ind]
+                    dropped = [p for p in mapped if p not in same]
+                    if dropped:
+                        logger.info(f"[{code}] 硬编码同业剔除异行业 {len(dropped)} 个: {dropped}")
+                    if len(same) >= 2:
+                        return same[:5]
+                    fill = [p for p in peers_for(code, industry_hint=my_ind,
+                                                 limit=5 - len(same))
+                            if p not in same]
+                    merged = (same + fill)[:5]
+                    if merged:
+                        logger.info(f"[{code}] 同业 = 硬编码同行业 {len(same)} + 行业补齐 {len(fill)}")
+                        return merged
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"[{code}] 硬编码同业校验失败，原样使用: {e}")
+            return mapped
+
+        try:
+            from ..industry_peers import peers_for
+            peers = peers_for(code, industry_hint=industry_hint or "")
+            if peers:
+                logger.info(f"[{code}] 同业映射表未覆盖，按行业推导 {len(peers)} 家: {peers}")
+                return peers
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[{code}] 行业同业推导失败: {e}")
+        return []
+
+    def fetch_peers(self, peer_codes: list[str]) -> list[dict]:
+        """同业可比公司行情（仅真实行情，不含卖方预测）"""
+        results = []
+        for code in peer_codes:
+            code = normalize_code(code)
+            if not self._A_SHARE_RE.match(code):
+                logger.debug(f"同业剔除（非A股代码）: {code}")
+                continue
+            q = self.fetch_quote(code)
+            if not (q and q.get("price")):
+                continue
+            _pe, _pb = q.get("pe_ttm"), q.get("pb")
+            if not any(isinstance(x, (int, float)) and x > 0 for x in (_pe, _pb)):
+                logger.info(f"同业剔除（无PE/PB读数）: {code} {q.get('name')}")
+                continue
+            _nm = str(q.get("name") or "")
+            if any(k in _nm for k in ("指数", "ETF", "基金")):
+                logger.info(f"同业剔除（名称疑似指数）: {code} {_nm}")
+                continue
+            results.append({
+                "code": code,
+                "name": q.get("name", ""),
+                "price": q.get("price"),
+                "pe_ttm": q.get("pe_ttm"),
+                "pb": q.get("pb"),
+                "market_cap": q.get("market_cap"),
+                "source": q.get("source"),
+            })
+        return results
+
+    def format_peers_context(self, peers: list[dict], code: str = "") -> str:
+        """格式化同业真实行情（TTM 口径；不含卖方预测/评级）"""
+        if not peers:
+            return "(同业数据获取失败)"
+        lines = []
+        pes = [p.get("pe_ttm") for p in peers
+               if isinstance(p.get("pe_ttm"), (int, float)) and p.get("pe_ttm") > 0]
+        pbs = [p.get("pb") for p in peers
+               if isinstance(p.get("pb"), (int, float)) and p.get("pb") > 0]
+        if pes:
+            pes_s = sorted(pes)
+            med = pes_s[len(pes_s) // 2]
+            pb_txt = f"，PB 中位数 {sorted(pbs)[len(pbs)//2]:.2f} 倍" if pbs else ""
+            lines.append(f"  【同业TTM基准】样本 {len(pes)} 家，PE(TTM) 中位数 {med:.2f} 倍{pb_txt}")
+        for p in peers:
+            parts = [
+                f"现价 {p.get('price', '?')} 元",
+                f"PE(TTM) {p.get('pe_ttm', '?')}",
+                f"PB {p.get('pb', '?')}",
+                f"市值 {p.get('market_cap', '?')} 亿",
+            ]
+            lines.append(f"  {p['name']}({p['code']}): " + ", ".join(parts))
+        return "\n".join(lines)
+
+    # ================================================================
+    #  综合获取
+    # ================================================================
+
+    def fetch_all(self, code: str) -> dict:
+        code = normalize_code(code)
+        market = market_of(code)
+        logger.info(f"开始获取 {code} 的底座数据 (云端公网源)...")
+
+        data = {
+            "code": code,
+            "market": market,
+            "symbol": symbol_of(code),
+            "quote": {},
+            "finance": {},
+            "profile": {},
+            "dividend": [],
+            "segments": [],
+            "forecast": [],
+        }
+
+        data["quote"] = self.fetch_quote(code)
+        data["profile"] = fetch_profile(code, market, self.session)
+        data["finance"] = fetch_finance(code, market, num_periods=6, session=self.session)
+        data["dividend"] = fetch_dividend(code, session=self.session)
+        data["segments"] = fetch_segments(code)
+        try:
+            data["forecast"] = fetch_forecast(code, market, session=self.session)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[{code}] 业绩预告获取失败: {e}")
+            data["forecast"] = []
+
+        data["name"] = (data["quote"].get("name")
+                        or data["profile"].get("name")
+                        or "")
+
+        logger.info(
+            f"数据获取完成 {code}: price={data['quote'].get('price')}, "
+            f"name={data.get('name', '?')}, "
+            f"industry={data.get('profile', {}).get('industry', '?')}, "
+            f"segments={len(data['segments'])}, finance={len(data['finance'].get('income', []))}, "
+            f"div={len(data['dividend'])}, forecast={len(data.get('forecast') or [])}")
+        return data
+
+    # ================================================================
+    #  LLM 上下文格式化
+    # ================================================================
+
+    def format_data_context(self, data: dict) -> str:
+        lines = []
+        q = data.get("quote", {})
+        p = data.get("profile", {})
+        f = data.get("finance", {})
+        div = data.get("dividend", [])
+
+        code = data.get("code", "")
+        name = data.get("name") or q.get("name") or p.get("name") or "未知"
+
+        lines.append(f"=== {name}({code}) 底座数据 ===")
+        lines.append("")
+
+        # 行情
+        lines.append("【实时行情】")
+        if q:
+            lines.append(f"  当前价格: {q.get('price', 'N/A')} 元")
+            lines.append(f"  总市值: {q.get('market_cap', 'N/A')} 亿元")
+            lines.append(f"  总股本: {q.get('total_shares', 'N/A')} 亿股")
+            lines.append(f"  PE(TTM): {q.get('pe_ttm', 'N/A')}")
+            lines.append(f"  PB: {q.get('pb', 'N/A')}")
+            lines.append(f"  52周最高: {q.get('high52', 'N/A')} 元")
+            lines.append(f"  52周最低: {q.get('low52', 'N/A')} 元")
+            lines.append(f"  涨跌幅: {q.get('change_pct', 'N/A')}%")
+            lines.append(f"  数据来源: {q.get('source', 'N/A')}")
+            if not q.get("price"):
+                lines.append("  ⚠️ 价格字段缺失（行情源未返回）：现价/市值/PB 均不可用，"
+                             "严禁在输出中给出现价、市值、PB 的具体数字，"
+                             "必须在 gaps 里用「实时行情缺失」条目说明并给出验证路径")
+        else:
+            lines.append("  (行情数据获取失败)")
+            lines.append("  ⚠️ 全部行情源失败：严禁编造现价/市值/PB；必须在 gaps 里"
+                         "明确标注「实时行情缺失，现价与估值锚需人工核验」")
+        lines.append("")
+
+        # 公司简况
+        lines.append("【公司简况】")
+        if p:
+            lines.append(f"  行业: {p.get('industry', 'N/A')}")
+            lines.append(f"  主营业务: {p.get('main_business', 'N/A')[:500] if p.get('main_business') else 'N/A'}")
+            lines.append(f"  上市时间: {p.get('listing_date', 'N/A')}")
+            if p.get("total_shares"):
+                lines.append(f"  总股本(简况): {p.get('total_shares')} 亿股")
+            if p.get("market_cap"):
+                lines.append(f"  总市值(简况): {p.get('market_cap')} 亿元")
+            if p.get("sectors"):
+                lines.append(f"  板块: {', '.join(p['sectors'][:5])}")
+        else:
+            lines.append("  (公司简况获取失败)")
+        lines.append("")
+
+        # 财务报表
+        lines.append("【财务报表（近期）】")
+        income = f.get("income", [])[:4]
+        if income:
+            lines.append("  利润表（亿元）:")
+            for inc in income:
+                gm_v = inc.get("gross_margin")
+                gm = f", 毛利率{gm_v:.1f}%" if isinstance(gm_v, (int, float)) else ""
+                if inc.get("net_profit_yoy") is not None:
+                    yoy = (f"(+{inc['net_profit_yoy']:.1f}%)" if inc['net_profit_yoy'] >= 0
+                           else f"({inc['net_profit_yoy']:.1f}%)")
+                else:
+                    yoy = ""
+                deduct = f", 扣非 {inc['deduct_profit']:.1f}" if inc.get('deduct_profit') else ""
+                lines.append(f"    {inc.get('period', '?')}: "
+                             f"营收 {inc.get('revenue', '?')}, "
+                             f"归母净利 {inc.get('net_profit', '?')}{yoy}{deduct}, "
+                             f"EPS {inc.get('eps', '?')}{gm}")
+        else:
+            lines.append("  (利润表数据缺失)")
+
+        balance = f.get("balance", [])
+        if balance:
+            lines.append("  资产负债表（亿元）:")
+            for b in balance:
+                extra = ""
+                if b.get("monetary_funds") is not None:
+                    extra += f", 货币资金 {b.get('monetary_funds')}"
+                if b.get("contract_liab") is not None:
+                    extra += f", 合同负债 {b.get('contract_liab')}"
+                if b.get("other_equity_tool") is not None:
+                    extra += f", 其他权益工具 {b.get('other_equity_tool')}"
+                lines.append(f"    {b.get('period', '?')}: "
+                             f"总资产 {b.get('total_assets', '?')}, "
+                             f"归母净资产 {b.get('parent_equity', '?')}, "
+                             f"少数股东权益 {b.get('minority_equity', '?')}, "
+                             f"资产负债率 {b.get('debt_ratio', '?')}%{extra}")
+
+        cashflow = f.get("cashflow", [])
+        if cashflow:
+            lines.append("  现金流:")
+            for c in cashflow:
+                lines.append(f"    {c.get('period', '?')}: 经营现金流 {c.get('ocf', '?')}")
+
+        ttm = f.get("ttm", {})
+        if ttm:
+            lines.append(f"  TTM({ttm.get('period', '?')}): 净利 {ttm.get('net_profit', '?')} 亿, "
+                         f"营收 {ttm.get('revenue', '?')} 亿, "
+                         f"EPS {ttm.get('eps', '?')}, "
+                         f"OCF {ttm.get('ocf', '?')} 亿")
+
+        annual = f.get("annual") or []
+        if annual:
+            lines.append("  年度历史（近5年，亿元）:")
+            for a in annual:
+                lines.append(
+                    f"    {str(a.get('period', '?'))[:4]}: 营收 {a.get('revenue', '?')}, "
+                    f"归母净利 {a.get('net_profit', '?')}, 扣非 {a.get('deduct_profit', '?')}, "
+                    f"毛利率 {a.get('gross_margin', '?')}%, ROE {a.get('roe', '?')}%, "
+                    f"经营现金流 {a.get('ocf', '?')}, 资产负债率 {a.get('debt_ratio', '?')}%")
+
+        quarterly = f.get("quarterly") or []
+        if quarterly:
+            lines.append("  单季运行率（累计报表差分，亿元）:")
+            for qq in quarterly[:5]:
+                lines.append(
+                    f"    {qq.get('quarter', '?')}: 营收 {qq.get('revenue', '?')}, "
+                    f"归母净利 {qq.get('net_profit', '?')}, 扣非 {qq.get('deduct_profit', '?')}, "
+                    f"OCF {qq.get('ocf', '?')}, 毛利率 {qq.get('gross_margin', '?')}%")
+            lq = quarterly[0]
+            if isinstance(lq.get("net_profit"), (int, float)) and isinstance(lq.get("revenue"), (int, float)):
+                lines.append(
+                    f"    最新单季年化参考: 营收 {round(lq['revenue']*4, 4)} 亿, "
+                    f"归母净利 {round(lq['net_profit']*4, 4)} 亿"
+                    f"（{lq.get('quarter')}单季×4，仅作运行率参考，不构成预测）")
+        lines.append("")
+
+        forecast = data.get("forecast") or []
+        if forecast:
+            lines.append("【业绩预告 / 公司指引（公司公告口径，非卖方预测）】")
+            for x in forecast[:6]:
+                lo, hi = x.get("amount_lower"), x.get("amount_upper")
+                if lo is not None and hi is not None and abs((hi or 0) - (lo or 0)) > 1e-9:
+                    amt = f"{lo} ~ {hi} 亿"
+                elif lo is not None:
+                    amt = f"{lo} 亿"
+                else:
+                    amt = "金额未列明"
+                lines.append(
+                    f"  {x.get('notice_date', '?')} 公告（报告期 {x.get('report_date', '?')}，"
+                    f"{x.get('type', '')}）: {x.get('finance', '')} 预计 {amt}；{x.get('content', '')}")
+            lines.append("")
+
+        # 主营构成
+        segments = data.get("segments", [])
+        lines.append("【主营构成（分部数据）】")
+        if segments:
+            lines.append("  ⚠️ 以下是公司各业务分部的收入/成本/毛利率数据，是 SOTP 分部估值的核心依据：")
+            for seg in segments:
+                gm_v = seg.get("gross_margin")
+                gm_str = f", 毛利率 {gm_v:.1f}%" if isinstance(gm_v, (int, float)) else ""
+                pct_v = seg.get("revenue_pct")
+                pct_str = f", 占比 {pct_v:.1f}%" if isinstance(pct_v, (int, float)) else ""
+                lines.append(f"    {seg.get('category', '?')} - {seg.get('item', '?')}: "
+                             f"收入 {seg.get('revenue', '?')} 亿{pct_str}{gm_str}")
+            if segments[0].get("period"):
+                lines.append(f"    (数据报告期: {segments[0]['period']})")
+        else:
+            lines.append("  (主营构成数据获取失败，请基于行业常识和财务报表推算各分部)")
+        lines.append("")
+
+        # 分红
+        lines.append("【分红历史】")
+        if div:
+            for d in div[:5]:
+                lines.append(f"  {d.get('date', '?')}: "
+                             f"每10股派 {d.get('cash_div_per_10', '?')} 元 ({d.get('progress', '?')})"
+                             + (f", 除息日 {d.get('ex_date')}" if d.get('ex_date') else ""))
+        else:
+            lines.append("  (无分红记录或获取失败)")
+        lines.append("")
+
+        return "\n".join(lines)

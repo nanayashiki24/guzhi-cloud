@@ -1,0 +1,152 @@
+name: revalue
+
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: "批次标签"
+        default: "manual"
+      codes:
+        description: "指定代码（逗号分隔，可选；留空=全池）"
+        default: ""
+      shard_size:
+        description: "每片股票数"
+        default: "140"
+      limit:
+        description: "只取前 N 只（调试用，0=不限）"
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guzhi-revalue
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: 预检（数据源 + LLM）
+        env:
+          GUZHI_ENDPOINTS_JSON: ${{ secrets.GUZHI_ENDPOINTS_JSON }}
+          GUZHI_LLM_BASE_URL: ${{ secrets.GUZHI_LLM_BASE_URL }}
+          GUZHI_LLM_API_KEY: ${{ secrets.GUZHI_LLM_API_KEY }}
+          GUZHI_LLM_MODEL: ${{ secrets.GUZHI_LLM_MODEL }}
+          GUZHI_LLM_BREAKER_THRESHOLD: "10"
+          GUZHI_LLM_FALLBACK_MODELS: ${{ secrets.GUZHI_LLM_FALLBACK_MODELS }}
+        run: python scripts/preflight.py
+      - name: 预检失败通知
+        if: failure()
+        env:
+          GUZHI_NOTIFY_WEBHOOK: ${{ secrets.GUZHI_NOTIFY_WEBHOOK }}
+          NOTIFY_STATUS: failure
+          NOTIFY_MESSAGE: "revalue preflight 失败，未启动 shard"
+        run: python scripts/notify.py
+      - name: 同步固定池
+        env:
+          GUZHI_ENDPOINTS_JSON: ${{ secrets.GUZHI_ENDPOINTS_JSON }}
+        run: python scripts/sync_pool.py --lenient --out data/seed/pool_week.json
+      - id: gen
+        env:
+          CODES: ${{ inputs.codes }}
+          SHARD_SIZE: ${{ inputs.shard_size }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          if [ -n "$CODES" ]; then
+            M=$(python scripts/make_shards.py --size "$SHARD_SIZE" --codes "$CODES")
+          else
+            M=$(python scripts/make_shards.py --size "$SHARD_SIZE" --limit "$LIMIT")
+          fi
+          echo "matrix=$M" >> "$GITHUB_OUTPUT"
+
+  revalue:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: 估值 shard ${{ matrix.shard }}（${{ matrix.count }} 只）
+        timeout-minutes: 340
+        env:
+          GUZHI_ENDPOINTS_JSON: ${{ secrets.GUZHI_ENDPOINTS_JSON }}
+          GUZHI_LLM_BASE_URL: ${{ secrets.GUZHI_LLM_BASE_URL }}
+          GUZHI_LLM_API_KEY: ${{ secrets.GUZHI_LLM_API_KEY }}
+          GUZHI_LLM_MODEL: ${{ secrets.GUZHI_LLM_MODEL }}
+          GUZHI_LLM_BREAKER_THRESHOLD: "10"
+          GUZHI_LLM_FALLBACK_MODELS: ${{ secrets.GUZHI_LLM_FALLBACK_MODELS }}
+          SHARD_CODES: ${{ matrix.codes }}
+          LABEL: cloud-${{ inputs.label }}-s${{ matrix.shard }}
+        run: python main.py --batch "$SHARD_CODES" --label "$LABEL"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: shard-${{ matrix.shard }}
+          path: |
+            output/data/*.js
+            output/runs/*.json
+          retention-days: 3
+          if-no-files-found: warn
+
+  finalize:
+    needs: [prepare, revalue]
+    if: always() && needs.prepare.result == 'success' 
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            output/data
+            output/retry_codes.txt
+            .cf-pages-deploy-state.json
+          key: guzhi-site-${{ github.run_id }}
+          restore-keys: |
+            guzhi-site-
+      - name: 合并产物 + 重建站点 + 部署
+        env:
+          GUZHI_ENDPOINTS_JSON: ${{ secrets.GUZHI_ENDPOINTS_JSON }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_PAGES_PROJECT: ${{ secrets.CF_PAGES_PROJECT }}
+        run: |
+          python scripts/finalize_site.py --artifacts artifacts --deploy --prune-to-pool --project "${CF_PAGES_PROJECT:-guzhi-cloud}"
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: always()
+        with:
+          path: |
+            output/data
+            output/retry_codes.txt
+            .cf-pages-deploy-state.json
+          key: guzhi-site-${{ github.run_id }}
+
+      - name: 失败通知
+        if: failure() || needs.revalue.result == 'failure' || needs.revalue.result == 'cancelled'
+        env:
+          GUZHI_NOTIFY_WEBHOOK: ${{ secrets.GUZHI_NOTIFY_WEBHOOK }}
+          NOTIFY_STATUS: failure
+          REVALUE_RESULT: ${{ needs.revalue.result }}
+        run: python scripts/notify.py

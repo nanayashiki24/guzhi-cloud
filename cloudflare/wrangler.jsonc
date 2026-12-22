@@ -1,0 +1,12 @@
+{
+  "name": "guzhi-cron",
+  "main": "guzhi-cron.js",
+  "compatibility_date": "2026-11-01",
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "vars": {
+    "GITHUB_REPO": "nanayashiki24/guzhi-cloud",
+    "GUZHI_SITE_BASE": "https://guzhi-cloud.pages.dev"
+  }
+}

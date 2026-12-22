@@ -1,0 +1,354 @@
+# -*- coding: utf-8 -*-
+"""财务数据：公开财务数据接口（无鉴权，云端/Actions 可达）
+
+接口地址由 endpoints 配置注入，不在仓库保存地址常量。
+主要指标 reportName=RPT_F10_FINANCE_MAINFINADATA
+字段（实测 600519）：
+  REPORT_DATE / REPORT_TYPE（季报/中报/三季报/年报）/ NOTICE_DATE
+  EPSJB 基本每股收益 / BPS 每股净资产 / MGJYXJJE 每股经营现金流
+  TOTALOPERATEREVE 营业总收入、MLR 毛利、PARENTNETPROFIT 归母净利
+  KCFJCXSYJLR 扣非归母净利
+  TOTALOPERATEREVETZ 营收同比%、PARENTNETPROFITTZ 归母净利同比%、KCFJCXSYJLRTZ 扣非同比%
+  XSMLL 销售毛利率%、XSJLL 销售净利率%、ROEJQ 加权ROE、ZCFZL 资产负债率%
+  TOTAL_ASSETS_PK 总资产、TOTAL_EQUITY_PK 股东权益、NETCASH_OPERATE_PK 经营现金流净额
+  TOTAL_SHARE 总股本(股)、A_FREE_SHARE 流通A股(股)、ROIC 投入资本回报率
+
+注：均为「年初至报告期末」累计口径。
+"""
+from __future__ import annotations
+
+import logging
+
+from .common import get_json, make_session, safe_float
+from ..endpoints import require
+
+logger = logging.getLogger(__name__)
+
+REPORT = "RPT_F10_FINANCE_MAINFINADATA"
+
+BAL_COMMON = ("SECUCODE,REPORT_DATE,TOTAL_ASSETS,TOTAL_LIABILITIES,TOTAL_EQUITY,"
+              "TOTAL_PARENT_EQUITY,MINORITY_EQUITY,OTHER_EQUITY_TOOL,SHARE_CAPITAL")
+# 四类资产负债表：一般企业 G / 银行 B / 保险 I / 证券 S。银行/保险/券商
+# 没有 GBALANCE 数据（只取 G 会静默失败并退化为 BPS×股本，导致归母权益少算永续债等）。
+BAL_REPORTS = (
+    ("RPT_F10_FINANCE_GBALANCE", BAL_COMMON + ",MONETARYFUNDS,CONTRACT_LIAB"),
+    ("RPT_F10_FINANCE_BBALANCE", BAL_COMMON),
+    ("RPT_F10_FINANCE_IBALANCE", BAL_COMMON),
+    ("RPT_F10_FINANCE_SBALANCE", BAL_COMMON),
+)
+
+COLUMNS = ("SECUCODE,REPORT_DATE,REPORT_TYPE,NOTICE_DATE,EPSJB,EPSKCJB,BPS,MGJYXJJE,"
+           "TOTALOPERATEREVE,MLR,PARENTNETPROFIT,KCFJCXSYJLR,TOTALOPERATEREVETZ,"
+           "PARENTNETPROFITTZ,KCFJCXSYJLRTZ,ROEJQ,XSJLL,XSMLL,ZCFZL,"
+           "TOTAL_ASSETS_PK,TOTAL_EQUITY_PK,NETCASH_OPERATE_PK,TOTAL_SHARE,"
+           "A_FREE_SHARE,ROIC")
+
+
+def secucode(code: str, market: str) -> str:
+    """600519 + sh → 600519.SH"""
+    if market == "bj":
+        return f"{code}.BJ"
+    return f"{code}.{'SH' if market == 'sh' else 'SZ'}"
+
+
+def _bal_num(row: dict, key: str):
+    v = safe_float(row.get(key))
+    return round(v / 1e8, 4) if v is not None else None
+
+
+def fetch_balance(code: str, market: str, num_periods: int = 6,
+                  session=None) -> dict[str, dict]:
+    """资产负债表（亿元）：归母权益/少数股东权益/其他权益工具/货币资金/合同负债
+
+    注意：不能用 BPS×总股本 推算归母权益——BPS 会扣除其他权益工具（永续债/优先股）。
+    实测 002307 2026Q3：BPS 2.371×16.49亿股=39.09亿，但实际归母权益 52.99亿
+    （其中其他权益工具 13.90亿），差额 13.9亿；必须直接读 TOTAL_PARENT_EQUITY。
+    """
+    s = session or make_session()
+    rows = []
+    for report, cols in BAL_REPORTS:
+        params = {
+            "reportName": report,
+            "columns": cols,
+            "filter": f'(SECUCODE="{secucode(code, market)}")',
+            "pageSize": max(num_periods + 20, 24),
+            "pageNumber": 1,
+            "sortColumns": "REPORT_DATE",
+            "sortTypes": "-1",
+        }
+        d = get_json(s, require("finance_api_url"), params=params)
+        rows = ((d or {}).get("result") or {}).get("data") or []
+        if rows:
+            break
+    out: dict[str, dict] = {}
+    for r in rows:
+        p = str(r.get("REPORT_DATE") or "")[:10]
+        if not p or p in out:
+            continue
+        out[p] = {
+            "total_assets": _bal_num(r, "TOTAL_ASSETS"),
+            "total_liabilities": _bal_num(r, "TOTAL_LIABILITIES"),
+            "total_equity": _bal_num(r, "TOTAL_EQUITY"),
+            "parent_equity": _bal_num(r, "TOTAL_PARENT_EQUITY"),
+            "minority_equity": _bal_num(r, "MINORITY_EQUITY"),
+            "other_equity_tool": _bal_num(r, "OTHER_EQUITY_TOOL"),
+            "monetary_funds": _bal_num(r, "MONETARYFUNDS"),
+            "contract_liab": _bal_num(r, "CONTRACT_LIAB"),
+            "shares": _bal_num(r, "SHARE_CAPITAL"),
+        }
+        if len(out) >= num_periods:
+            break
+    return out
+
+
+def fetch_finance(code: str, market: str, num_periods: int = 6,
+                  session=None) -> dict:
+    """返回与旧 DataFetcher.fetch_finance 相同结构的 dict
+
+    {income: [...], balance: [...], cashflow: [...], ttm: {...}}
+    """
+    empty = {"income": [], "balance": [], "cashflow": [], "ttm": {}}
+    s = session or make_session()
+    params = {
+        "reportName": REPORT,
+        "columns": COLUMNS,
+        "filter": f'(SECUCODE="{secucode(code, market)}")',
+        "pageSize": max(num_periods + 20, 24),
+        "pageNumber": 1,
+        "sortColumns": "REPORT_DATE",
+        "sortTypes": "-1",
+    }
+    d = get_json(s, require("finance_api_url"), params=params)
+    if not d:
+        return empty
+    data = ((d.get("result") or {}).get("data")) or []
+    if not isinstance(data, list) or not data:
+        return empty
+
+    income, balance, cashflow = [], [], []
+    by_period: dict[str, dict] = {}
+    try:
+        bal = fetch_balance(code, market, num_periods, session=s)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"资产负债表获取失败 {code}: {e}")
+        bal = {}
+    for r in data[:num_periods]:
+        p = str(r.get("REPORT_DATE") or "")[:10]
+        if not p:
+            continue
+        rev = safe_float(r.get("TOTALOPERATEREVE"))
+        np_ = safe_float(r.get("PARENTNETPROFIT"))
+        ded = safe_float(r.get("KCFJCXSYJLR"))
+        ta = safe_float(r.get("TOTAL_ASSETS_PK"))
+        te = safe_float(r.get("TOTAL_EQUITY_PK"))
+        bps = safe_float(r.get("BPS"))
+        shares = safe_float(r.get("TOTAL_SHARE"))
+        ocf = safe_float(r.get("NETCASH_OPERATE_PK"))
+        debt = safe_float(r.get("ZCFZL"))
+        parent_eq = (bps * shares / 1e8) if (bps and shares) else None
+        b = bal.get(p) or {}
+        if b.get("total_assets") is not None:
+            ta = b["total_assets"] * 1e8
+        if b.get("total_equity") is not None:
+            te = b["total_equity"] * 1e8
+        if b.get("parent_equity") is not None:
+            parent_eq = b["parent_equity"]  # 亿（下方直接 round 使用）
+        if b.get("total_liabilities") is not None and ta is not None and ta > 0:
+            debt = round(b["total_liabilities"] * 1e8 / ta * 100, 4)
+        inc = {
+            "period": p,
+            "revenue": round(rev / 1e8, 4) if rev is not None else None,
+            "net_profit": round(np_ / 1e8, 4) if np_ is not None else None,
+            "deduct_profit": round(ded / 1e8, 4) if ded is not None else None,
+            "gross_margin": safe_float(r.get("XSMLL")),
+            "eps": safe_float(r.get("EPSJB")),
+            "roe": safe_float(r.get("ROEJQ")),
+            "net_profit_yoy": safe_float(r.get("PARENTNETPROFITTZ")),
+            "revenue_yoy": safe_float(r.get("TOTALOPERATEREVETZ")),
+            "source": "public_finance",
+        }
+        income.append(inc)
+        by_period[p] = inc
+        minority = b.get("minority_equity")
+        if minority is None and te is not None and parent_eq is not None:
+            minority = round(te / 1e8 - parent_eq, 4)
+        bal_liab = b.get("total_liabilities")
+        if bal_liab is None and ta is not None and debt is not None:
+            bal_liab = round(ta / 1e8 * debt / 100, 4)
+        balance.append({
+            "period": p,
+            "total_assets": round(ta / 1e8, 4) if ta is not None else None,
+            "total_equity": round(te / 1e8, 4) if te is not None else None,
+            "parent_equity": round(parent_eq, 4) if parent_eq is not None else None,
+            "minority_equity": minority,
+            "total_liabilities": bal_liab,
+            "debt_ratio": debt,
+            "other_equity_tool": b.get("other_equity_tool"),
+            "monetary_funds": b.get("monetary_funds"),
+            "contract_liab": b.get("contract_liab"),
+            "source": "public_finance" if not b else "public_balance",
+        })
+        cashflow.append({
+            "period": p,
+            "ocf": round(ocf / 1e8, 4) if ocf is not None else None,
+            "source": "public_finance",
+        })
+
+    # ---- 年度历史（近 5 个完整年度，供自建基准情景用，不依赖卖方预测）----
+    annual = []
+    seen_annual = set()
+    for r in data:
+        p0 = str(r.get("REPORT_DATE") or "")[:10]
+        if not p0.endswith("12-31") or p0 in seen_annual:
+            continue
+        seen_annual.add(p0)
+        rev = safe_float(r.get("TOTALOPERATEREVE"))
+        np0 = safe_float(r.get("PARENTNETPROFIT"))
+        ded = safe_float(r.get("KCFJCXSYJLR"))
+        ocf0 = safe_float(r.get("NETCASH_OPERATE_PK"))
+        annual.append({
+            "period": p0,
+            "revenue": round(rev / 1e8, 4) if rev is not None else None,
+            "net_profit": round(np0 / 1e8, 4) if np0 is not None else None,
+            "deduct_profit": round(ded / 1e8, 4) if ded is not None else None,
+            "gross_margin": safe_float(r.get("XSMLL")),
+            "roe": safe_float(r.get("ROEJQ")),
+            "ocf": round(ocf0 / 1e8, 4) if ocf0 is not None else None,
+            "debt_ratio": safe_float(r.get("ZCFZL")),
+            "eps": safe_float(r.get("EPSJB")),
+            "source": "public_finance",
+        })
+        if len(annual) >= 5:
+            break
+
+    # ---- 单季运行率（累计报表差分；季报是年内累计口径）----
+    cf_by_period = {c["period"]: c for c in cashflow}
+    prev_md = {"06-30": "03-31", "09-30": "06-30", "12-31": "09-30"}
+    q_map = {"03-31": 1, "06-30": 2, "09-30": 3, "12-31": 4}
+
+    def _diff(a, b):
+        return round(a - b, 4) if (a is not None and b is not None) else None
+
+    quarterly = []
+    for inc in income:
+        p0 = inc.get("period", "")
+        y, md = p0[:4], p0[5:]
+        if md not in q_map:
+            continue
+        if md == "03-31":
+            prev = None
+        else:
+            prev = by_period.get(f"{y}-{prev_md[md]}")
+            if prev is None:
+                continue
+        rev_q = inc.get("revenue") if prev is None else _diff(inc.get("revenue"), prev.get("revenue"))
+        np_q = inc.get("net_profit") if prev is None else _diff(inc.get("net_profit"), prev.get("net_profit"))
+        ded_q = inc.get("deduct_profit") if prev is None else _diff(inc.get("deduct_profit"), prev.get("deduct_profit"))
+        cur_c = cf_by_period.get(p0)
+        prev_c = cf_by_period.get(prev.get("period")) if prev else None
+        ocf_q = None
+        if cur_c and cur_c.get("ocf") is not None:
+            ocf_q = cur_c.get("ocf") if prev is None else _diff(cur_c.get("ocf"), prev_c.get("ocf") if prev_c else None)
+        quarterly.append({
+            "period": p0,
+            "quarter": f"{y}Q{q_map[md]}",
+            "revenue": rev_q,
+            "net_profit": np_q,
+            "deduct_profit": ded_q,
+            "ocf": ocf_q,
+            "gross_margin": inc.get("gross_margin"),
+        })
+
+    # ---- TTM：最新一期累计 + 上一年年报 - 上年同期累计 ----
+    ttm = {}
+    shares_raw = safe_float(data[0].get("TOTAL_SHARE"))
+    if income:
+        latest = income[0]
+        lp = latest["period"]         # 2026-09-30
+        ttm["period"] = lp
+        ttm["eps"] = latest.get("eps")  # 年报口径正确；季报随后用 TTM 净利/股本重算
+        ttm["net_profit"] = latest.get("net_profit")
+        ttm["revenue"] = latest.get("revenue")
+        y, md = lp[:4], lp[5:]
+        prev_year_annual = f"{int(y)-1}-12-31"
+        prev_same = f"{int(y)-1}{lp[4:]}"
+        if md == "12-31":
+            ttm["net_profit"] = latest.get("net_profit")
+            ttm["revenue"] = latest.get("revenue")
+            ttm["ocf"] = cashflow[0].get("ocf")
+        else:
+            a = by_period.get(prev_year_annual)
+            b = by_period.get(prev_same)
+            if a and b and None not in (latest.get("net_profit"), a.get("net_profit"), b.get("net_profit")):
+                ttm["net_profit"] = round(latest["net_profit"] + a["net_profit"] - b["net_profit"], 4)
+            if a and b and None not in (latest.get("revenue"), a.get("revenue"), b.get("revenue")):
+                ttm["revenue"] = round(latest["revenue"] + a["revenue"] - b["revenue"], 4)
+            # OCF TTM
+            cf_by_p = {c["period"]: c for c in cashflow}
+            ca = cf_by_p.get(prev_year_annual)
+            cb = cf_by_p.get(prev_same)
+            if ca and cb and None not in (cashflow[0].get("ocf"), ca.get("ocf"), cb.get("ocf")):
+                ttm["ocf"] = round(cashflow[0]["ocf"] + ca["ocf"] - cb["ocf"], 4)
+            # TTM EPS 必须用 TTM 净利 / 总股本：季报 EPSJB 是年内累计值（如 600519
+            # 2026Q3 EPSJB=51.53 是 9 个月累计，TTM EPS 应≈65.72）。
+            if ttm.get("net_profit") is not None and shares_raw:
+                ttm["eps"] = round(ttm["net_profit"] / (shares_raw / 1e8), 4)
+
+    return {"income": income, "balance": balance, "cashflow": cashflow, "ttm": ttm,
+            "annual": annual, "quarterly": quarterly}
+
+
+def fetch_forecast(code: str, market: str, limit: int = 6, session=None) -> list[dict]:
+    """公司业绩预告/业绩快报等自身披露（公告口径，非卖方预测）"""
+    import datetime as _dt
+    s = session or make_session()
+    params = {
+        "reportName": "RPT_PUBLIC_OP_NEWPREDICT",
+        "columns": ("SECURITY_CODE,NOTICE_DATE,REPORT_DATE,PREDICT_FINANCE,"
+                    "PREDICT_AMT_LOWER,PREDICT_AMT_UPPER,ADD_AMP_LOWER,ADD_AMP_UPPER,"
+                    "PREDICT_TYPE,PREDICT_CONTENT"),
+        "filter": f'(SECURITY_CODE="{code}")',
+        "pageSize": 30,
+        "pageNumber": 1,
+        "sortColumns": "NOTICE_DATE",
+        "sortTypes": "-1",
+    }
+    try:
+        d = get_json(s, require("finance_api_url"), params=params)
+    except Exception:  # noqa: BLE001
+        return []
+    rows = ((d or {}).get("result") or {}).get("data") or []
+    out = []
+    seen = set()
+    min_year = _dt.date.today().year - 1
+    for r in rows:
+        notice = str(r.get("NOTICE_DATE") or "")[:10]
+        report = str(r.get("REPORT_DATE") or "")[:10]
+        fin = str(r.get("PREDICT_FINANCE") or "").strip()
+        if not notice or not report:
+            continue
+        try:
+            if int(notice[:4]) < min_year:
+                continue
+        except ValueError:
+            pass
+        key = (report, fin)
+        if key in seen:
+            continue
+        seen.add(key)
+        lo = safe_float(r.get("PREDICT_AMT_LOWER"))
+        hi = safe_float(r.get("PREDICT_AMT_UPPER"))
+        out.append({
+            "notice_date": notice,
+            "report_date": report,
+            "type": str(r.get("PREDICT_TYPE") or "").strip(),
+            "finance": fin,
+            "amount_lower": round(lo / 1e8, 4) if lo is not None else None,
+            "amount_upper": round(hi / 1e8, 4) if hi is not None else None,
+            "yoy_lower": safe_float(r.get("ADD_AMP_LOWER")),
+            "yoy_upper": safe_float(r.get("ADD_AMP_UPPER")),
+            "content": str(r.get("PREDICT_CONTENT") or "").strip()[:180],
+        })
+        if len(out) >= limit:
+            break
+    return out

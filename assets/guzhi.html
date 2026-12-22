@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5" />
+  <title id="docTitle">估值报告｜估值专家</title>
+  <script charset="utf-8" src="https://cdn.jsdelivr.net/npm/echarts@4.9.0/dist/echarts.min.js"></script>
+  <style>
+    /* 兼容约束：不用 CSS 变量 / flex / grid；布局用 float + clearfix，适配通达信 IE/Trident 与手机浏览器 */
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+    body { margin: 0; font-family: "Microsoft YaHei", "Segoe UI", Arial, sans-serif; background: #f7f8fb; color: #162033; line-height: 1.62; }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 24px 56px; }
+    .hero { background: #ffffff; background: linear-gradient(135deg, #ffffff 0%, #eef4ff 100%); border: 1px solid #e5e7eb; border-radius: 22px; padding: 28px; box-shadow: 0 8px 24px rgba(16, 24, 40, 0.08); }
+    h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: -0.02em; word-wrap: break-word; }
+    h2 { margin: 34px 0 12px; font-size: 22px; word-wrap: break-word; }
+    h3 { margin: 18px 0 8px; font-size: 17px; }
+    .sub { color: #667085; margin: 0; }
+    .cf:after { content: ""; display: table; clear: both; }
+    .grid { margin-top: 18px; }
+    .grid .card { float: left; width: 15.5%; margin-right: 1.1%; }
+    .grid .metric .v { font-size: 18px; line-height: 1.2; height: auto; }
+    .two .card { float: none; width: 100%; margin-right: 0; margin-bottom: 14px; }
+    .grid .card.mlast, .two .card.mlast { margin-right: 0; }
+    .two .card.mlast { margin-bottom: 0; }
+    .card { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 16px; padding: 16px; box-shadow: 0 4px 14px rgba(16, 24, 40, 0.05); }
+    .metric { height: 132px; overflow: hidden; position: relative; }
+    .metric .k { font-size: 13px; color: #667085; height: 22px; overflow: hidden; padding-right: 58px; }
+    .metric .v { font-size: 22px; font-weight: 750; margin-top: 4px; height: 34px; line-height: 34px; overflow: hidden; }
+    .metric .note { font-size: 11px; color: #667085; margin-top: 4px; height: 48px; line-height: 1.32; overflow: hidden; }
+    .red { color: #d92d20; } .green { color: #079455; } .blue { color: #2563eb; } .amber { color: #b54708; }
+    .section { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 20px; padding: 22px; margin-top: 20px; box-shadow: 0 8px 24px rgba(16, 24, 40, 0.08); }
+    .table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    table { width: 100%; min-width: 520px; table-layout: fixed; border-collapse: collapse; margin: 12px 0; font-size: 14px; }
+    th, td { border-bottom: 1px solid #e5e7eb; padding: 10px 8px; text-align: left; vertical-align: top; word-wrap: break-word; overflow-wrap: break-word; word-break: break-all; }
+    th { color: #344054; background: #f9fafb; font-weight: 700; }
+    .callout { border-left: 4px solid #d92d20; background: #fff7f5; padding: 12px 14px; border-radius: 12px; margin: 14px 0; word-wrap: break-word; }
+    .chart { height: 340px; width: 100%; margin-top: 8px; }
+    .chart-peer { height: 360px; }
+    ul { margin: 8px 0 0 20px; padding: 0; }
+    .small { color: #667085; font-size: 13px; word-wrap: break-word; }
+    .mid-read { display: block; margin-top: 6px; color: #111111; font-weight: 700; font-size: 13px; line-height: 1.5; word-wrap: break-word; }
+    .footer { color: #667085; font-size: 12px; margin-top: 20px; word-wrap: break-word; }
+    .loading { color: #667085; padding: 40px 16px; text-align: center; }
+    .live-badge { position: absolute; top: 14px; right: 12px; display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #dcfae6; color: #067647; margin-left: 0; vertical-align: middle; }
+    .live-badge.off { background: #fee4e2; color: #b42318; }
+    code { background: #eef2f7; padding: 1px 6px; border-radius: 6px; font-size: 12px; word-break: break-all; }
+    a { color: #2563eb; }
+
+    /* 回到首页浮动按钮 */
+    .back-home-fab { position: fixed; top: 16px; right: 16px; z-index: 9999; display: inline-block; background: #2563eb; color: #fff !important; border-radius: 12px; padding: 10px 18px; font-size: 14px; font-weight: 700; text-decoration: none; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.3); white-space: nowrap; transition: background .15s; }
+    .back-home-fab:hover { background: #1d4ed8; }
+    /* hero 区导航链接行 */
+    .nav-row { margin-top: 12px; }
+    .nav-row a { display: inline-block; font-size: 13px; font-weight: 700; padding: 6px 14px; border-radius: 10px; text-decoration: none; margin-right: 8px; }
+    .nav-row a.primary { background: #2563eb; color: #fff; }
+    .nav-row a.primary:hover { background: #1d4ed8; }
+    .nav-row a.ghost { background: #fff; color: #2563eb; border: 1px solid #b3c6f0; }
+
+    /* 平板 */
+    @media (max-width: 980px) {
+      .wrap { padding: 20px 16px 48px; }
+      .hero { padding: 20px; border-radius: 18px; }
+      .grid .card, .two .card { float: none; width: 100%; margin-right: 0; margin-bottom: 12px; }
+      .grid .card.mlast { margin-bottom: 0; }
+      .metric { height: auto; min-height: 108px; overflow: visible; }
+      .metric .k, .metric .v, .metric .note { height: auto; overflow: visible; }
+      .metric .v { line-height: 1.3; margin-top: 6px; }
+      .metric .note { margin-top: 6px; }
+      .chart { height: 300px; }
+      .chart-peer { height: 320px; }
+      h1 { font-size: 24px; }
+      h2 { font-size: 20px; margin-top: 28px; }
+      .section { padding: 18px; border-radius: 16px; }
+      .back-home-fab { top: 10px; right: 10px; padding: 8px 14px; font-size: 13px; }
+    }
+
+    /* 手机 */
+    @media (max-width: 640px) {
+      .wrap { padding: 12px 10px 40px; }
+      .hero { padding: 16px 14px; border-radius: 14px; box-shadow: 0 4px 14px rgba(16, 24, 40, 0.06); }
+      h1 { font-size: 20px; }
+      h2 { font-size: 18px; margin: 22px 0 10px; }
+      h3 { font-size: 15px; }
+      .sub { font-size: 13px; }
+      .card { padding: 14px; border-radius: 12px; }
+      .section { padding: 14px; margin-top: 14px; border-radius: 14px; }
+      .metric .v { font-size: 18px; }
+      .metric .k { font-size: 12px; }
+      .metric .note { font-size: 11px; }
+      table { min-width: 480px; font-size: 12px; }
+      th, td { padding: 8px 6px; }
+      .chart { height: 260px; }
+      .chart-peer { height: 280px; }
+      .callout { padding: 10px 12px; font-size: 13px; }
+      .footer { font-size: 11px; }
+      .live-badge { margin-left: 4px; }
+      .back-home-fab { top: 8px; right: 8px; padding: 7px 12px; font-size: 12px; border-radius: 10px; }
+      .nav-row a { font-size: 12px; padding: 5px 10px; margin-right: 6px; margin-bottom: 4px; }
+    }
+
+    /* 超窄屏（通达信窄窗 / 小手机） */
+    @media (max-width: 400px) {
+      .wrap { padding: 10px 8px 32px; }
+      h1 { font-size: 18px; }
+      .chart { height: 240px; }
+      .chart-peer { height: 260px; }
+      table { min-width: 440px; }
+    }
+  </style>
+<script>window.__GZ_LIVE_QUOTE__ = { primary: "__GZ_LIVE_QUOTE_PRIMARY__", secondary: "__GZ_LIVE_QUOTE_SECONDARY__" };</script>
+</head>
+<body>
+  <div class="wrap">
+    <div id="appLoading" class="loading">正在载入估值数据…</div>
+    <div id="appRoot" style="display:none">
+      <section class="hero">
+        <a href="index.html" class="back-home-fab">&#8592; 回到首页</a>
+        <h1 id="h1"></h1>
+        <p class="sub" id="heroSub"></p>
+        <div class="nav-row">
+          <a href="index.html" class="primary">&#8592; 回到首页 · 搜索其他标的</a>
+          <a href="scan.html" class="ghost">市场扫描 · 按价格区间筛选</a>
+        </div>
+        <div class="grid cf">
+          <div class="card metric"><div class="k">当前价格 <span id="liveBadge" class="live-badge off">快照</span></div><div class="v" id="mPrice">—</div><div class="note" id="mPriceNote">—</div></div>
+          <div class="card metric"><div class="k">主合理区间</div><div class="v" id="mFair">—</div><div class="note" id="mFairNote">—</div></div>
+          <div class="card metric"><div class="k">偏低区</div><div class="v blue" id="mWatch">—</div><div class="note" id="mWatchNote">—</div></div>
+          <div class="card metric"><div class="k">偏贵区</div><div class="v amber" id="mExp">—</div><div class="note" id="mExpNote">—</div></div>
+          <div class="card metric"><div class="k">击球区</div><div class="v green" id="mBuy">—</div><div class="note" id="mBuyNote">—</div></div>
+          <div class="card metric mlast"><div class="k">现价位置</div><div class="v" id="mPos">—</div><div class="note" id="mPosNote">—</div></div>
+        </div>
+        <div class="callout"><strong>一句话结论：</strong><span id="mConclusion">—</span></div>
+        <p class="small" id="mMid"></p>
+      </section>
+
+      <section class="section">
+        <h2>一、数据底座：先拆穿估值陷阱</h2>
+        <div class="table-scroll"><table><thead><tr><th>口径</th><th>关键事实</th><th>估值含义</th></tr></thead><tbody id="tblTraps"></tbody></table></div>
+      </section>
+
+      <section class="section">
+        <h2>二、分部事实：把公司拆成能称重的资产</h2>
+        <div class="table-scroll"><table><thead><tr><th>业务</th><th>收入/利润/资产</th><th>竞争力与进展</th><th>本轮锚</th></tr></thead><tbody id="tblSeg"></tbody></table></div>
+      </section>
+
+      <section class="section">
+        <h2>三、三情景估值：主情景不放双重乐观</h2>
+        <div class="two cf">
+          <div class="card"><h3>主路径（亿元，归母口径）</h3><div class="table-scroll"><table><thead><tr><th>分部/项目</th><th>保守</th><th>中性</th><th>乐观</th></tr></thead><tbody id="tblMain"></tbody></table></div></div>
+          <div class="card mlast"><h3>交叉验证（亿元）</h3><div class="table-scroll"><table><thead><tr><th>路径</th><th>保守</th><th>中性</th><th>乐观</th></tr></thead><tbody id="tblCross"></tbody></table></div><p class="small" id="scNote"></p></div>
+        </div>
+        <div id="scenarioChart" class="chart"></div>
+      </section>
+
+      <section class="section">
+        <h2>四、同业锚：倍数从市场里找，不凭空拍脑袋</h2>
+        <div id="peerChart" class="chart chart-peer"></div>
+        <p class="small" id="peerNote"></p>
+        <ul id="peerBullets"></ul>
+      </section>
+
+      <section class="section">
+        <h2>五、市场现在定价了什么？</h2>
+        <p id="marketPricing"></p>
+        <div class="callout"><strong>估值专家称重：</strong><span id="weighing">—</span></div>
+        <div class="table-scroll"><table><thead><tr><th>触发器</th><th>证实阈值</th><th>证伪阈值</th><th>动作</th></tr></thead><tbody id="tblTrig"></tbody></table></div>
+      </section>
+
+      <section class="section">
+        <h2>六、数据缺口与风险提示</h2>
+        <div class="table-scroll"><table><thead><tr><th>事项</th><th>影响</th><th>后续核验</th></tr></thead><tbody id="tblGaps"></tbody></table></div>
+      </section>
+
+      <p class="footer" id="footer"></p>
+      <p style="margin-top:16px;text-align:center;"><a href="index.html" style="display:inline-block;background:#2563eb;color:#fff;border-radius:10px;padding:8px 20px;font-size:13px;font-weight:700;text-decoration:none;">&#8592; 回到首页 · 搜索其他标的</a>&nbsp;&nbsp;<a href="scan.html" style="display:inline-block;background:#fff;color:#2563eb;border:1px solid #b3c6f0;border-radius:10px;padding:8px 20px;font-size:13px;font-weight:700;text-decoration:none;">市场扫描</a></p>
+    </div>
+    <div id="appError" class="loading" style="display:none"></div>
+    <div id="appEmpty" class="loading" style="display:none">
+      <p style="font-size:18px;color:#162033;font-weight:700;margin:0 0 10px">估值专家 · 共享渲染页</p>
+      <p style="margin:0 0 6px">本页未指定标的，不显示任何公司数据。</p>
+      <p style="margin:0 0 14px">请在地址栏加 <code>?stock=代码</code>（如 <code>guzhi.html?stock=601600</code>），或通过下方按钮返回首页选择。</p>
+      <a href="index.html" style="display:inline-block;background:#2563eb;color:#fff;border-radius:12px;padding:10px 18px;font-size:14px;font-weight:700;text-decoration:none;box-shadow:0 4px 14px rgba(37,99,235,.25)">&#8592; 回到首页 · 搜索标的</a>
+    </div>
+  </div>
+
+  <script>
+  (function () {
+    "use strict";
+    var DATA = null;
+    var scenarioChart = null;
+    var peerChart = null;
+
+    function $(id) { return document.getElementById(id); }
+    function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+    function fmt(n, d) { if (d == null) d = 2; var p = Math.pow(10, d); return (Math.round(n * p) / p).toString(); }
+    function getQuery(name) { var m = new RegExp("[?&]" + name + "=([^&#]*)").exec(location.search); return m ? decodeURIComponent(m[1]) : null; }
+    function addEvent(obj, ev, fn) { if (obj.addEventListener) { obj.addEventListener(ev, fn, false); } else if (obj.attachEvent) { obj.attachEvent("on" + ev, fn); } }
+
+    function winW() {
+      var w = 0;
+      if (typeof window.innerWidth === "number" && window.innerWidth > 0) w = window.innerWidth;
+      else if (document.documentElement && document.documentElement.clientWidth) w = document.documentElement.clientWidth;
+      else if (document.body && document.body.clientWidth) w = document.body.clientWidth;
+      return w || 1024;
+    }
+
+    function chartMetrics() {
+      var w = winW();
+      if (w <= 400) {
+        return { barMax: 18, barGap: "48%", catGap: "42%", font: 10, gridL: 40, gridR: 16, gridB: 52, peerBarMax: 14, labelRotate: 28 };
+      }
+      if (w <= 640) {
+        return { barMax: 22, barGap: "45%", catGap: "40%", font: 11, gridL: 44, gridR: 18, gridB: 48, peerBarMax: 16, labelRotate: 24 };
+      }
+      if (w <= 980) {
+        return { barMax: 28, barGap: "42%", catGap: "38%", font: 12, gridL: 50, gridR: 22, gridB: 44, peerBarMax: 20, labelRotate: 18 };
+      }
+      return { barMax: 34, barGap: "40%", catGap: "36%", font: 12, gridL: 52, gridR: 24, gridB: 40, peerBarMax: 24, labelRotate: 0 };
+    }
+
+    // 兼容老浏览器（含通达信内嵌 IE 内核）：script 标签注入加载，支持 onload 与 onreadystatechange。
+    function loadScript(src, timeout, cb) {
+      var s = document.createElement("script");
+      var done = false;
+      var timer = setTimeout(function () { if (!done) { done = true; if (s.parentNode) s.parentNode.removeChild(s); cb(new Error("timeout")); } }, timeout || 6000);
+      function ok() { if (!done) { done = true; clearTimeout(timer); cb(null); } }
+      function bad() { if (!done) { done = true; clearTimeout(timer); if (s.parentNode) s.parentNode.removeChild(s); cb(new Error("neterr")); } }
+      s.onload = ok;
+      s.onerror = bad;
+      s.onreadystatechange = function () { if (this.readyState === "loaded" || this.readyState === "complete") ok(); };
+      s.charset = "utf-8";
+      s.src = src + (src.indexOf("?") >= 0 ? "&" : "?") + "_=" + (new Date().getTime());
+      document.getElementsByTagName("head")[0].appendChild(s);
+    }
+
+    // 实时股价：主行情接口（script 跨域注入后读 v_代码 全局变量），失败回退备用接口，再失败用快照价。
+    function fetchTencent(symbol, cb) {
+      var live = window.__GZ_LIVE_QUOTE__ || {};
+      if (!live.primary) { cb(new Error("no-live-config")); return; }
+      loadScript(live.primary + symbol, 6000, function (err) {
+        if (err) { cb(err); return; }
+        var v = window["v_" + symbol];
+        if (!v) { cb(new Error("empty")); return; }
+        var p = String(v).split("~");
+        var price = parseFloat(p[3]);
+        try { window["v_" + symbol] = undefined; } catch (e) {}
+        if (!isFinite(price) || price <= 0) { cb(new Error("bad")); return; }
+        cb(null, { price: price });
+      });
+    }
+    function fetchSina(symbol, cb) {
+      var live = window.__GZ_LIVE_QUOTE__ || {};
+      if (!live.secondary) { cb(new Error("no-live-config")); return; }
+      loadScript(live.secondary + symbol, 5000, function (err) {
+        if (err) { cb(err); return; }
+        var v = window["hq_str_" + symbol];
+        if (!v) { cb(new Error("empty")); return; }
+        var p = String(v).split(",");
+        var price = parseFloat(p[3]);
+        try { window["hq_str_" + symbol] = undefined; } catch (e) {}
+        if (!isFinite(price) || price <= 0) { cb(new Error("bad")); return; }
+        cb(null, { price: price });
+      });
+    }
+    function fetchLive(symbol, cb) {
+      fetchTencent(symbol, function (err, res) {
+        if (!err && res) { cb(res); return; }
+        fetchSina(symbol, function (err2, res2) { cb(res2 || null); });
+      });
+    }
+    // 防御性去标签：渲染器已在卡片标题固定显示「主合理区间/击球区」等，
+    // 若数据文件误将标签写进 text 值，这里剥离，避免双重显示。
+    function cleanLabel(s) {
+      if (typeof s !== "string") return s;
+      // 1) 剥离误写入区间值的卡片标题标签（渲染器已在卡片标题固定显示）
+      s = s.replace(/^(主合理区间|公允区间|合理区间|估值区间|价值区间|合理价值区间|合理估值区间|击球区|买点|买点线|击球区上限)[:：]?\s*/, "");
+      // 2) 防御：若误把市值写进区间值，剥离避免与 capText 双重显示（防技能契约被绕过）
+      s = s.replace(/[（(]\s*(对应)?(总)?市值[^）)]*[）)]/g, "");
+      s = s.replace(/[，,、]?\s*公允市值\s*约?\s*[\d.]+\s*[–~至到]\s*[\d.]+\s*亿/g, "");
+      s = s.replace(/\s*对应股价\s*[\d.]+\s*[–~至到]\s*[\d.]+\s*元/g, "");
+      return s.replace(/\s{2,}/g, " ").trim();
+    }
+
+    function altVal(r, key) {
+      var aliases = {
+        k: ["k", "title", "name", "metric"], fact: ["fact", "body", "detail", "watch"], meaning: ["meaning", "logic", "impact"],
+        biz: ["biz", "name"], fin: ["fin", "weight", "anchor"], moat: ["moat", "detail"], anchor: ["anchor", "logic"],
+        name: ["name", "scenario", "method"], bear: ["bear", "anchor"], base: ["base", "pe", "detail"], bull: ["bull", "logic"],
+        t: ["t", "metric"], action: ["action", "watch"], item: ["item", "title"], verify: ["verify", "falsify"]
+      };
+      var arr = aliases[key] || [key], i;
+      for (i = 0; i < arr.length; i++) if (r[arr[i]] != null) return r[arr[i]];
+      return "";
+    }
+    function fillTable(id, rows, cols, strongLast) {
+      var html = "", i, c, r, v, isStrong;
+      rows = rows || [];
+      for (i = 0; i < rows.length; i++) {
+        r = rows[i]; if (typeof r !== "object") r = { item: r, impact: "", verify: "" };
+        isStrong = strongLast && r.total;
+        html += "<tr>";
+        for (c = 0; c < cols.length; c++) {
+          v = altVal(r, cols[c]);
+          v = isStrong ? "<strong>" + esc(v) + "</strong>" : esc(v);
+          html += "<td>" + v + "</td>";
+        }
+        html += "</tr>";
+      }
+      $(id).innerHTML = html;
+    }
+
+    function renderStatic(d) {
+      d.fairRange = d.fairRange || {};
+      d.levels = d.levels || {};
+      d.buyLine = d.buyLine || {};
+      d.snapshot = d.snapshot || {};
+      d.scenarios = d.scenarios || {};
+      d.peers = d.peers || {};
+      d.traps = d.traps || [];
+      d.segments = d.segments || [];
+      d.triggers = d.triggers || [];
+      d.gaps = d.gaps || [];
+      d.zones = d.zones || [];
+      d.peers.bullets = d.peers.bullets || [];
+      d.peers.names = d.peers.names || [];
+      d.peers.pe = d.peers.pe || [];
+      d.peers.pb = d.peers.pb || [];
+      if (d.levels.buyZone == null && d.buyLine.zone != null) d.levels.buyZone = d.buyLine.zone;
+      if (d.levels.watchLine == null && d.buyLine.watch != null) d.levels.watchLine = d.buyLine.watch;
+      document.title = d.name + "(" + d.code + ")估值报告｜估值专家";
+      $("docTitle").innerHTML = esc(d.name + "(" + d.code + ")估值报告｜估值专家");
+      $("h1").innerHTML = esc(d.name + "(" + d.code + ")估值报告");
+      $("heroSub").innerHTML = esc("估值专家 · 数据更新至 " + (d.dataTimestamp || "未标注") + "；现价为页面打开时实时获取，结论随现价联动。");
+      $("mFair").innerHTML = esc(cleanLabel(d.fairRange.text) || ((d.fairRange.low || "—") + " ~ " + (d.fairRange.high || "—") + " 元"));
+      $("mFairNote").innerHTML = esc(d.fairRange.capText || "—");
+      $("mWatch").innerHTML = esc((d.levels.buyZone || "—") + "–" + (d.levels.watchLine || "—") + " 元");
+      $("mWatchNote").innerHTML = esc((d.levels.watchLine || "—") + " 元为偏低区上限，之下为击球区");
+      $("mExp").innerHTML = esc((d.levels.watchLine || "—") + "–" + (d.levels.fairHigh || d.fairRange.high || "—") + " 元");
+      $("mExpNote").innerHTML = esc((d.levels.fairHigh || d.fairRange.high || "—") + " 元为主合理区间上沿，之下为偏贵区");
+      $("mBuy").innerHTML = esc(shortText(cleanLabel(d.buyLine.text) || (d.buyLine.zone ? ("≤ " + d.buyLine.zone + " 元") : "—"), 18));
+      $("mBuyNote").innerHTML = esc(shortText(d.buyLine.zoneNote || "击球区 = 低估，较中长期流动性回归", 32));
+      $("mMid").innerHTML = "<span class=\"mid-read\">怎么读这张表：主合理区间 = 公司值多少钱的估计带；击球区 = 市场低估；偏低区 = 合理偏低；偏贵区 = 合理偏贵；极端定价 = 过热异常。</span>" + "参考口径：中间价格/中枢 = " + esc(d.midPoint || "—") + " 元，仅作为过程量，不作为第二个并列价格区间。";
+
+      fillTable("tblTraps", d.traps, ["k", "fact", "meaning"]);
+      fillTable("tblSeg", d.segments, ["biz", "fin", "moat", "anchor"]);
+      fillTable("tblMain", d.scenarios.main || [], ["name", "bear", "base", "bull"], true);
+      fillTable("tblCross", d.scenarios.cross || [], ["name", "bear", "base", "bull"]);
+      $("scNote").innerHTML = esc(d.scenarios.note || "");
+      $("peerNote").innerHTML = esc(d.peers.note || "");
+      var pb = "", i;
+      for (i = 0; i < d.peers.bullets.length; i++) pb += "<li>" + esc(d.peers.bullets[i]) + "</li>";
+      $("peerBullets").innerHTML = pb;
+      fillTable("tblTrig", d.triggers, ["t", "confirm", "falsify", "action"]);
+      fillTable("tblGaps", d.gaps, ["item", "impact", "verify"]);
+      $("footer").innerHTML = esc(d.footer || "本文仅作估值研究，不构成投资建议。");
+    }
+
+    var LEGACY_ZONE_LABELS = { "观察": "偏低区", "观察区": "偏低区" };
+    function normalizeZone(z) {
+      if (!z || !LEGACY_ZONE_LABELS[z.label]) return z;
+      var c = {}, k;
+      for (k in z) { if (z.hasOwnProperty(k)) c[k] = z[k]; }
+      c.label = LEGACY_ZONE_LABELS[z.label];
+      return c;
+    }
+    function zoneFor(d, price) {
+      var i, z;
+      d.zones = d.zones || [];
+      for (i = 0; i < d.zones.length; i++) {
+        z = d.zones[i];
+        if (price >= z.min && price <= z.max) return normalizeZone(z);
+      }
+      var last = d.zones[d.zones.length - 1];
+      return last ? normalizeZone(last) : { label: "数据不足", tone: "amber", conclusion: "估值数据不足，暂不判断现价位置。", weighing: "估值数据不足，需补齐财务和估值假设后再判断。" };
+    }
+
+    function renderCharts(d, marketCap) {
+      if (typeof echarts === "undefined") return;
+      var m = chartMetrics();
+      var cats = ["保守情景", "中性情景", "乐观情景", "当前市值"];
+      var vals = [
+        { value: d.scenarios.bearCap, itemStyle: { color: "#2563eb" } },
+        { value: d.scenarios.baseCap, itemStyle: { color: "#2563eb" } },
+        { value: d.scenarios.bullCap, itemStyle: { color: "#2563eb" } },
+        { value: Math.round(marketCap), itemStyle: { color: "#d92d20" } }
+      ];
+      if (!scenarioChart) {
+        if (!$("scenarioChart")) return;
+        scenarioChart = echarts.init($("scenarioChart"));
+      }
+      scenarioChart.setOption({
+        tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
+        title: { text: "三情景市值区间 vs 当前市值", left: "center", textStyle: { color: "#162033", fontSize: m.font + 2, fontWeight: "normal" } },
+        grid: { left: m.gridL, right: m.gridR, top: 56, bottom: m.gridB, containLabel: false },
+        xAxis: {
+          type: "category",
+          data: cats,
+          axisLabel: { color: "#475467", fontSize: m.font, interval: 0, rotate: m.labelRotate > 20 ? 0 : 0 }
+        },
+        yAxis: { type: "value", name: "亿元", nameTextStyle: { color: "#667085", fontSize: m.font }, axisLabel: { color: "#667085", fontSize: m.font }, splitLine: { lineStyle: { color: "#eef2f6" } } },
+        series: [{
+          name: "市值",
+          type: "bar",
+          data: vals,
+          barMaxWidth: m.barMax,
+          barCategoryGap: m.catGap,
+          itemStyle: { barBorderRadius: [4, 4, 0, 0] },
+          label: { show: true, position: "top", color: "#344054", fontSize: m.font, formatter: function (p) { return p.value; } }
+        }]
+      }, true);
+
+      if (!peerChart) {
+        if (!$("peerChart")) return;
+        peerChart = echarts.init($("peerChart"));
+      }
+      peerChart.setOption({
+        tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
+        legend: { data: ["PE(TTM)", "PB"], top: 28, textStyle: { color: "#475467", fontSize: m.font } },
+        title: { text: "可比公司估值", left: "center", textStyle: { color: "#162033", fontSize: m.font + 2, fontWeight: "normal" } },
+        grid: { left: m.gridL, right: Math.max(m.gridR, 48), top: 72, bottom: m.gridB + (m.labelRotate ? 8 : 0), containLabel: false },
+        xAxis: {
+          type: "category",
+          data: d.peers.names,
+          axisLabel: { color: "#475467", fontSize: m.font, interval: 0, rotate: m.labelRotate }
+        },
+        yAxis: [
+          { type: "value", name: "PE", min: peerAxisMin(d.peers.pe), nameTextStyle: { color: "#667085", fontSize: m.font }, axisLabel: { color: "#667085", fontSize: m.font }, splitLine: { lineStyle: { color: "#eef2f6" } } },
+          { type: "value", name: "PB", min: peerAxisMin(d.peers.pb), nameTextStyle: { color: "#667085", fontSize: m.font }, axisLabel: { color: "#667085", fontSize: m.font }, splitLine: { show: false } }
+        ],
+        series: [
+          {
+            name: "PE(TTM)",
+            type: "bar",
+            data: d.peers.pe,
+            barMaxWidth: m.peerBarMax,
+            barCategoryGap: m.catGap,
+            itemStyle: { color: "#2563eb", barBorderRadius: [4, 4, 0, 0] },
+            label: { show: winW() > 640, position: function (pp) { return (pp && pp.value < 0) ? "bottom" : "top"; }, color: "#344054", fontSize: m.font - 1 }
+          },
+          {
+            name: "PB",
+            type: "line",
+            yAxisIndex: 1,
+            data: d.peers.pb,
+            symbolSize: winW() <= 640 ? 5 : 7,
+            itemStyle: { color: "#d92d20" },
+            lineStyle: { width: 2 },
+            label: { show: winW() > 720, position: "top", color: "#b42318", fontSize: m.font - 1 }
+          }
+        ]
+      }, true);
+    }
+
+    function fillText(text, vars) {
+      return String(text == null ? "" : text).replace(/\{(\w+)\}/g, function (m, k) { return vars[k] != null ? vars[k] : m; });
+    }
+    function shortText(s, max) {
+      s = String(s == null ? "" : s).replace(/\s+/g, " ");
+      if (s.length <= max) return s;
+      return s.slice(0, max - 1) + "…";
+    }
+
+    function safeRatio(a, b) { return (isFinite(a) && isFinite(b) && b) ? a / b : NaN; }
+    function safeFmt(n, d) { return isFinite(n) ? fmt(n, d) : "—"; }
+    function peerAxisMin(vals) {
+      if (!vals || !vals.length) return 0;
+      var mn = Infinity;
+      for (var i = 0; i < vals.length; i++) { var x = vals[i]; if (isFinite(x) && x < mn) mn = x; }
+      if (!isFinite(mn) || mn >= 0) return 0;
+      return Math.floor(mn * 1.15);
+    }
+    function applyPrice(d, price, live) {
+      var marketCap = d.shares ? price * d.shares : d.snapshot.marketCap;
+      var pe = safeRatio(price, d.snapshot.epsTTM);
+      var peFwd = d.snapshot.epsFwd ? safeRatio(price, d.snapshot.epsFwd) : pe;
+      var pb = safeRatio(price, d.snapshot.bps);
+      var divYield = d.snapshot.dps ? d.snapshot.dps / price * 100 : d.snapshot.divYield;
+      var premium = d.midPoint ? ((price / d.midPoint - 1) * 100) : NaN;
+      var vars = { price: safeFmt(price), cap: isFinite(marketCap) ? Math.round(marketCap) : "—", pe: safeFmt(pe, 1), peFwd: safeFmt(peFwd, 1), pb: safeFmt(pb), divYield: safeFmt(divYield, 1), premium: safeFmt(premium, 1) };
+      var z = zoneFor(d, price);
+      var toneMap = { green: "green", blue: "blue", amber: "amber", red: "red" };
+      var toneClass = toneMap[z.tone] || "amber";
+      var badge = $("liveBadge");
+      var concl, weigh, ts;
+
+      $("mPrice").innerHTML = esc(fmt(price) + " 元");
+      $("mPrice").className = "v";
+      $("mPriceNote").innerHTML = esc("总市值 " + vars.cap + " 亿 / PE-TTM " + vars.pe + " / PB " + vars.pb + " / 股息 " + vars.divYield + "%");
+      if (live) { badge.innerHTML = "实时"; badge.className = "live-badge"; } else { badge.innerHTML = esc("快照 " + d.dataTimestamp); badge.className = "live-badge off"; }
+
+      $("mPos").innerHTML = esc(z.label);
+      $("mPos").className = "v " + toneClass;
+      $("mPosNote").innerHTML = esc("主合理区间 " + d.fairRange.low + "–" + d.fairRange.high + " 元，中枢 " + d.midPoint + " 元");
+
+      concl = fillText(z.conclusion, vars);
+      $("mConclusion").innerHTML = esc(concl);
+      weigh = fillText(z.weighing, vars);
+      $("weighing").innerHTML = esc(weigh);
+      $("marketPricing").innerHTML = esc(fillText(typeof d.marketPricing === "object" ? (d.marketPricing.template || d.marketPricing.static || "") : d.marketPricing, vars));
+
+      try { renderCharts(d, marketCap); } catch (e) {}
+      try { ts = new Date().toISOString(); } catch (e2) { ts = String(new Date().getTime()); }
+      // 供其他程序抓取的当前解析结果
+      window.GUZHI_CURRENT = { code: d.code, name: d.name, price: price, marketCap: Math.round(marketCap), peTTM: vars.pe, peFwd: vars.peFwd, pb: vars.pb, divYield: vars.divYield, live: !!live, zone: z.label, levels: d.levels, conclusion: concl, timestamp: ts };
+    }
+
+    function showError(code) {
+      $("appLoading").style.display = "none";
+      var e = $("appError");
+      e.style.display = "block";
+      e.innerHTML = esc("未能载入 " + code + " 的估值数据，请确认 data/" + code + ".js 存在，或通过 ?stock=代码 指定已生成的标的。");
+    }
+
+    function boot() {
+      var code = getQuery("stock");
+      if (!code) {
+        $("appLoading").style.display = "none";
+        $("appEmpty").style.display = "block";
+        document.title = "估值专家";
+        return;
+      }
+      loadScript("data/" + code + ".js", 8000, function (err) {
+        if (err) { showError(code); return; }
+        var d = (window.GUZHI || {})[code];
+        if (!d) { showError(code); return; }
+        DATA = d;
+        renderStatic(d);
+        $("appLoading").style.display = "none";
+        $("appRoot").style.display = "block";
+        // 先按快照渲染，再尝试实时价覆盖
+        applyPrice(d, d.snapshot.price, false);
+        fetchLive(d.symbol, function (live) {
+          if (live && isFinite(live.price)) applyPrice(d, live.price, true);
+        });
+      });
+    }
+
+    var resizeTimer = null;
+    function onResize() {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        try {
+          if (DATA) {
+            var cur = window.GUZHI_CURRENT;
+            var p = cur && isFinite(cur.price) ? cur.price : (DATA.snapshot && DATA.snapshot.price);
+            var live = cur ? !!cur.live : false;
+            if (isFinite(p)) applyPrice(DATA, p, live);
+          }
+        } catch (e0) {}
+        try { if (scenarioChart) scenarioChart.resize(); } catch (e) {}
+        try { if (peerChart) peerChart.resize(); } catch (e2) {}
+      }, 120);
+    }
+    addEvent(window, "resize", onResize);
+    addEvent(window, "orientationchange", onResize);
+    boot();
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,411 @@
+{
+  "schema_version": "methodology.v1",
+  "generated": "2026-08-22",
+  "source": "research/backtest_report.md 案例后验结论",
+  "classes": {
+    "C1_cycle_price": {
+      "name": "周期价格型",
+      "detect": {
+        "industry_keywords": [
+          "航运",
+          "海运",
+          "养殖",
+          "生猪",
+          "饲养",
+          "有色金属",
+          "煤炭开采",
+          "石油开采",
+          "钢铁",
+          "化工",
+          "化纤",
+          "造纸",
+          "玻璃",
+          "水泥",
+          "航运港口"
+        ],
+        "or_conditions": [
+          {
+            "field": "gross_margin_extreme",
+            "desc": "毛利率处于历史极值（近3年最高/最低20%分位外）"
+          }
+        ]
+      },
+      "rules": [
+        {
+          "id": "R1_1",
+          "priority": "强制",
+          "rule": "禁用PE作为主估值锚（利润是价格函数，PE无意义）",
+          "evidence": "海控案例：作者'市盈率1-2倍仍巨亏'；后验✅方向",
+          "win_rate": "方向100%"
+        },
+        {
+          "id": "R1_2",
+          "priority": "强制",
+          "rule": "主锚改用 PB×历史分位（极端2-3PB 区间），辅以单箱/头均/单吨经济性拆解",
+          "evidence": "海控PB法后验：低点16.7高点25与3PB区间一致",
+          "win_rate": "✅"
+        },
+        {
+          "id": "R1_3",
+          "priority": "强制",
+          "rule": "禁止预测周期品均价；保守情景必须=该商品价格的历史中位数（非当前价）",
+          "evidence": "牧原案例❌：作者假设猪价20-24元（当时高位），实际跌到14元。教训：情景必须含历史极值",
+          "win_rate": "反面验证"
+        },
+        {
+          "id": "R1_4",
+          "priority": "强制",
+          "rule": "若当前利润处于历史高位：默认方向=回归（顶部惯性可能延长，幅度带取推演值±50%）",
+          "evidence": "海控2022实际1097亿 vs 作者预期205-760亿；天齐241亿 vs 120亿——作者4次幅度偏差全是实际更极端",
+          "win_rate": "方向100%"
+        }
+      ],
+      "few_shot_case": "zhongyuan_haikong_2021"
+    },
+    "C2_high_debt": {
+      "name": "高负债型",
+      "detect": {
+        "conditions": [
+          {
+            "field": "debt_ratio",
+            "op": ">",
+            "value": 60,
+            "unit": "%"
+          },
+          {
+            "field": "is_financial",
+            "op": "==",
+            "value": false,
+            "note": "银行保险另按 PB+资本充足率"
+          }
+        ]
+      },
+      "rules": [
+        {
+          "id": "R2_1",
+          "priority": "强制",
+          "rule": "必须计算含债PE=(市值+总负债-货币现金-合同负债)/归母净利，且此值必须出现在 scenarios.cross 数组中",
+          "evidence": "万科后验✅✅：作者用含债PE得出利润降46%/股价10.09的正确空头结论，同期市场按表面5PE看多全部被套",
+          "win_rate": "100%（可验案例1/1）"
+        },
+        {
+          "id": "R2_2",
+          "priority": "强制",
+          "rule": "计算'利润还清净负债年数'=净负债/归母净利，>15年的在 traps 中标注",
+          "evidence": "万科：9000亿净负债/300亿利润=30年→'表面5PE实际30PE'",
+          "win_rate": "同上"
+        },
+        {
+          "id": "R2_3",
+          "priority": "提示",
+          "rule": "合同负债（预收款）可扣除；其余负债（含应付）全部计入",
+          "evidence": "万科/格力案例口径一致",
+          "win_rate": "口径规则"
+        }
+      ],
+      "few_shot_case": "wanke_2021"
+    },
+    "C3_capacity_driven": {
+      "name": "产能驱动型",
+      "detect": {
+        "conditions": [
+          {
+            "field": "industry_keywords",
+            "value": [
+              "电池",
+              "锂电",
+              "光伏",
+              "半导体",
+              "元件",
+              "PCB",
+              "储能"
+            ]
+          },
+          {
+            "field": "capex_growth_hint",
+            "desc": "在建工程/产能规划显著扩张（公开产能数据佐证）"
+          }
+        ]
+      },
+      "rules": [
+        {
+          "id": "R3_1",
+          "priority": "强制",
+          "rule": "推演表必须为：产能×单价×利用率→营收→×净利率→利润×PE，五因子逐步列式",
+          "evidence": "鹏辉案例完整示范：40GW×0.29元/Wh×88%+...=213亿×6.5%=13.84亿",
+          "win_rate": "方向✅"
+        },
+        {
+          "id": "R3_2",
+          "priority": "强制",
+          "rule": "产能投放时点不确定的，gaps 必须标注；情景带宽度=推演值±50%（上行情景常被低估）",
+          "evidence": "胜宏实际43.1亿 vs 预期35-38亿（反向偏差）；作者自注'暂无法确定何时完成'",
+          "win_rate": "方向100%幅度需加宽"
+        },
+        {
+          "id": "R3_3",
+          "priority": "强制",
+          "rule": "价格弹性量化：关键产品价格±10%对利润的影响必须列出（单Wh毛利/单吨利润敏感性）",
+          "evidence": "鹏辉：小储单Wh毛利+0.04元→覆盖Q3净利87%——利润对价格极度敏感",
+          "win_rate": "✅"
+        }
+      ],
+      "few_shot_case": "penghui_2025"
+    },
+    "C4_dividend_stable": {
+      "name": "分红稳定型",
+      "detect": {
+        "conditions": [
+          {
+            "field": "dividend_yield",
+            "op": ">",
+            "value": 3,
+            "unit": "%"
+          },
+          {
+            "field": "net_profit_yoy_stability",
+            "desc": "近3年利润波动<±20%"
+          }
+        ]
+      },
+      "rules": [
+        {
+          "id": "R4_1",
+          "priority": "强制",
+          "rule": "类债锚：合理市值=年分红额/10年期国债收益率，必须出现在 cross 中",
+          "evidence": "伊利案例：分红50-60亿/2.8%=1798-2158亿",
+          "win_rate": "部分（区间上沿偏高）"
+        },
+        {
+          "id": "R4_2",
+          "priority": "强制",
+          "rule": "利率上行情景必须列出（国债收益率+100bp 对市值的冲击）",
+          "evidence": "伊利后验⚠️：预期28-33实际18-29，利率与消费双重压制上沿",
+          "win_rate": "修正规则"
+        }
+      ],
+      "few_shot_case": "yili_2023"
+    },
+    "C5_event_catalyst": {
+      "name": "事件/新品驱动型",
+      "detect": {
+        "conditions": [
+          {
+            "field": "event_flags",
+            "desc": "stage0 事件标签或新闻含新品发布/重组/订单落地"
+          },
+          {
+            "field": "news_hint",
+            "value": [
+              "发布",
+              "上市",
+              "重组",
+              "借壳",
+              "获批"
+            ]
+          }
+        ]
+      },
+      "rules": [
+        {
+          "id": "R5_1",
+          "priority": "强制",
+          "rule": "买点=事件满兑现场景的合理市值×0.7（作者通用折扣系数）",
+          "evidence": "北汽蓝谷✅：500-600亿×0.7=350亿买入，实际600亿兑现；赛力斯同系数",
+          "win_rate": "100%（1/1）"
+        },
+        {
+          "id": "R5_2",
+          "priority": "强制",
+          "rule": "触发器必须含'预期差证伪信号'：发布会定价/首日数据/审批结果，且注明'不及预期立即离场'",
+          "evidence": "北汽蓝谷：发布价40万<预期50万，作者当天撤退躲过后续下跌",
+          "win_rate": "✅✓"
+        }
+      ],
+      "few_shot_case": "beiqi_langu_2024"
+    },
+    "C6_sotp_mixed": {
+      "name": "平台混合型",
+      "detect": {
+        "conditions": [
+          {
+            "field": "segments_count",
+            "op": ">=",
+            "value": 3,
+            "desc": "主营业务构成≥3个显著分部（各>10%）"
+          },
+          {
+            "field": "segment_margin_spread",
+            "op": ">",
+            "value": 15,
+            "unit": "pp",
+            "desc": "分部毛利率差>15个百分点"
+          }
+        ]
+      },
+      "rules": [
+        {
+          "id": "R6_1",
+          "priority": "强制",
+          "rule": "SOTP 分部加总，各分部用各自锚；分部间抵销必须列示",
+          "evidence": "现有产出已实现（中铝案例-1175.86亿抵销），保留",
+          "win_rate": "已验证"
+        },
+        {
+          "id": "R6_2",
+          "priority": "强制",
+          "rule": "分部倍数分层：成熟现金牛≤12x / 成长期≤20x / 贸易通道类≤1x PB",
+          "evidence": "济川案例：存量10PE+增量20PE 双速；中铝营销板块0.5x PB",
+          "win_rate": "口径规则"
+        },
+        {
+          "id": "R6_3",
+          "priority": "强制",
+          "rule": "低毛利通道业务（毛利率<5%）不得用PE估值",
+          "evidence": "中铝营销1420亿收入1.8%毛利；作者'营销板块不创造价值'",
+          "win_rate": "✅"
+        }
+      ],
+      "few_shot_case": "jichuan_changchun_2023"
+    },
+    "C7_growth_endgame": {
+      "name": "成长/终局反推型",
+      "detect": {
+        "conditions": [
+          {
+            "field": "net_profit_yoy",
+            "op": ">",
+            "value": 30,
+            "unit": "%"
+          },
+          {
+            "field": "pe_ttm",
+            "op": ">",
+            "value": 40
+          }
+        ]
+      },
+      "rules": [
+        {
+          "id": "R7_1",
+          "priority": "强制",
+          "rule": "终局反推=市场空间×份额×净利率×PE，但只能作为乐观情景上限，且必须按达成概率折回（作者自标'全部是靠猜'）",
+          "evidence": "寒武纪案例：7500亿终局推演作者自认高度不确定",
+          "win_rate": "待验证"
+        },
+        {
+          "id": "R7_2",
+          "priority": "强制",
+          "rule": "'利润兑现×泡沫倍数'双重乐观叠加不得进入中性情景（现有规则保留，溯源：作者'中远海特为何只给10倍高点'）",
+          "evidence": "海控案例：景气顶不可给高倍数",
+          "win_rate": "✅"
+        },
+        {
+          "id": "R7_3",
+          "priority": "提示",
+          "rule": "产能型成长的净利率提升是主要弹性来源，需单独列示敏感性",
+          "evidence": "赛力斯：净利率2.8%→3.5%是市值弹性核心",
+          "win_rate": "方向✅"
+        },
+        {
+          "id": "R7_4",
+          "priority": "强制",
+          "rule": "游戏公司必须做产品生命周期检验：老游戏流水衰退+新游戏买量成本（销售费用/收入比）是暴雷公式；生命周期顶部的游戏公司禁给成长倍数",
+          "evidence": "三七互娱案例：老游戏到生命周期+新游戏需买量（流量被巨头把持）=暴雷",
+          "win_rate": "三七互娱暴雷实证"
+        }
+      ],
+      "few_shot_case": "hanwuji_2025"
+    },
+    "C8_bank": {
+      "name": "银行金融类",
+      "detect": {
+        "conditions": [
+          {
+            "field": "industry_keywords",
+            "value": [
+              "银行",
+              "股份制银行",
+              "城商行",
+              "农商行"
+            ]
+          }
+        ]
+      },
+      "rules": [
+        {
+          "id": "R8_1",
+          "priority": "强制",
+          "rule": "主锚=PB×普通股权益（扣除优先股/永续债后的归母普通股权益），禁用PE主锚（银行利润是会计估计，坏账暴露时一夜归零——硅谷银行/第一共和案例）",
+          "evidence": "作者171条：银行利润如果都是坏账都是假的；破产价0.1PB不是0.5PB",
+          "win_rate": "PACW案例实证"
+        },
+        {
+          "id": "R8_2",
+          "priority": "强制",
+          "rule": "利润真实性交叉验证：traps必须讨论不良率/拨备覆盖率/净息差趋势——利润质量由资产质量决定",
+          "evidence": "作者169条：银行靠净息差躺赚但含让利实体压力",
+          "win_rate": "方向验证"
+        },
+        {
+          "id": "R8_3",
+          "priority": "强制",
+          "rule": "bear情景必须包含资产质量恶化定价（0.3-0.5PB区间），极端情景参考0.1PB（历史危机级）",
+          "evidence": "作者167/171条：破净可以跌一半到0.3PB；破产价0.1PB",
+          "win_rate": "硅谷银行实证"
+        },
+        {
+          "id": "R8_4",
+          "priority": "提示",
+          "rule": "区分成长银行vs成熟银行（营收/利润增速切换点），成熟银行估值天花板低于白酒",
+          "evidence": "浦发60PE→4PE案例：曾经成长股现在是成熟股",
+          "win_rate": "✓"
+        }
+      ],
+      "few_shot_case": "geli_hanzhai_pe"
+    }
+  },
+  "meta_rules": [
+    {
+      "id": "M1",
+      "rule": "任何处于历史极值的变量（价格/毛利率/利润率），保守情景必须假设回归历史中位数",
+      "evidence": "海控/天齐/南极/万科 4案例全验证",
+      "win_rate": "100%"
+    },
+    {
+      "id": "M2",
+      "rule": "情景带宽度：作者式点推演的结论区间向外扩±50%（作者系统性偏保守，4次幅度偏差全是实际更极端）",
+      "evidence": "后验统计",
+      "win_rate": "4/4"
+    },
+    {
+      "id": "M3",
+      "rule": "通用买点折扣=合理市值×0.7（事件型），×0.9（中枢型）",
+      "evidence": "北汽0.7/赛力斯0.7/牧原0.9",
+      "win_rate": "✅"
+    },
+    {
+      "id": "M4",
+      "rule": "多品牌/多子公司企业必须拆品牌盈亏（现金牛补贴亏损业务的口径必须暴露）",
+      "evidence": "长安案例：燃油车补贴阿维塔/深蓝",
+      "win_rate": "✓"
+    },
+    {
+      "id": "M5",
+      "rule": "PB为主锚时，bear情景必须用历史极值分位（如0.3-0.5PB）而非当前分位——破净不等于底",
+      "evidence": "作者167条：破净也可以跌一半，兴业/民生/海螺水泥案例",
+      "win_rate": "✓"
+    }
+  ],
+  "classification_priority": [
+    "C8_bank",
+    "C2_high_debt",
+    "C1_cycle_price",
+    "C5_event_catalyst",
+    "C3_capacity_driven",
+    "C7_growth_endgame",
+    "C4_dividend_stable",
+    "C6_sotp_mixed"
+  ],
+  "priority_note": "C8>C2>C1 前置：银行金融类行业词判定最客观；高负债次之；周期价格型再次。C2>C1 前置：高负债判定最客观（数字阈值）且胜率最高；C6 兜底（任何公司都可用SOTP验证）"
+}

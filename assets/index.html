@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5" />
+  <title>估值专家 · 标的列表</title>
+  <style>
+    /* 兼容约束：不用 CSS 变量 / flex / grid；float + 块级布局，适配通达信与手机 */
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+    body { margin: 0; font-family: "Microsoft YaHei", "Segoe UI", Arial, sans-serif; background: #f7f8fb; color: #162033; line-height: 1.62; }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 32px 20px 56px; }
+    .hero { background: #ffffff; background: linear-gradient(135deg, #ffffff 0%, #eef4ff 100%); border: 1px solid #e5e7eb; border-radius: 22px; padding: 26px; box-shadow: 0 8px 24px rgba(16, 24, 40, 0.08); }
+    h1 { margin: 0 0 6px; font-size: 26px; word-wrap: break-word; }
+    .sub { color: #667085; margin: 0; font-size: 14px; word-wrap: break-word; }
+    .searchbar { margin-top: 16px; }
+    .searchbar input { width: 100%; height: 42px; line-height: 42px; border: 1px solid #d0d5dd; border-radius: 12px; padding: 0 14px; font-size: 15px; font-family: "Microsoft YaHei", Arial, sans-serif; color: #162033; background: #ffffff; -webkit-appearance: none; appearance: none; }
+    .hint { color: #667085; font-size: 12px; margin-top: 8px; word-wrap: break-word; }
+    .scan-btn { display: inline-block; margin-top: 14px; background: #2563eb; color: #fff; border-radius: 12px; padding: 10px 18px; font-size: 14px; font-weight: 700; text-decoration: none; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25); }
+    .scan-btn:hover { background: #1d4ed8; }
+    .stat { color: #667085; font-size: 13px; margin-top: 16px; }
+    .list { margin-top: 12px; }
+    .item { display: block; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 16px; padding: 16px 18px; margin-bottom: 12px; text-decoration: none; color: #162033; box-shadow: 0 4px 14px rgba(16, 24, 40, 0.05); }
+    .item:hover { box-shadow: 0 8px 24px rgba(16, 24, 40, 0.08); }
+    .item .nm { font-weight: 700; font-size: 17px; }
+    .item .cd { color: #667085; font-size: 13px; margin-left: 8px; }
+    .item .meta { color: #667085; font-size: 12px; margin-top: 4px; clear: both; }
+    .item .go { color: #2563eb; font-weight: 700; font-size: 14px; float: right; }
+    .empty { color: #667085; padding: 30px 12px; text-align: center; }
+    .foot { color: #667085; font-size: 12px; margin-top: 20px; word-wrap: break-word; }
+    code { background: #eef2f7; padding: 1px 6px; border-radius: 6px; font-size: 12px; word-break: break-all; }
+
+    @media (max-width: 720px) {
+      .wrap { padding: 16px 12px 40px; }
+      .hero { padding: 18px 14px; border-radius: 16px; }
+      h1 { font-size: 22px; }
+      .sub { font-size: 13px; }
+      .searchbar input { height: 44px; line-height: 44px; font-size: 16px; border-radius: 10px; }
+      .item { padding: 14px; border-radius: 12px; }
+      .item .nm { font-size: 16px; display: block; margin-right: 56px; }
+      .item .cd { margin-left: 0; display: inline-block; margin-top: 2px; }
+      .item .go { font-size: 13px; }
+      .foot { font-size: 11px; }
+    }
+
+    @media (max-width: 400px) {
+      .wrap { padding: 12px 8px 32px; }
+      h1 { font-size: 20px; }
+      .item .nm { margin-right: 48px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="hero">
+      <h1>估值专家 · 标的列表</h1>
+      <p class="sub">点击任一标的进入估值报告；页面打开时自动获取实时股价，结论随现价联动。直接访问格式：<code>guzhi.html?stock=代码</code></p>
+      <div class="searchbar"><input id="q" type="search" value="" placeholder="输入股票代码或公司名称，例如 601600 / 中国铝业" /></div>
+      <div class="hint">支持代码、公司名称、拼音片段（如数据里提供）。列表来自 <code>data/manifest.js</code>。</div>
+      <a class="scan-btn" href="scan.html">市场扫描 · 按价格区间筛选标的 →</a>
+    </section>
+    <div id="stat" class="stat"></div>
+    <div id="list" class="list"></div>
+    <div id="empty" class="empty" style="display:none">暂无匹配标的。请检查输入，或先运行估值流程生成 data/{代码}.js 并加入 data/manifest.js。</div>
+    <p class="foot">数据文件同时作为程序化数据源：读取 <code>data/{代码}.js</code> 中的 <code>window.GUZHI["代码"]</code>（纯 JSON）即可解析主合理区间、击球区、偏低线、价格分区结论等。</p>
+  </div>
+  <script charset="utf-8" src="data/manifest.js"></script>
+  <script>
+    (function () {
+      function $(id) { return document.getElementById(id); }
+      function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+      function addEvent(obj, ev, fn) { if (obj.addEventListener) { obj.addEventListener(ev, fn, false); } else if (obj.attachEvent) { obj.attachEvent("on" + ev, fn); } }
+      function normItem(x) {
+        if (typeof x === "string") return { code: x, name: "", pinyin: "", market: "" };
+        return { code: String(x.code || ""), name: String(x.name || ""), pinyin: String(x.pinyin || ""), market: String(x.market || "") };
+      }
+      function contains(hay, needle) { return String(hay).toLowerCase().indexOf(String(needle).toLowerCase()) >= 0; }
+      function render() {
+        var raw = window.GUZHI_LIST || [];
+        var q = $("q").value || "";
+        var key = q.replace(/^\s+|\s+$/g, "");
+        var html = "";
+        var total = raw.length;
+        var shown = 0;
+        var i, item, text;
+        for (i = 0; i < raw.length; i++) {
+          item = normItem(raw[i]);
+          if (!item.code) continue;
+          text = item.code + " " + item.name + " " + item.pinyin + " " + item.market;
+          if (key && !contains(text, key)) continue;
+          shown++;
+          html += '<a class="item" href="guzhi.html?stock=' + encodeURIComponent(item.code) + '"><span class="go">查看 →</span><span class="nm">' + esc(item.name || item.code) + '</span><span class="cd">' + esc(item.code) + '</span><div class="meta">' + esc(item.market || "") + '</div></a>';
+        }
+        $("list").innerHTML = html;
+        $("empty").style.display = shown ? "none" : "block";
+        $("stat").innerHTML = esc(key ? ("共 " + total + " 个标的，匹配 " + shown + " 个") : ("共 " + total + " 个标的"));
+      }
+      addEvent($("q"), "keyup", render);
+      addEvent($("q"), "input", render);
+      addEvent($("q"), "change", render);
+      render();
+    })();
+  </script>
+</body>
+</html>

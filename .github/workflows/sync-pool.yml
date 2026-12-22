@@ -1,0 +1,44 @@
+name: sync-pool
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: guzhi-sync-pool
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: 同步固定池
+        env:
+          GUZHI_ENDPOINTS_JSON: ${{ secrets.GUZHI_ENDPOINTS_JSON }}
+        run: python scripts/sync_pool.py --out data/seed/pool_week.json
+      - name: 提交固定池变更
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/seed/pool_week.json
+          if git diff --cached --quiet; then
+            echo "固定池无变化"
+          else
+            git commit -m "chore(seed): 同步固定池"
+            git push
+          fi
+      - name: 失败通知
+        if: failure()
+        env:
+          GUZHI_NOTIFY_WEBHOOK: ${{ secrets.GUZHI_NOTIFY_WEBHOOK }}
+          NOTIFY_STATUS: failure
+          NOTIFY_MESSAGE: "sync-pool 失败"
+        run: python scripts/notify.py

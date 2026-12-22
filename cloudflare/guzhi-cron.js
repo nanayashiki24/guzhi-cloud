@@ -1,0 +1,145 @@
+// 云端估值定时触发器（Cloudflare Worker cron → GitHub Actions workflow_dispatch）
+//
+// 说明：GitHub 自带 schedule 不可靠（kanpan 项目已验证），这里用 CF Worker cron 当闹钟：
+//   - 每月 28 日 09:00（北京时间）：revalue.yml（全量重估）
+//   - 每日 23:50（北京时间）：daily.yml（缺估 diff）
+//   - 每月 10 日 09:10（北京时间）：sync-ref.yml（刷新行业映射 / F9 同业前瞻）
+// 安全：只持有一个 GH_TOKEN（fine-grained PAT，仅本仓库 Actions 读写）；无 fetch 处理器。
+
+const API = "https://api.github.com";
+const WINDOW_MIN = 4;
+
+function beijingNow(timestamp) {
+  const d = new Date(timestamp + 8 * 3600 * 1000);
+  return {
+    day: d.getUTCDate(),
+    minutes: d.getUTCHours() * 60 + d.getUTCMinutes(),
+    date: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`,
+  };
+}
+
+function hit(hhmm, minutes) {
+  const [h, m] = hhmm.split(":").map(Number);
+  const delta = minutes - (h * 60 + m);
+  return delta >= 0 && delta <= WINDOW_MIN;
+}
+
+function repoOf(env) {
+  const v = env && env.GITHUB_REPO;
+  if (!v) throw new Error("[guzhi-cron] missing GITHUB_REPO");
+  return String(v);
+}
+
+async function gh(env, path, init = {}) {
+  return fetch(API + path, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${env.GH_TOKEN}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "guzhi-cron",
+      ...(init.headers || {}),
+    },
+  });
+}
+
+async function hasActiveRun(env, workflow) {
+  try {
+    const r = await gh(env, `/repos/${repoOf(env)}/actions/workflows/${workflow}/runs?branch=main&per_page=10`);
+    if (!r.ok) return false;
+    const runs = (await r.json()).workflow_runs || [];
+    const now = Date.now();
+    return runs.some((x) =>
+      ["queued", "in_progress", "waiting", "pending", "requested"].includes(x.status) ||
+      now - Date.parse(x.created_at) < 20 * 60000);
+  } catch {
+    return false;
+  }
+}
+
+async function siteHealth(env) {
+  const base = env && env.GUZHI_SITE_BASE;
+  if (!base) return;
+  try {
+    const r = await fetch(String(base).replace(/\/+$/, "") + "/api/v1/guzhi.json", {
+      headers: { "User-Agent": "guzhi-cron" },
+    });
+    if (!r.ok) {
+      console.log(`[guzhi-cron] site health: HTTP ${r.status}`);
+      return;
+    }
+    const data = await r.json();
+    const stamped = Date.parse(String(data.generatedAt || "").replace(" ", "T") + "+08:00");
+    const ageDays = Number.isFinite(stamped) ? (Date.now() - stamped) / 86400000 : 999;
+    const count = Number(data.count || 0);
+    if (ageDays <= 40 && count > 0) return;
+    console.log(`[guzhi-cron] site stale: ageDays=${ageDays.toFixed(1)} count=${count}`);
+    if (await hasActiveRun(env, "revalue.yml")) return;
+    await dispatch(env, "revalue.yml", { label: "watchdog-stale" });
+  } catch (e) {
+    console.log(`[guzhi-cron] site health error: ${String(e).slice(0, 80)}`);
+  }
+}
+
+async function hasRecentRun(env, workflow, minutes) {
+  try {
+    const r = await gh(env, `/repos/${repoOf(env)}/actions/workflows/${workflow}/runs?branch=main&per_page=5`);
+    if (!r.ok) return false;
+    const data = await r.json();
+    const since = Date.now() - minutes * 60000;
+    return (data.workflow_runs || []).some((x) => Date.parse(x.created_at) >= since);
+  } catch {
+    return false;
+  }
+}
+
+async function dispatch(env, workflow, inputs) {
+  const body = { ref: "main" };
+  if (inputs) body.inputs = inputs;
+  const r = await gh(env, `/repos/${repoOf(env)}/actions/workflows/${workflow}/dispatches`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`dispatch ${workflow} failed: HTTP ${r.status}`);
+  console.log(`[guzhi-cron] dispatch ${workflow}${inputs ? " " + JSON.stringify(inputs) : ""} -> ${r.status}`);
+}
+
+export default {
+  async scheduled(event, env) {
+    const bj = beijingNow(event.scheduledTime);
+
+    if (bj.day === 28 && hit("09:00", bj.minutes)) {
+      if (!(await hasRecentRun(env, "revalue.yml", 120))) {
+        await dispatch(env, "revalue.yml", { label: `full-${bj.date.replace(/-/g, "")}` });
+        console.log("[guzhi-cron] monthly full revalue dispatched");
+      }
+      return;
+    }
+
+    if (hit("23:30", bj.minutes)) {
+      if (!(await hasRecentRun(env, "sync-pool.yml", 180))) {
+        await dispatch(env, "sync-pool.yml", {});
+      }
+      return;
+    }
+
+    if (hit("23:50", bj.minutes)) {
+      if (!(await hasRecentRun(env, "daily.yml", 60))) {
+        await dispatch(env, "daily.yml", {});
+      }
+      return;
+    }
+
+    if (bj.day === 10 && hit("09:10", bj.minutes)) {
+      if (!(await hasRecentRun(env, "sync-ref.yml", 180))) {
+        await dispatch(env, "sync-ref.yml", {});
+      }
+      return;
+    }
+
+    if (hit("12:00", bj.minutes)) {
+      await siteHealth(env);
+    }
+  },
+};
