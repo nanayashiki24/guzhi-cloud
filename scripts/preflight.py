@@ -26,28 +26,32 @@ def _safe(text) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--skip-llm", action="store_true")
+    ap.add_argument("--llm-only", action="store_true")
     ap.add_argument("--code", default="600519")
+    ap.add_argument("--llm-timeout", type=float, default=40.0)
+    ap.add_argument("--llm-attempts", type=int, default=3)
     args = ap.parse_args()
 
     ok = True
-    try:
-        from valuation_expert.data_sources import DataFetcher
-        f = DataFetcher(timeout=15)
-        d = f.fetch_all(args.code)
-        if not (d.get("quote") or {}).get("price"):
-            raise RuntimeError("行情价格缺失")
-        if len((d.get("finance") or {}).get("income") or []) < 2:
-            raise RuntimeError("财务数据不足")
-        if not (d.get("profile") or {}).get("industry"):
-            raise RuntimeError("公司简况缺失")
-        print(f"[PASS] 数据源预检 {args.code} "
-              f"price={(d['quote'] or {}).get('price')} "
-              f"finance={len((d.get('finance') or {}).get('income') or [])} "
-              f"segments={len(d.get('segments') or [])} "
-              f"forecast={len(d.get('forecast') or [])}")
-    except Exception as e:  # noqa: BLE001
-        print(f"[FAIL] 数据源预检: {_safe(type(e).__name__ + ': ' + str(e))}")
-        ok = False
+    if not args.llm_only:
+        try:
+            from valuation_expert.data_sources import DataFetcher
+            f = DataFetcher(timeout=15)
+            d = f.fetch_all(args.code)
+            if not (d.get("quote") or {}).get("price"):
+                raise RuntimeError("行情价格缺失")
+            if len((d.get("finance") or {}).get("income") or []) < 2:
+                raise RuntimeError("财务数据不足")
+            if not (d.get("profile") or {}).get("industry"):
+                raise RuntimeError("公司简况缺失")
+            print(f"[PASS] 数据源预检 {args.code} "
+                  f"price={(d['quote'] or {}).get('price')} "
+                  f"finance={len((d.get('finance') or {}).get('income') or [])} "
+                  f"segments={len(d.get('segments') or [])} "
+                  f"forecast={len(d.get('forecast') or [])}")
+        except Exception as e:  # noqa: BLE001
+            print(f"[FAIL] 数据源预检: {_safe(type(e).__name__ + ': ' + str(e))}")
+            ok = False
 
     if not args.skip_llm:
         try:
@@ -62,7 +66,7 @@ def main() -> int:
             last_err = None
             for model in models:
                 try:
-                    for _attempt in range(3):
+                    for _attempt in range(max(1, args.llm_attempts)):
                         try:
                             resp = s.post(
                                 cfg.llm.base_url.rstrip("/") + "/chat/completions",
@@ -71,7 +75,7 @@ def main() -> int:
                                 json={"model": model,
                                       "messages": [{"role": "user", "content": "只回复：OK"}],
                                       "max_tokens": 8, "temperature": 0},
-                                timeout=40)
+                                timeout=args.llm_timeout)
                             if resp.status_code != 200:
                                 raise RuntimeError(f"HTTP {resp.status_code}")
                             body = resp.json()
@@ -83,8 +87,8 @@ def main() -> int:
                             break
                         except Exception as me:  # noqa: BLE001
                             last_err = me
-                            if _attempt < 2:
-                                time.sleep(4)
+                            if _attempt < max(1, args.llm_attempts) - 1:
+                                time.sleep(3)
                     if last_err is None:
                         break
                 except Exception as me:  # noqa: BLE001

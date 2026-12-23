@@ -22,7 +22,7 @@ class LLMConfig:
     reasoning_effort: str = "high"
     temperature: float = 0.3
     max_tokens: int = 16384
-    timeout: int = 150
+    timeout: int = 240
     max_retries: int = 3
 
 

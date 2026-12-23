@@ -18,7 +18,7 @@ llm:
   temperature: 0.3
   # 16384：实测 32768 会把网关打崩（SSL 超时/连接重置，成功率 33%），16384 稳定
   max_tokens: 16384
-  timeout: 180
+  timeout: 240
   max_retries: 3
 
 output:

@@ -106,14 +106,29 @@ class DataFetcher:
         return []
 
     def fetch_peers(self, peer_codes: list[str]) -> list[dict]:
-        """同业可比公司行情（仅真实行情，不含卖方预测）"""
-        results = []
+        """同业可比公司行情（并行获取，仅真实行情，不含卖方预测）"""
+        from concurrent.futures import ThreadPoolExecutor
+        codes = []
         for code in peer_codes:
             code = normalize_code(code)
             if not self._A_SHARE_RE.match(code):
                 logger.debug(f"同业剔除（非A股代码）: {code}")
                 continue
-            q = self.fetch_quote(code)
+            codes.append(code)
+
+        def _quote(c: str):
+            try:
+                return c, QuoteClient(self.timeout).fetch_quote(c, market_of(c), symbol_of(c))
+            except Exception:
+                return c, {}
+
+        if not codes:
+            return []
+        with ThreadPoolExecutor(max_workers=min(4, len(codes))) as ex:
+            quoted = list(ex.map(_quote, codes))
+
+        results = []
+        for code, q in quoted:
             if not (q and q.get("price")):
                 continue
             _pe, _pb = q.get("pe_ttm"), q.get("pb")
@@ -180,16 +195,35 @@ class DataFetcher:
             "forecast": [],
         }
 
-        data["quote"] = self.fetch_quote(code)
-        data["profile"] = fetch_profile(code, market, self.session)
-        data["finance"] = fetch_finance(code, market, num_periods=6, session=self.session)
-        data["dividend"] = fetch_dividend(code, session=self.session)
-        data["segments"] = fetch_segments(code)
+        # 六个数据源相互独立：并行拉取（每个任务独立 session，避免 Session 线程安全问题）
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _sess():
+            return make_session(self.timeout)
+
+        tasks = {
+            "quote": lambda: self.fetch_quote(code),
+            "profile": lambda: fetch_profile(code, market, _sess()),
+            "finance": lambda: fetch_finance(code, market, num_periods=6, session=_sess()),
+            "dividend": lambda: fetch_dividend(code, session=_sess()),
+            "segments": lambda: fetch_segments(code),
+            "forecast": lambda: fetch_forecast(code, market, session=_sess()),
+        }
+        defaults = {"quote": {}, "profile": {}, "finance": {},
+                    "dividend": [], "segments": [], "forecast": []}
+        import time
+        deadline = time.time() + 45
+        ex = ThreadPoolExecutor(max_workers=6)
         try:
-            data["forecast"] = fetch_forecast(code, market, session=self.session)
-        except Exception as e:  # noqa: BLE001
-            logger.debug(f"[{code}] 业绩预告获取失败: {e}")
-            data["forecast"] = []
+            futs = {k: ex.submit(fn) for k, fn in tasks.items()}
+            for k, fut in futs.items():
+                try:
+                    data[k] = fut.result(timeout=max(0.1, deadline - time.time()))
+                except Exception as e:  # noqa: BLE001
+                    logger.debug(f"[{code}] {k} 获取失败: {type(e).__name__}")
+                    data[k] = defaults[k]
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
 
         data["name"] = (data["quote"].get("name")
                         or data["profile"].get("name")

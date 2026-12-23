@@ -242,17 +242,9 @@ def build_analysis_user_prompt(code: str, data_context: str, web_context: str = 
         method_directives: 方法路由指令（可选，method_routing.build_directives 生成）
         company_class: 分类 ID（可选，用于加载对应作者案例 few-shot）
     """
-    parts = [f"请对以下公司进行完整的深度估值分析。\n\n{data_context}\n"]
-
-    if web_context:
-        parts.append(f"\n{web_context}\n")
-
-    if peers_context:
-        parts.append(f"\n【同业可比公司行情（实取）】\n{peers_context}\n")
-        parts.append("⚠️ 以上同业行情数据是实时获取的真实数据，你在 peers.pe/peers.pb 中必须直接使用这些数值，不可凭记忆编造。\n")
-
-    if reference_supplement:
-        parts.append(f"\n{reference_supplement}\n")
+    # 前缀缓存优化：固定指令 → 分类方法/案例 → 方法论补充 → 个股数据。
+    # 同一分类下前面的稳定前缀可被 provider 的 prefix cache 命中。
+    parts = ["请对以下公司进行完整的深度估值分析。\n"]
 
     if method_directives:
         parts.append(method_directives)
@@ -260,6 +252,9 @@ def build_analysis_user_prompt(code: str, data_context: str, web_context: str = 
         case_doc = _load_author_case_doc(company_class)
         if case_doc:
             parts.append(f"\n{case_doc}\n")
+
+    if reference_supplement:
+        parts.append(f"\n{reference_supplement}\n")
 
     parts.append("""
 ## 输出要求
@@ -277,8 +272,19 @@ def build_analysis_user_prompt(code: str, data_context: str, web_context: str = 
 traps: {"k":"少数股东权益占比极高","fact":"2025年末归母净资产749亿，少数股东权益约476亿（占总权益39%）；合并利润中少数股东分走约131亿（占利润总额51%）。","meaning":"必须用归母口径估值；SOTP不轻易把少数股东资产全额计入。"}
 segments: {"biz":"原铝（核心）","fin":"2025收入1455.6亿（占60.4%），毛利率18.88%（+8.57pp）；产量808万吨（+6.2%），产能世界第一。","moat":"电解铝价格中枢上移+自备电降本","anchor":"按吨利润×产量×周期PE称重"}
 
-推理过程结束后，输出 JSON（以 ```json 开头）：
+推理过程结束后，输出 JSON（以 ```json 开头）。
 """)
+
+    parts.append(f"\n## 估值对象数据（{code}）\n\n{data_context}\n")
+
+    if web_context:
+        parts.append(f"\n{web_context}\n")
+
+    if peers_context:
+        parts.append(f"\n【同业可比公司行情（实取）】\n{peers_context}\n")
+        parts.append("⚠️ 以上同业行情数据是实时获取的真实数据，你在 peers.pe/peers.pb 中必须直接使用这些数值，不可凭记忆编造。\n")
+
+    parts.append("\n请严格按上述要求，先简要推理，再输出符合数据契约的 JSON 代码块（以 ```json 开头）。")
     return "\n".join(parts)
 
 

@@ -73,7 +73,7 @@ python scripts/smoke_sources.py --llm
 #   model: "<model>"
 #   reasoning_effort: "high"
 #   max_tokens: 16384
-#   timeout: 150
+#   timeout: 240
 #   max_retries: 3
 # endpoints:
 #   quote_primary_host: "<primary-quote-host>"
