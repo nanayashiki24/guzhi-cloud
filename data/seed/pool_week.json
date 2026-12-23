@@ -1,9 +1,9 @@
 {
- "generated_at": "2026-12-22T23:36:23",
+ "generated_at": "2026-12-23T17:34:55",
  "source": "reference_pool",
  "schema": "pool_codes.v1",
- "trade_date": "2026-12-22",
- "pool_generated_at": "2026-12-22T23:31:18",
+ "trade_date": "2026-12-23",
+ "pool_generated_at": "2026-12-23T17:27:34",
  "asset_policy": "four_tier_long_730_A",
  "count": 1557,
  "stocks": [
@@ -402,12 +402,6 @@
    "name": "威孚高科",
    "market_cap_yi": 159.81,
    "safety_score": 100.0
-  },
-  {
-   "code": "000591",
-   "name": "太阳能",
-   "market_cap_yi": 158.15,
-   "safety_score": 90.0
   },
   {
    "code": "000596",
@@ -3014,6 +3008,10 @@
    "safety_score": 93.0
   },
   {
+   "code": "300045",
+   "name": "华力创通"
+  },
+  {
    "code": "300046",
    "name": "台基股份",
    "market_cap_yi": 42.67,
@@ -4294,6 +4292,10 @@
    "name": "万事利",
    "market_cap_yi": 26.71,
    "safety_score": 90.0
+  },
+  {
+   "code": "301068",
+   "name": "大地海洋"
   },
   {
    "code": "301069",
@@ -5872,10 +5874,6 @@
    "safety_score": 94.0
   },
   {
-   "code": "600556",
-   "name": "天下秀"
-  },
-  {
    "code": "600558",
    "name": "大西洋",
    "market_cap_yi": 39.05,
@@ -6012,10 +6010,6 @@
    "safety_score": 100.0
   },
   {
-   "code": "600611",
-   "name": "大众交通"
-  },
-  {
    "code": "600612",
    "name": "老凤祥",
    "market_cap_yi": 160.6,
@@ -6044,6 +6038,10 @@
    "name": "华谊集团",
    "market_cap_yi": 157.48,
    "safety_score": 98.0
+  },
+  {
+   "code": "600626",
+   "name": "申达股份"
   },
   {
    "code": "600629",
@@ -6096,12 +6094,6 @@
    "name": "飞乐音响",
    "market_cap_yi": 99.28,
    "safety_score": 92.0
-  },
-  {
-   "code": "600658",
-   "name": "电子城",
-   "market_cap_yi": 33.0,
-   "safety_score": 85.0
   },
   {
    "code": "600660",
@@ -8412,6 +8404,10 @@
    "name": "中马传动",
    "market_cap_yi": 37.65,
    "safety_score": 90.0
+  },
+  {
+   "code": "603779",
+   "name": "威龙股份"
   },
   {
    "code": "603786",
