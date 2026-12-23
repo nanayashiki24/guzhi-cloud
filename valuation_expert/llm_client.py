@@ -28,10 +28,16 @@ class LLMClient:
     def __init__(self, config: LLMConfig):
         self.config = config
         try:
-            import httpx
-            _timeout = httpx.Timeout(config.timeout, connect=15.0)
+            # 优先用 openai SDK 自身导出的 Timeout（3.x 起底层改用 httpx2，
+            # 直接传 httpx.Timeout 会因类型不匹配报错）
+            from openai import Timeout as _OpenAITimeout
+            _timeout = _OpenAITimeout(config.timeout, connect=15.0)
         except Exception:  # noqa: BLE001
-            _timeout = config.timeout
+            try:
+                import httpx
+                _timeout = httpx.Timeout(config.timeout, connect=15.0)
+            except Exception:  # noqa: BLE001
+                _timeout = config.timeout
         self.client = OpenAI(
             base_url=config.base_url,
             api_key=config.api_key,
