@@ -86,3 +86,15 @@ def test_chat_json_extracts_code_block(monkeypatch):
     cli = _cli()
     monkeypatch.setattr(cli, "chat", lambda *a, **k: 'reasoning\n```json\n{"a": 1}\n```')
     assert cli.chat_json("s", "u") == {"a": 1}
+
+
+def test_min_interval_pacing(monkeypatch):
+    _high_breaker(monkeypatch)
+    cli = _cli()
+    cli._min_interval = 0.05
+    sleeps = []
+    monkeypatch.setattr(cli, "_sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(cli, "_call_with_watchdog", lambda kwargs: "ok")
+    assert cli.chat("s", "u") == "ok"
+    assert cli.chat("s", "u") == "ok"
+    assert len(sleeps) == 1 and 0.04 <= sleeps[0] <= 0.2

@@ -136,6 +136,17 @@ class LLMClient:
     def __init__(self, config: LLMConfig):
         self.config = config
         self._dead_models: dict = {}
+        try:
+            self._min_interval = max(0.0, float(getattr(config, "min_interval_seconds", 0) or 0))
+        except Exception:  # noqa: BLE001
+            self._min_interval = 0.0
+        try:
+            _mc = int(getattr(config, "max_concurrency", 0) or 0)
+        except Exception:  # noqa: BLE001
+            _mc = 0
+        self._sem = threading.Semaphore(_mc) if _mc > 0 else None
+        self._rate_lock = threading.Lock()
+        self._last_start = 0.0
         self.client = self._make_client()
         logger.info(f"LLM 客户端初始化: model={config.model}（base_url 已配置）")
 
@@ -186,6 +197,17 @@ class LLMClient:
 
     def _sleep(self, seconds: float) -> None:
         time.sleep(seconds)
+
+    def _pace(self) -> None:
+        """按 min_interval_seconds 串行化请求开始时间并加少量抖动，避免突发。"""
+        if self._min_interval <= 0:
+            return
+        with self._rate_lock:
+            now = time.monotonic()
+            wait = self._min_interval - (now - self._last_start)
+            if self._last_start and wait > 0:
+                self._sleep(wait + random.uniform(0, min(1.0, self._min_interval * 0.25)))
+            self._last_start = time.monotonic()
 
     def _schedule_pick(self, hour: Optional[int] = None) -> tuple[str, dict]:
         """模型时段调度（hy4 仅北京时间夜间免费，2026-09-11）。
@@ -346,9 +368,17 @@ class LLMClient:
                 if extra_body:
                     kwargs["extra_body"] = extra_body
 
+                _slot = False
                 try:
+                    if self._sem is not None:
+                        self._sem.acquire()
+                        _slot = True
+                    self._pace()
                     content = self._call_with_watchdog(kwargs)
                 except Exception as e:  # noqa: BLE001
+                    if _slot and self._sem is not None:
+                        self._sem.release()
+                        _slot = False
                     if type(e).__name__ == "CircuitOpen":
                         raise
                     info = classify_llm_error(e)
@@ -402,6 +432,9 @@ class LLMClient:
                         f"LLM 请求在 {max_attempts} 次重试后全部失败: {reason}",
                         kind=info["kind"], status=info["status"])
                 else:
+                    if _slot and self._sem is not None:
+                        self._sem.release()
+                        _slot = False
                     logger.info(f"LLM 响应成功，长度={len(content)} 字符")
                     return content
 

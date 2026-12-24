@@ -20,6 +20,9 @@ llm:
   max_tokens: 16384
   timeout: 240
   max_retries: 3
+  # 单账号/多账号安全阀：请求最小间隔（秒）与进程内最大同时请求数；0=不限制
+  min_interval_seconds: 3
+  max_concurrency: 1
 
 output:
   dir: "output"
@@ -31,7 +34,7 @@ method_routing:
   enabled: true
 
 batch:
-  wave_size: 2
+  wave_size: 1
   max_retries: 2
   wave_interval: 10
 

@@ -24,6 +24,9 @@ class LLMConfig:
     max_tokens: int = 16384
     timeout: int = 240
     max_retries: int = 3
+    # 单账号/多账号安全阀：两次请求开始的最小间隔（秒）与进程内最大并发请求数
+    min_interval_seconds: float = 0.0
+    max_concurrency: int = 0
 
 
 @dataclass
@@ -63,7 +66,7 @@ class MethodRoutingConfig:
 
 @dataclass
 class BatchConfig:
-    wave_size: int = 2
+    wave_size: int = 1
     max_retries: int = 2
     wave_interval: float = 10.0
 
@@ -143,6 +146,18 @@ def load_config(project_root: Optional[Path] = None) -> AppConfig:
     env_fb = os.environ.get("GUZHI_LLM_FALLBACK_MODELS", "").strip()
     if env_fb:
         config.llm.fallback_models = [m.strip() for m in env_fb.split(",") if m.strip()]
+    env_mi = os.environ.get("GUZHI_LLM_MIN_INTERVAL", "").strip()
+    if env_mi:
+        try:
+            config.llm.min_interval_seconds = max(0.0, float(env_mi))
+        except ValueError:
+            pass
+    env_mc = os.environ.get("GUZHI_LLM_MAX_CONCURRENCY", "").strip()
+    if env_mc:
+        try:
+            config.llm.max_concurrency = max(0, int(env_mc))
+        except ValueError:
+            pass
 
     return config
 

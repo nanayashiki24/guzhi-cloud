@@ -206,3 +206,11 @@ finalize 安全机制：
 - 数据：进入 LLM 前校验价格/财务期数/行业；同业中位数使用标准中位数且排除本股；缺失行情/损坏文件进入重试；F9 主营缺失不得编造。
 - 方法路由：按 `data/seed/methodology.json` 的优先级与关键词驱动；C4 使用真实股息率与多年利润稳定性；C7 优先年度/TTM 口径；C2 增加非金融高负债 ROE>25%/现金流检查；C5 仅使用 stage0 事件或公告事件词（避免“上市公司”误匹配）；C3 补齐 PCB。
 - 质量审计：`audit_data.py` 输出宽度分布、分区分布、时间戳异常、gaps/traps/segments/peers 完整度等质量报告；部署白名单只发布页面/数据/API，`runs/`、`audit_report.json`、`retry_codes.txt` 永不进入公开站点。
+
+
+## 单账号 cg2api 安全模式（2026-12）
+
+- `config.yaml` 默认 `batch.wave_size: 1`、`llm.max_concurrency: 1`、`llm.min_interval_seconds: 3`，并支持环境变量 `GUZHI_LLM_MAX_CONCURRENCY` / `GUZHI_LLM_MIN_INTERVAL` 覆盖。
+- `revalue.yml` / `daily.yml` 默认 `max-parallel: 1`、shard 大小分别 100 / 60；单账号/单出口 IP 时保持串行。
+- Worker 在 `revalue.yml` 运行期间跳过 23:50 的 daily 调度，避免并发压测同一账号。
+- 如后续增加多个账号且每个账号使用独立稳定出口 IP，可在观察无 429/403 后再提高并发；不要在同一 IP 上轮换多个账号。

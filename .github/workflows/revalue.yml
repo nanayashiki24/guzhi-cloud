@@ -10,8 +10,8 @@ on:
         description: "指定代码（逗号分隔，可选；留空=全池）"
         default: ""
       shard_size:
-        description: "每片股票数"
-        default: "140"
+        description: "每片股票数（单账号 cg2api 建议 100）"
+        default: "100"
       limit:
         description: "只取前 N 只（调试用，0=不限）"
         default: "0"
@@ -73,7 +73,8 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 2
+      # 单账号 cg2api 安全默认：串行执行；多账号/多出口 IP 确认后可调高
+      max-parallel: 1
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -107,6 +108,8 @@ jobs:
           GUZHI_LLM_BREAKER_THRESHOLD: "10"
           GUZHI_LLM_BREAKER_CONSECUTIVE: "6"
           GUZHI_LLM_FALLBACK_MODELS: ${{ secrets.GUZHI_LLM_FALLBACK_MODELS }}
+          GUZHI_LLM_MIN_INTERVAL: "3"
+          GUZHI_LLM_MAX_CONCURRENCY: "1"
           GUZHI_SHARD_BUDGET_MIN: "300"
           GUZHI_SHARD_BUDGET_RESERVE_MIN: "10"
           SHARD_CODES: ${{ matrix.codes }}

@@ -134,6 +134,11 @@ export default {
     }
 
     if (hit("23:50", bj.minutes)) {
+      // 月度全量正在跑时跳过 daily，避免单账号/单出口被并发压测
+      if (await hasActiveRun(env, "revalue.yml")) {
+        console.log("[guzhi-cron] revalue active, skip daily");
+        return;
+      }
       if (!(await hasRecentRun(env, "daily.yml", 60))) {
         await dispatch(env, "daily.yml", {});
       }
