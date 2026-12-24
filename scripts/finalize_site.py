@@ -5,12 +5,11 @@
 用法:
   python scripts/finalize_site.py [--artifacts artifacts] [--deploy]
       [--project guzhi-cloud] [--force-deploy] [--skip-audit]
-      [--live-base URL] [--min-retention 0.95]
+      [--live-base URL] [--min-retention 0.95] [--prune-to-pool]
 """
 from __future__ import annotations
 
 import argparse
-import concurrent.futures as cf
 import json
 import logging
 import os
@@ -28,9 +27,11 @@ logger = logging.getLogger("finalize")
 
 from valuation_expert.config import load_config  # noqa: E402
 from valuation_expert.output_manager import OutputManager  # noqa: E402
+from valuation_expert.utils import atomic_write_text  # noqa: E402
+from scripts.site_state import (fetch_live_manifest, backfill_from_live,  # noqa: E402
+                                parse_stock_js, valid_stock_js)
 
 _CODE_RE = re.compile(r"^\d{6}$")
-_MANIFEST_RE = re.compile(r"window\.GUZHI_LIST\s*=\s*(\[[\s\S]*?\])\s*;?")
 
 
 def _output_dir() -> Path:
@@ -47,108 +48,47 @@ def merge_artifacts(artifacts_dir: Path, out_dir: Path) -> int:
     for p in artifacts_dir.rglob("*.js"):
         if not (_CODE_RE.match(p.stem) and p.parent.name == "data"):
             continue
-        shutil.copy2(p, data_dir / p.name)
+        if not valid_stock_js(p):
+            logger.warning(f"合入跳过损坏/不完整产物: {p.name}")
+            continue
+        dst = data_dir / p.name
+        tmp = data_dir / ("." + p.name + ".merge.tmp")
+        shutil.copy2(p, tmp)
+        tmp.replace(dst)
         n += 1
     runs_dir = out_dir / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     for p in artifacts_dir.rglob("*.json"):
         if p.parent.name == "runs":
-            shutil.copy2(p, runs_dir / p.name)
+            try:
+                shutil.copy2(p, runs_dir / p.name)
+            except Exception:
+                pass
     return n
-
-
-def _live_session():
-    import requests
-    s = requests.Session()
-    s.trust_env = False
-    s.headers.update({"User-Agent": "guzhi-finalize/1.0"})
-    return s
-
-
-def fetch_live_manifest(live_base: str) -> list[str] | None:
-    """返回线上当前 manifest 的股票代码列表；抓取失败返回 None"""
-    if not live_base:
-        return None
-    try:
-        r = _live_session().get(live_base.rstrip("/") + "/data/manifest.js", timeout=20)
-        if r.status_code != 200 or not r.text.strip():
-            logger.info("线上 manifest 不存在（首次部署或尚未生成），不执行回填")
-            return None
-        m = _MANIFEST_RE.search(r.text)
-        if not m:
-            return None
-        items = json.loads(m.group(1))
-        codes = [str(x.get("code")) for x in items if isinstance(x, dict) and x.get("code")]
-        return [c for c in codes if _CODE_RE.match(c)]
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"读取线上 manifest 失败（跳过回填）: {type(e).__name__}")
-        return None
-
-
-def backfill_from_live(live_base: str, out_dir: Path, live_codes: list[str]) -> tuple[int, int]:
-    """把线上已有但本地缺失的 data/{code}.js 拉回本地，防止缓存丢失后站点缩水"""
-    data_dir = out_dir / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    have = {p.stem for p in data_dir.glob("[0-9]" * 6 + ".js")}
-    todo = [c for c in live_codes if c not in have]
-    if not todo:
-        return 0, 0
-    base = live_base.rstrip("/")
-    session = _live_session()
-
-    def _get(code: str) -> bool:
-        try:
-            r = session.get(f"{base}/data/{code}.js", timeout=20)
-            if r.status_code != 200:
-                return False
-            txt = r.text
-            if f'GUZHI["{code}"]' not in txt or "window.GUZHI" not in txt:
-                return False
-            tmp = data_dir / f".{code}.js.tmp"
-            tmp.write_text(txt, encoding="utf-8")
-            tmp.replace(data_dir / f"{code}.js")
-            return True
-        except Exception:
-            return False
-
-    with cf.ThreadPoolExecutor(max_workers=12) as ex:
-        res = list(ex.map(_get, todo))
-    ok = sum(1 for x in res if x)
-    return ok, len(todo) - ok
 
 
 def rebuild_manifest(out_dir: Path) -> int:
     data_dir = out_dir / "data"
     items = []
     for f in sorted(data_dir.glob("[0-9]" * 6 + ".js")):
-        try:
-            raw = f.read_text(encoding="utf-8")
-            start = raw.find("{", raw.find(f'GUZHI["{f.stem}"]'))
-            d, _ = json.JSONDecoder().raw_decode(raw, start)
-            items.append({
-                "code": d.get("code", f.stem),
-                "name": d.get("name", ""),
-                "market": d.get("market", ""),
-            })
-        except Exception as e:  # noqa: BLE001
-            logger.debug(f"manifest 跳过 {f.stem}: {e}")
+        d = parse_stock_js(f)
+        if not d:
+            logger.warning(f"manifest 跳过损坏文件: {f.name}")
+            continue
+        items.append({
+            "code": d.get("code", f.stem),
+            "name": d.get("name", ""),
+            "market": d.get("market", ""),
+        })
     items.sort(key=lambda x: x["code"])
-    (data_dir / "manifest.js").write_text(
-        "window.GUZHI_LIST = " + json.dumps(items, ensure_ascii=False, indent=2) + ";\n",
-        encoding="utf-8")
+    atomic_write_text(
+        data_dir / "manifest.js",
+        "window.GUZHI_LIST = " + json.dumps(items, ensure_ascii=False, indent=2) + ";\n")
     return len(items)
 
 
 def _parse_stock_js(path: Path) -> dict | None:
-    try:
-        raw = path.read_text(encoding="utf-8")
-        start = raw.find("{", raw.find(f'GUZHI["{path.stem}"]'))
-        if start < 0:
-            return None
-        d, _ = json.JSONDecoder().raw_decode(raw, start)
-        return d
-    except Exception:
-        return None
+    return parse_stock_js(path)
 
 
 API_SCHEMA = {
@@ -165,7 +105,9 @@ API_SCHEMA = {
         "dataTimestamp",
     ],
     "zoneOrder": ["击球区", "偏低区", "偏贵区", "极端定价"],
-    "updateCadence": "每月 28 日全量；每日差异补估；API 随站点同一次部署原子更新",
+    "zoneBoundary": "[min, max)，最后一档 [fairHigh, +∞)",
+    "summaryMeta": ["generatedAt", "dataAsOf", "oldestDataTimestamp", "count"],
+    "updateCadence": "每月 28 日全量；每日差异/重试/过期（默认 35 天）补估；API 随站点同一次部署原子更新",
     "disclaimer": "仅作估值研究，不构成投资建议；不使用卖方一致预期/评级/目标价。",
 }
 
@@ -177,42 +119,47 @@ def write_api(out_dir: Path) -> int:
     stocks_dir = v1_dir / "stocks"
     stocks_dir.mkdir(parents=True, exist_ok=True)
 
-    try:
-        import importlib.util as _ilu
-        spec = _ilu.spec_from_file_location("gen_api_json", ROOT / "scripts" / "gen_api_json.py")
-        mod = _ilu.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        dest = mod.generate(v1_dir / "guzhi.json", out_dir=out_dir)
-        shutil.copyfile(dest, api_dir / "guzhi.json")
-        logger.info(f"api summary: {dest.stat().st_size // 1024}KB")
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"生成 api summary 失败: {e}")
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("gen_api_json", ROOT / "scripts" / "gen_api_json.py")
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    dest = mod.generate(v1_dir / "guzhi.json", out_dir=out_dir)
+    shutil.copyfile(dest, api_dir / "guzhi.json")
+    logger.info(f"api summary: {dest.stat().st_size // 1024}KB")
 
     n = 0
     for f in sorted((out_dir / "data").glob("[0-9]" * 6 + ".js")):
         d = _parse_stock_js(f)
         if not d:
             continue
-        (stocks_dir / f"{f.stem}.json").write_text(
-            json.dumps(d, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        atomic_write_text(
+            stocks_dir / f"{f.stem}.json",
+            json.dumps(d, ensure_ascii=False, separators=(",", ":")))
         n += 1
-    (v1_dir / "schema.json").write_text(
-        json.dumps(API_SCHEMA, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(
+        v1_dir / "schema.json",
+        json.dumps(API_SCHEMA, ensure_ascii=False, indent=2))
     logger.info(f"api per-stock json: {n} 个")
     return n
 
 
-def prune_to_pool(out_dir: Path) -> int:
-    """删除不在 data/seed/pool_week.json 当前固定池内的旧 data/*.js"""
+def load_pool_codes() -> set[str]:
+    """读取 data/seed/pool_week.json 当前固定池代码集合；失败返回空集。"""
     pool_file = ROOT / "data" / "seed" / "pool_week.json"
     try:
         d = json.loads(pool_file.read_text(encoding="utf-8"))
-        codes = {str(x.get("code")).zfill(6) for x in (d.get("stocks") or [])
-                 if isinstance(x, dict) and x.get("code")}
+        return {str(x.get("code")).zfill(6) for x in (d.get("stocks") or [])
+                if isinstance(x, dict) and x.get("code")}
     except Exception as e:  # noqa: BLE001
-        logger.warning(f"读取固定池失败，跳过裁剪: {e}")
-        return 0
+        logger.warning(f"读取固定池失败: {type(e).__name__}")
+        return set()
+
+
+def prune_to_pool(out_dir: Path) -> int:
+    """删除不在 data/seed/pool_week.json 当前固定池内的旧 data/*.js"""
+    codes = load_pool_codes()
     if not codes:
+        logger.warning("固定池为空，跳过裁剪")
         return 0
     removed = 0
     for f in (out_dir / "data").glob("[0-9]" * 6 + ".js"):
@@ -263,8 +210,11 @@ def update_retry_codes(out_dir: Path, artifacts_dir: Path) -> int:
                 if _CODE_RE.match(c) and c not in comp:
                     fails.add(c)
     new = sorted((existing - successes) | (fails - successes))
+    pool_codes = load_pool_codes()
+    if pool_codes:
+        new = [c for c in new if c in pool_codes]
     if new:
-        retry_file.write_text("\n".join(new) + "\n", encoding="utf-8")
+        atomic_write_text(retry_file, "\n".join(new) + "\n")
     elif retry_file.exists():
         retry_file.unlink()
     logger.info(f"retry_codes: {len(new)} 个（本轮成功 {len(successes)}，失败 {len(fails)}）")
@@ -318,6 +268,9 @@ def main() -> int:
             hard_total = sum(len(v) for v in r["hard"].values())
             logger.info(f"audit: total={r['total']} hard={hard_total} "
                         + ", ".join(f"{k}={len(v)}" for k, v in sorted(r["hard"].items())))
+            quality = r.get("quality") or {}
+            if quality:
+                logger.info("quality: " + json.dumps(quality, ensure_ascii=False)[:500])
         except Exception as e:  # noqa: BLE001
             logger.warning(f"audit 失败: {e}")
 
@@ -332,14 +285,16 @@ def main() -> int:
             return 1
         expected = live_count
         if args.prune_to_pool:
-            try:
-                pj = json.loads((ROOT / "data" / "seed" / "pool_week.json").read_text(encoding="utf-8"))
-                pool_n = len({str(x.get("code")).zfill(6) for x in (pj.get("stocks") or [])
-                              if isinstance(x, dict) and x.get("code")})
-                if pool_n > 0:
-                    expected = min(live_count, pool_n) if live_count > 0 else pool_n
-            except Exception:
-                pass
+            pool_codes = load_pool_codes()
+            pool_n = len(pool_codes)
+            if pool_n > 0:
+                expected = min(live_count, pool_n) if live_count > 0 else pool_n
+            elif live_count <= 0 and not args.force_deploy:
+                logger.error("部署保护触发：无法读取线上 manifest 和固定池，已中止部署")
+                return 1
+        if live_count <= 0 and expected <= 0 and not args.force_deploy:
+            logger.error("部署保护触发：无法确认线上数量/固定池数量，已中止部署")
+            return 1
         if expected > 0 and n_manifest < int(expected * args.min_retention):
             if not args.force_deploy:
                 logger.error(

@@ -1,20 +1,22 @@
 """估值方法路由器（雷雨季节方法论程序化）
 
-根据 research/methodology.json 的分类规则，对 raw_data 做公司分类，
-生成两类输出：
-  1. company_class：C1-C7 分类结果（含置信依据）
+根据 data/seed/methodology.json 的分类规则，对 raw_data 做公司分类，
+生成：
+  1. company_class：C0-C8 分类结果（含置信依据）
   2. method_directives：注入 user_prompt 的硬规则指令文本
-     （"必须/禁止"级别的估值方法约束，few-shot 由 references 补充）
 
-设计原则：
-  - 消费 raw_data dict（data_fetcher.fetch_all 的返回），不解析文本
-  - 分类按 methodology.json 的 classification_priority 顺序短路
-  - 每条指令带溯源（规则ID+案例胜率），LLM 可解释"为什么"
+2026-12 长期运行校准：
+- 按 methodology.json 的 classification_priority 执行，减少硬编码漂移
+- C4 从 dividend/quote 计算股息率，并按多年利润稳定性判断
+- C5 在云端无新闻/事件源时只使用 stage0_events 或公司公告（forecast）关键词
+- C7 优先使用年度利润增速/TTM 口径，避免单季/单期异常放大
+- C3 补齐 PCB 等产能驱动关键词
 """
 from __future__ import annotations
 
 import json
 import logging
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -35,50 +37,143 @@ def _load_methodology() -> dict:
 def _safe(v) -> float | None:
     try:
         f = float(v)
-        return f if f == f else None  # NaN 过滤
+        return f if f == f and abs(f) != float("inf") else None  # NaN/Inf 过滤
     except (TypeError, ValueError):
         return None
+
+
+def _dict(v):
+    return v if isinstance(v, dict) else {}
+
+
+def _list(v):
+    return v if isinstance(v, list) else []
+
+
+def _kw_from(methodology: dict, cid: str, fallback: list[str]) -> list[str]:
+    """优先读取 methodology.json detect 中的行业关键词，保持配置/代码同步。"""
+    try:
+        d = (methodology.get("classes", {}).get(cid) or {}).get("detect") or {}
+        if isinstance(d.get("industry_keywords"), list):
+            return [str(x) for x in d["industry_keywords"]]
+        for cond in d.get("conditions") or []:
+            if isinstance(cond, dict) and cond.get("field") == "industry_keywords":
+                return [str(x) for x in (cond.get("value") or [])]
+    except Exception:
+        pass
+    return fallback
+
+
+def _value_from(methodology: dict, cid: str, field: str, fallback: float) -> float:
+    try:
+        d = (methodology.get("classes", {}).get(cid) or {}).get("detect") or {}
+        for cond in d.get("conditions") or []:
+            if isinstance(cond, dict) and cond.get("field") == field:
+                v = _safe(cond.get("value"))
+                if v is not None:
+                    return v
+    except Exception:
+        pass
+    return fallback
+
+
+def _dividend_yield(raw_data: dict, price: float | None) -> float | None:
+    """估算近 12 个月股息率：优先 quote.dividend_yield，其次按分红除息日汇总。"""
+    q = _dict(raw_data.get("quote"))
+    y = _safe(q.get("dividend_yield"))
+    if y is not None:
+        return y
+    if not price or price <= 0:
+        return None
+    divs = _list(raw_data.get("dividend"))
+    if not divs:
+        return None
+    today = date.today()
+    cutoff = today - timedelta(days=370)
+    total_cash = 0.0
+    used_any = False
+    for d in divs:
+        if not isinstance(d, dict):
+            continue
+        cash = _safe(d.get("cash_div_per_10"))
+        if not cash or cash <= 0:
+            continue
+        ex = str(d.get("ex_date") or "")[:10]
+        ok = False
+        if ex:
+            try:
+                ok = date.fromisoformat(ex) >= cutoff
+            except ValueError:
+                ok = False
+        if ok:
+            total_cash += cash / 10.0
+            used_any = True
+    if not used_any:
+        return None
+    return total_cash / price * 100.0
+
+
+def _annual_incomes(income: list[dict]) -> list[dict]:
+    annual = []
+    for i in income:
+        if not isinstance(i, dict):
+            continue
+        p = str(i.get("period") or "")[:10]
+        if p.endswith("12-31"):
+            annual.append(i)
+    return annual
+
+
+def _growth_metrics(income: list[dict]) -> tuple[float | None, bool]:
+    """返回 (增速%, 是否稳定)；优先年度增速，其次可用报告期 YoY。"""
+    annual = _annual_incomes(income)
+    vals: list[float] = []
+    if len(annual) >= 2:
+        a0 = _safe(annual[0].get("net_profit"))
+        a1 = _safe(annual[1].get("net_profit"))
+        if a0 is not None and a1 is not None and a1 > 0:
+            latest = (a0 / a1 - 1.0) * 100.0
+        else:
+            latest = _safe(annual[0].get("net_profit_yoy"))
+        for i in annual[:3]:
+            v = _safe(i.get("net_profit_yoy"))
+            if v is not None:
+                vals.append(v)
+    else:
+        latest = None
+        for i in income[:4]:
+            v = _safe(i.get("net_profit_yoy"))
+            if v is not None:
+                vals.append(v)
+        latest = vals[0] if vals else None
+    if not vals:
+        return latest, False
+    stable = all(abs(v) < 20 for v in vals[:3])
+    return latest, stable
 
 
 def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     """对公司分类。返回 {company_class, class_name, evidence, rules, confidence}"""
     m = methodology or _load_methodology()
-
-    def _dict(v):
-        return v if isinstance(v, dict) else {}
-
-    def _list(v):
-        return v if isinstance(v, list) else []
-
     quote = _dict(raw_data.get("quote"))
     profile = _dict(raw_data.get("profile"))
     finance = _dict(raw_data.get("finance"))
-    balance = _list(finance.get("balance"))
-    income = _list(finance.get("income"))
-    segments = _list(raw_data.get("segments"))
+    balance = [b for b in _list(finance.get("balance")) if isinstance(b, dict)]
+    income = [i for i in _list(finance.get("income")) if isinstance(i, dict)]
+    segments = [s for s in _list(raw_data.get("segments")) if isinstance(s, dict)]
     industry = str(profile.get("industry", ""))
     name = str(raw_data.get("name", ""))
 
-    # 数据清洗：只保留 dict 元素（接口偶发混入脏数据时防崩）
-    balance = [b for b in balance if isinstance(b, dict)]
-    income = [i for i in income if isinstance(i, dict)]
-    segments = [s for s in segments if isinstance(s, dict)]
-
-    # 可用特征
     debt_ratio = _safe(balance[0].get("debt_ratio")) if balance else None
-    div_yield = _safe(quote.get("dividend_yield"))
+    price = _safe(quote.get("price"))
+    div_yield = _dividend_yield(raw_data, price)
     pe_ttm = _safe(quote.get("pe_ttm"))
-    latest_np = _safe(income[0].get("net_profit")) if income else None
-    prev_np = _safe(income[3].get("net_profit")) if len(income) > 3 else None  # 同期上年
-    np_yoy = _safe(income[0].get("net_profit_yoy")) if income else None
+    np_yoy, profit_stable = _growth_metrics(income)
     gm_now = _safe(income[0].get("gross_margin")) if income else None
-    gms = [_safe(i.get("gross_margin")) for i in income if _safe(i.get("gross_margin"))]
+    gms = [_safe(i.get("gross_margin")) for i in income if _safe(i.get("gross_margin")) is not None]
     is_financial = any(k in industry for k in _financial_keywords)
 
-    # 毛利率是否历史极值（近几期最高或最低）
-    # 2026-12-22 修复：仅凭「当前接近近6期最大值」会把毛利率稳定的消费/品牌公司
-    # 误判成周期价格型（如茅台毛利率 89.6% vs 91.3% 区间仅 1.7pp 也命中）。
-    # 必须同时满足「毛利率波动幅度 ≥5pp 且处在区间边缘」才算周期极值。
+    # 毛利率历史极值：需同时满足波动 >=5pp 且处于区间边缘（2026-12-22 修复）
     gm_extreme = False
     if gms and gm_now is not None and len(gms) >= 4:
         gm_range = max(gms) - min(gms)
@@ -86,69 +181,85 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
 
     seg_significant = [s for s in segments
                        if isinstance(s, dict) and (_safe(s.get("revenue_pct")) or 0) >= 10]
-    margins = [_safe(s.get("gross_margin")) for s in seg_significant if _safe(s.get("gross_margin"))]
+    margins = [_safe(s.get("gross_margin")) for s in seg_significant if _safe(s.get("gross_margin")) is not None]
     margin_spread = (max(margins) - min(margins)) if len(margins) >= 2 else None
 
-    # 新闻/事件线索
+    # 事件线索：云端没有新闻/stage0 时，用公司业绩预告/公告文本中的事件词兜底
     news_text = json.dumps(raw_data.get("news", []), ensure_ascii=False)
-    event_hint = any(k in news_text for k in ("发布", "上市", "重组", "借壳", "获批", "量产", "订单"))
-
-    # stage0 池内事件标记（确定性事实，2026-09-25 注入）。仅催化事件（要约收购/
-    # 重组——作者语料的事件驱动型）触发 C5；解禁/减持/停复牌属风险冲击，由
-    # 提示词指引定性计入情景与 triggers，不改变方法分类（0.7 买点纪律归
-    # C5 类规则自带，与风险事件无关）
+    forecast_text = json.dumps(raw_data.get("forecast", []), ensure_ascii=False)
+    # 避免用 "上市"/"发布" 这类泛词匹配到业绩预告里的“上市公司/发布公告”
+    event_kw = ("重大资产重组", "重组", "收购", "借壳", "中标", "重大合同",
+                "新产品", "新品发布", "获批", "投产", "量产")
+    event_hint = any(k in news_text for k in event_kw) or any(k in forecast_text for k in event_kw)
     s0_events = [e for e in _list(raw_data.get("stage0_events")) if isinstance(e, dict)]
-    s0_major = [e for e in s0_events
-                if str(e.get("tag", "")) == "major_restructuring"]
+    s0_major = [e for e in s0_events if str(e.get("tag", "")) == "major_restructuring"]
 
-    candidates = []
+    candidates: list[dict] = []
 
     def _hit(cid, ev):
-        cls = m["classes"].get(cid)
+        cls = m.get("classes", {}).get(cid)
         if cls:
-            candidates.append({"id": cid, "name": cls["name"], "evidence": ev,
-                               "rules": cls["rules"], "few_shot": cls.get("few_shot_case", "")})
+            candidates.append({"id": cid, "name": cls.get("name", cid), "evidence": ev,
+                               "rules": cls.get("rules", []),
+                               "few_shot": cls.get("few_shot_case", "")})
 
-    # 按优先级检测
-    # C8 银行（行业词最明确，优先于一切——银行的'高负债'是经营本体而非风险）
-    bank_kw = ['银行', '城商行', '农商行']
-    if any(k in industry for k in bank_kw):
-        _hit('C8_bank', f'行业「{industry}」属银行金融类')
+    # 规则检测器（按 methodology.json 的 classification_priority 顺序执行）
+    bank_kw = _kw_from(m, "C8_bank", ["银行", "城商行", "农商行"])
+    cyc_kw = _kw_from(m, "C1_cycle_price", [
+        "航运", "海运", "养殖", "生猪", "饲养", "有色", "煤炭", "石油", "钢铁",
+        "化工", "化纤", "造纸", "玻璃", "水泥", "港口"])
+    cap_kw = _kw_from(m, "C3_capacity_driven", [
+        "电池", "锂电", "光伏", "半导体", "元件", "电子化学", "储能", "PCB"])
+    debt_thr = _value_from(m, "C2_high_debt", "debt_ratio", 60)
+    div_thr = _value_from(m, "C4_dividend_stable", "dividend_yield", 3)
+    growth_thr = _value_from(m, "C7_growth_endgame", "net_profit_yoy", 30)
+    pe_growth_thr = _value_from(m, "C7_growth_endgame", "pe_ttm", 40)
+    seg_cnt_thr = _value_from(m, "C6_sotp_mixed", "segments_count", 3)
+    seg_margin_thr = _value_from(m, "C6_sotp_mixed", "segment_margin_spread", 15)
 
-    # C2 高负债（数字阈值最客观）
-    if debt_ratio is not None and debt_ratio > 60 and not is_financial and not candidates:
-        _hit("C2_high_debt", f"资产负债率 {debt_ratio:.0f}% > 60%")
-    # C1 周期价格型（行业词或毛利率极值）
-    cyc_kw = ["航运", "海运", "养殖", "生猪", "饲养", "有色", "煤炭", "石油", "钢铁",
-              "化工", "化纤", "造纸", "玻璃", "水泥", "港口"]
-    if any(k in industry for k in cyc_kw):
-        _hit("C1_cycle_price", f"行业「{industry}」属周期价格型")
-    elif gm_extreme:
-        _hit("C1_cycle_price", f"毛利率 {gm_now:.1f}% 处历史极值（近{len(gms)}期 min={min(gms):.1f}/max={max(gms):.1f}）")
-    # C5 事件驱动（stage0 确定性事件优先于新闻线索）
-    if s0_major:
-        evs = "、".join(f"{e.get('date', '?')}{e.get('text', '')[:14]}" for e in s0_major[:3])
-        _hit("C5_event_catalyst", f"stage0 池内重大事件标记: {evs}")
-    elif event_hint:
-        _hit("C5_event_catalyst", "近期新闻含新品/重组/订单事件线索")
-    # C3 产能驱动
-    cap_kw = ["电池", "锂电", "光伏", "半导体", "元件", "电子化学", "储能"]
-    if any(k in industry for k in cap_kw):
-        _hit("C3_capacity_driven", f"行业「{industry}」属产能驱动型")
-    # C7 成长终局
-    if (np_yoy is not None and np_yoy > 30) and (pe_ttm is not None and pe_ttm > 40):
-        _hit("C7_growth_endgame", f"净利增速 {np_yoy:.0f}% 且 PE {pe_ttm:.0f}x")
-    # C4 分红稳定
-    if div_yield is not None and div_yield > 3 and np_yoy is not None and abs(np_yoy) < 20:
-        _hit("C4_dividend_stable", f"股息率 {div_yield:.1f}% 且利润稳定（YoY {np_yoy:.0f}%）")
-    # C6 平台混合（兜底）
-    if len(seg_significant) >= 3 and margin_spread is not None and margin_spread > 15:
-        _hit("C6_sotp_mixed", f"{len(seg_significant)} 个显著分部，毛利率差 {margin_spread:.0f}pp")
+    def _check(cid: str) -> None:
+        if cid == "C8_bank":
+            if any(k in industry for k in bank_kw):
+                _hit("C8_bank", f'行业「{industry}」属银行金融类')
+        elif cid == "C2_high_debt":
+            if (debt_ratio is not None and debt_ratio > debt_thr
+                    and not is_financial and not candidates):
+                _hit("C2_high_debt", f"资产负债率 {debt_ratio:.0f}% > {debt_thr:.0f}%")
+        elif cid == "C1_cycle_price":
+            if any(k in industry for k in cyc_kw):
+                _hit("C1_cycle_price", f"行业「{industry}」属周期价格型")
+            elif gm_extreme:
+                _hit("C1_cycle_price",
+                     f"毛利率 {gm_now:.1f}% 处历史极值（近{len(gms)}期 min={min(gms):.1f}/max={max(gms):.1f}）")
+        elif cid == "C5_event_catalyst":
+            if s0_major:
+                evs = "、".join(f"{e.get('date', '?')}{str(e.get('text', ''))[:14]}" for e in s0_major[:3])
+                _hit("C5_event_catalyst", f"stage0 池内重大事件标记: {evs}")
+            elif event_hint:
+                _hit("C5_event_catalyst", "公司公告/业绩预告含事件线索（新品/重组/订单等）")
+        elif cid == "C3_capacity_driven":
+            if any(k in industry for k in cap_kw):
+                _hit("C3_capacity_driven", f"行业「{industry}」属产能驱动型")
+        elif cid == "C7_growth_endgame":
+            if (np_yoy is not None and np_yoy > growth_thr
+                    and pe_ttm is not None and pe_ttm > pe_growth_thr):
+                _hit("C7_growth_endgame", f"利润增速 {np_yoy:.0f}% 且 PE {pe_ttm:.0f}x")
+        elif cid == "C4_dividend_stable":
+            if (div_yield is not None and div_yield > div_thr and profit_stable):
+                _hit("C4_dividend_stable", f"股息率约 {div_yield:.1f}% 且多年利润稳定")
+        elif cid == "C6_sotp_mixed":
+            if (len(seg_significant) >= seg_cnt_thr and margin_spread is not None
+                    and margin_spread > seg_margin_thr):
+                _hit("C6_sotp_mixed",
+                     f"{len(seg_significant)} 个显著分部，毛利率差 {margin_spread:.0f}pp")
 
-    # 2026-12-22：不再把「未命中任何特定分类」的股票默认归入 C6 平台混合。
-    # C6 规则含「成熟现金牛分部 ≤12x」，对单一业务/高毛利品牌公司（如茅台）
-    # 会强行压低到 8~14x PE，造成系统性低估。未命中时走通用五步框架 + 交叉验证，
-    # 不附加与业务结构不匹配的硬规则。
+    priority = m.get("classification_priority") or [
+        "C8_bank", "C2_high_debt", "C1_cycle_price", "C5_event_catalyst",
+        "C3_capacity_driven", "C7_growth_endgame", "C4_dividend_stable", "C6_sotp_mixed",
+    ]
+    for cid in priority:
+        _check(str(cid))
+
     if not candidates:
         return {
             "company_class": "C0_general",

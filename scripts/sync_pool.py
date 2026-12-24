@@ -67,6 +67,8 @@ def main() -> int:
     ap.add_argument("--lenient", action="store_true",
                     help="抓取/校验失败时保留旧池并返回 0（daily/revalue 用）")
     ap.add_argument("--min-count", type=int, default=200)
+    ap.add_argument("--max-shrink-ratio", type=float, default=0.05,
+                    help="允许相对旧池缩量的最大比例（默认 5%%；超过视为上游异常）")
     args = ap.parse_args()
     out_path = Path(args.out)
     if not out_path.is_absolute():
@@ -106,6 +108,15 @@ def main() -> int:
         old = _load_existing(out_path)
         old_meta = {s0.get("code"): s0 for s0 in (old.get("stocks") or [])
                     if isinstance(s0, dict) and s0.get("code")}
+        old_codes_pre = set(old_meta.keys())
+        if old_codes_pre and len(stocks) < len(old_codes_pre) * (1.0 - max(0.0, args.max_shrink_ratio)):
+            raise RuntimeError(
+                f"固定池缩量异常: {len(stocks)} < 旧池 {len(old_codes_pre)} × "
+                f"{1 - max(0.0, args.max_shrink_ratio):.2f}（拒绝覆盖，防上游截断）")
+        old_td = str(old.get("trade_date") or "")
+        new_td = str(meta.get("trade_date") or "")
+        if old_td and new_td and new_td < old_td:
+            raise RuntimeError(f"固定池 trade_date 回退: {new_td} < {old_td}")
         merged = []
         for st in stocks:
             prev = old_meta.get(st["code"]) or {}
@@ -130,7 +141,9 @@ def main() -> int:
         }
         old_codes = sorted(str(x) for x in (old.get("codes") or [])) if old.get("codes") else sorted(old_meta)
         new_codes = [x["code"] for x in merged]
-        changed = (old_codes != new_codes) or (old.get("source") != payload["source"])
+        meta_keys = ("trade_date", "pool_generated_at", "asset_policy", "generated_at", "schema")
+        changed = ((old_codes != new_codes) or (old.get("source") != payload["source"])
+                   or any(str(old.get(k) or "") != str(payload.get(k) or "") for k in meta_keys))
         if changed:
             out_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = out_path.with_suffix(out_path.suffix + ".tmp")

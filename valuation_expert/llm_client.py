@@ -2,10 +2,19 @@
 
 支持 OpenAI 兼容 API（v1/chat/completions），
 可自定义 base_url / api_key / model / 推理强度。
+
+长期运行保护：
+- 区分致命错误（401/403、账号过期、无效 key、额度）与临时错误（超时/5xx/连接）
+- 致命错误不重试，并立即触发熔断
+- 临时错误有限重试，退避带随机抖动
+- OpenAI SDK 内部重试关闭，统一由本客户端控制次数
+- 硬看门狗超时后重建客户端，避免泄漏连接/线程
 """
 
 import json
+import random
 import re
+import threading
 import time
 import logging
 from datetime import datetime
@@ -22,32 +31,164 @@ for _lib in ("httpx", "httpx2", "httpcore", "openai", "urllib3"):
     logging.getLogger(_lib).setLevel(logging.WARNING)
 
 
+class LLMError(RuntimeError):
+    """LLM 调用失败的基类，保留错误分类供批量任务处理。"""
+
+    def __init__(self, message: str, *, kind: str = "unknown",
+                 retryable: bool = False, fatal: bool = False, status=None):
+        super().__init__(message)
+        self.kind = kind
+        self.retryable = retryable
+        self.fatal = fatal
+        self.status = status
+
+
+class LLMAuthError(LLMError):
+    """认证/权限/额度类错误：重试无意义，需人工处理账号。"""
+
+    def __init__(self, message: str, *, status=None):
+        super().__init__(message, kind="auth", retryable=False, fatal=True, status=status)
+
+
+class LLMTransientError(LLMError):
+    """超时/5xx/连接类错误：已按策略重试后仍失败。"""
+
+    def __init__(self, message: str, *, kind: str = "transient", status=None):
+        super().__init__(message, kind=kind, retryable=True, fatal=False, status=status)
+
+
+class LLMRequestError(LLMError):
+    """请求参数/协议类错误：当前请求不宜重试。"""
+
+    def __init__(self, message: str, *, kind: str = "request", status=None):
+        super().__init__(message, kind=kind, retryable=False, fatal=False, status=status)
+
+
+_MODEL_MISSING_PATTERNS = (
+    "model_not_found", "model not found", "unknown provider",
+    "does not exist", "no such model", "model_not_available",
+)
+_FATAL_PATTERNS = (
+    "sign-in has expired", "sign-in expired", "sign in has expired",
+    "invalid api key", "invalid_api_key", "incorrect api key",
+    "unauthorized", "permission_error", "permission denied",
+    "forbidden", "account deactivated", "account suspended",
+    "insufficient_quota", "insufficient quota", "quota exceeded",
+    "billing hard limit", "billing_not_active",
+)
+
+
+def _error_status(exc: Exception):
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        resp = getattr(exc, "response", None)
+        status = getattr(resp, "status_code", None)
+    try:
+        return int(status) if status is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def classify_llm_error(exc: Exception) -> dict:
+    """将异常归类为 {kind, retryable, fatal, status}。"""
+    if isinstance(exc, LLMError):
+        return {"kind": exc.kind, "retryable": exc.retryable,
+                "fatal": exc.fatal, "status": exc.status}
+
+    status = _error_status(exc)
+    text = str(exc).lower()
+    cls_name = type(exc).__name__.lower()
+
+    if any(p in text for p in _MODEL_MISSING_PATTERNS):
+        return {"kind": "model_missing", "retryable": False, "fatal": False, "status": status}
+
+    if status in (401, 403) or any(p in text for p in _FATAL_PATTERNS):
+        return {"kind": "auth", "retryable": False, "fatal": True, "status": status}
+
+    if "cooldown" in text or status == 429 or "rate limit" in text or "too many requests" in text:
+        # insufficient_quota 已在上面作为 fatal 拦截；这里剩余是可恢复限流
+        return {"kind": "rate_limit", "retryable": True, "fatal": False, "status": status}
+
+    if (isinstance(exc, TimeoutError) or "timeout" in cls_name or "timeout" in text
+            or "timed out" in text or "硬超时" in text or status in (408, 504)):
+        return {"kind": "timeout", "retryable": True, "fatal": False, "status": status}
+
+    if ("connection" in cls_name or "connect" in cls_name
+            or "connection" in text or "connection reset" in text):
+        return {"kind": "connection", "retryable": True, "fatal": False, "status": status}
+
+    if status is not None and status >= 500:
+        return {"kind": "server", "retryable": True, "fatal": False, "status": status}
+
+    if status is not None and 400 <= status < 500:
+        return {"kind": "request", "retryable": False, "fatal": False, "status": status}
+
+    if "返回空内容" in text or "empty content" in text:
+        return {"kind": "response", "retryable": True, "fatal": False, "status": status}
+
+    # 未知异常保守重试有限次数；熔断器会阻止无限烧请求
+    return {"kind": "unknown", "retryable": True, "fatal": False, "status": status}
+
+
 class LLMClient:
     """OpenAI 兼容 API 客户端"""
 
     def __init__(self, config: LLMConfig):
         self.config = config
+        self._dead_models: dict = {}
+        self.client = self._make_client()
+        logger.info(f"LLM 客户端初始化: model={config.model}（base_url 已配置）")
+
+    def _build_timeout(self):
+        hard = float(self.config.timeout or 240)
+        # SDK read timeout 略小于硬看门狗，让 httpx 正常抛出超时；
+        # 硬看门狗仍作为“假死连接”的最后防线。
+        margin = min(10.0, max(1.0, hard * 0.1))
+        read = max(0.2, hard - margin)
+        connect = min(15.0, max(0.5, hard))
+        write = min(30.0, max(0.5, hard))
+        pool = min(15.0, max(0.5, hard))
         try:
             # 优先用 openai SDK 自身导出的 Timeout（3.x 起底层改用 httpx2，
             # 直接传 httpx.Timeout 会因类型不匹配报错）
             from openai import Timeout as _OpenAITimeout
-            _timeout = _OpenAITimeout(config.timeout, connect=15.0)
+            return _OpenAITimeout(read=read, connect=connect, write=write, pool=pool)
         except Exception:  # noqa: BLE001
             try:
                 import httpx
-                _timeout = httpx.Timeout(config.timeout, connect=15.0)
+                return httpx.Timeout(timeout=None, read=read, connect=connect,
+                                     write=write, pool=pool)
             except Exception:  # noqa: BLE001
-                _timeout = config.timeout
-        self.client = OpenAI(
-            base_url=config.base_url,
-            api_key=config.api_key,
-            timeout=_timeout,
-            max_retries=config.max_retries,
+                return hard
+
+    def _make_client(self) -> OpenAI:
+        # 关闭 SDK 内部重试，统一由本客户端按错误类型控制次数，
+        # 避免“3 次外层 × 3 次 SDK 内层”放大成 9 倍请求。
+        return OpenAI(
+            base_url=self.config.base_url,
+            api_key=self.config.api_key,
+            timeout=self._build_timeout(),
+            max_retries=0,
         )
-        logger.info(f"LLM 客户端初始化: model={config.model}（base_url 已配置）")
+
+    def _rebuild_client(self) -> None:
+        old = getattr(self, "client", None)
+        try:
+            self.client = self._make_client()
+        except Exception:  # noqa: BLE001
+            self.client = old  # 保留旧对象，至少不让后续直接属性错误
+            return
+        if old is not None:
+            try:
+                old.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
 
     def _schedule_pick(self, hour: Optional[int] = None) -> tuple[str, dict]:
-        """模型时段调度：hy4 仅北京时间夜间免费（2026-09-11）。
+        """模型时段调度（hy4 仅北京时间夜间免费，2026-09-11）。
 
         每个请求实时判定当前窗口（长跑批跨昼夜自动切换，无需重启），
         返回 (主模型, 窗口参数覆盖)。调度未启用时返回 (config.model, {})。
@@ -72,6 +213,61 @@ class LLMClient:
         from .redact import redact_text
         return redact_text(text, extra_secrets=(self.config.base_url, self.config.api_key))
 
+    def _mark_dead(self, model_name: str, ttl: int = 300) -> None:
+        self._dead_models[model_name] = time.time() + ttl
+
+    def _record_failure(self, reason: str, fatal: bool = False) -> None:
+        """记录一次失败 attempt；CircuitOpen 直接向上抛出。"""
+        try:
+            from .llm_breaker import record_failure
+            record_failure(reason, fatal=fatal)
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "CircuitOpen":
+                raise
+
+    def _call_with_watchdog(self, kwargs: dict) -> str:
+        """执行一次 SDK 调用，并用守护线程做硬看门狗。"""
+        _box = {}
+
+        def _worker():
+            try:
+                _box["resp"] = self.client.chat.completions.create(**kwargs)
+            except Exception as _e:  # noqa: BLE001
+                _box["err"] = _e
+
+        _t = threading.Thread(target=_worker, daemon=True, name="llm-call")
+        _t.start()
+        _t.join(timeout=float(self.config.timeout))
+        if _t.is_alive():
+            # 假死连接：放弃本次尝试并重建客户端，避免旧连接池继续被复用
+            self._rebuild_client()
+            raise TimeoutError(
+                f"LLM 调用硬超时 {self.config.timeout}s（连接假死，放弃本次尝试）")
+        if "err" in _box:
+            raise _box["err"]
+        response = _box.get("resp")
+        if response is None:
+            raise RuntimeError("LLM 未返回响应对象")
+        try:
+            choice = response.choices[0]
+            content = choice.message.content
+            finish_reason = getattr(choice, "finish_reason", None)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(f"LLM 响应结构异常: {type(e).__name__}") from e
+        if not content:
+            raise ValueError("LLM 返回空内容")
+        if finish_reason == "length":
+            raise ValueError("LLM 返回内容被 max_tokens 截断（finish_reason=length）")
+        return content
+
+    @staticmethod
+    def _cooldown_seconds(err_str: str) -> int:
+        reset_s = 60
+        m = re.search(r"reset_seconds.{0,3}(\d+)", err_str)
+        if m:
+            reset_s = min(int(m.group(1)) + 5, 180)
+        return reset_s
+
     def chat(
         self,
         system_prompt: str,
@@ -79,22 +275,26 @@ class LLMClient:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
     ) -> str:
-        """发送聊天请求，返回文本响应
-
-        Args:
-            system_prompt: 系统提示词
-            user_prompt: 用户消息
-            temperature: 覆盖默认温度
-            max_tokens: 覆盖默认最大 token
-
-        Returns:
-            LLM 返回的文本内容
+        """发送聊天请求，返回文本响应。
 
         Raises:
-            Exception: 所有重试失败后抛出
+            CircuitOpen: 熔断触发（需停止批量任务）
+            LLMAuthError: 认证/权限/额度错误（不应重试）
+            LLMRequestError: 请求参数错误（不应重试）
+            LLMTransientError: 临时错误在重试耗尽后仍失败
         """
         temp = temperature if temperature is not None else self.config.temperature
         max_tok = max_tokens if max_tokens is not None else self.config.max_tokens
+
+        # 熔断已触发（本进程或 .batch_paused 标记）时直接拒绝新请求，
+        # 避免同波次其他线程/修复轮继续打上游。
+        try:
+            from .llm_breaker import is_tripped as _is_tripped, CircuitOpen as _CircuitOpen
+            if _is_tripped():
+                raise _CircuitOpen("LLM 熔断已触发（.batch_paused 或本次运行已开路），停止新请求")
+        except Exception as _be:
+            if type(_be).__name__ == "CircuitOpen":
+                raise
 
         messages = [
             {"role": "system", "content": system_prompt},
@@ -113,22 +313,32 @@ class LLMClient:
         # 模型失效自动降级链（网关 preview 模型会下线，2026-09-02 hy4 实证）
         fallbacks = list(getattr(self.config, "fallback_models", None) or [])
         candidates = [sched_model] + [m for m in fallbacks if m != sched_model]
-        # 实例级失效缓存（TTL 300s，CPA 建议）：降级过的模型 5 分钟内跳过，
+        # 实例级失效缓存（TTL 300s）：降级过的模型 5 分钟内跳过，
         # 到期自动重试——既不粘死也不每请求撞 400
         now_ts = time.time()
-        dead = getattr(self, "_dead_models", {})
-        alive = [m for m in candidates if dead.get(m, 0) < now_ts]
+        alive = [m for m in candidates if self._dead_models.get(m, 0) < now_ts]
         if not alive:
             alive = [candidates[0]]  # 全冷却则强制重试主模型（可能已恢复）
         candidates = alive
-        model_idx = 0
 
-        last_error = None
-        for attempt in range(1, self.config.max_retries + 1):
-            try:
-                logger.debug(f"LLM 请求 attempt {attempt}/{self.config.max_retries}")
+        max_attempts = max(1, int(self.config.max_retries or 1))
+        cooldown_waits = 0
+        max_cooldown_waits = 2
+
+        for ci, model_name in enumerate(candidates):
+            is_last_candidate = ci == len(candidates) - 1
+            attempt = 1
+            while attempt <= max_attempts:
+                try:
+                    from .llm_breaker import is_tripped as _is_tripped2, CircuitOpen as _CO2
+                    if _is_tripped2():
+                        raise _CO2("LLM 熔断已触发，停止后续尝试")
+                except Exception as _be2:
+                    if type(_be2).__name__ == "CircuitOpen":
+                        raise
+                logger.debug(f"LLM 请求 model={model_name} attempt {attempt}/{max_attempts}")
                 kwargs = {
-                    "model": candidates[model_idx],
+                    "model": model_name,
                     "messages": messages,
                     "temperature": temp,
                     "max_tokens": max_tok,
@@ -136,83 +346,67 @@ class LLMClient:
                 if extra_body:
                     kwargs["extra_body"] = extra_body
 
-                # 2026-11-05 硬看门狗：httpx 的 read timeout 对“假死连接”（TCP 层
-                # 无数据无 RST）不生效，实测让批量卡死 10 小时。改用守护线程执行
-                # + join 硬超时：超时即放弃该次尝试进入下一轮重试，绝不死等。
-                import threading as _th
-                _box = {}
-
-                def _worker():
-                    try:
-                        _box['resp'] = self.client.chat.completions.create(**kwargs)
-                    except Exception as _e:
-                        _box['err'] = _e
-
-                _t = _th.Thread(target=_worker, daemon=True, name='llm-call')
-                _t.start()
-                _t.join(timeout=self.config.timeout)  # 硬性上限
-                if _t.is_alive():
-                    raise TimeoutError(
-                        f'LLM 调用硬超时 {self.config.timeout}s（连接假死，放弃本次尝试）')
-                if 'err' in _box:
-                    raise _box['err']
-                response = _box['resp']
-
-                content = response.choices[0].message.content
-                if not content:
-                    raise ValueError("LLM 返回空内容")
-
-                logger.info(f"LLM 响应成功，长度={len(content)} 字符")
-                # 2026-11-17 熔断：成功即清空失败窗口（连续失败语义）
                 try:
-                    from .llm_breaker import record_success
-                    record_success()
-                except Exception:
-                    pass
-                return content
+                    content = self._call_with_watchdog(kwargs)
+                except Exception as e:  # noqa: BLE001
+                    if type(e).__name__ == "CircuitOpen":
+                        raise
+                    info = classify_llm_error(e)
+                    err_str = str(e)
+                    reason = self._redact(e)[:240]
+                    logger.debug(f"LLM 错误分类: kind={info['kind']} status={info['status']} "
+                                 f"retryable={info['retryable']} fatal={info['fatal']}")
 
-            except Exception as e:
-                last_error = e
-                err_str = str(e)
-                # 模型下线/供应商认证失效自动降级
-                if ("model_not_found" in err_str or "unknown provider" in err_str
-                        or "does not exist" in err_str or "auth_unavailable" in err_str)                         and model_idx < len(candidates) - 1:
-                    dead_model = candidates[model_idx]
-                    model_idx += 1
-                    if not hasattr(self, "_dead_models"):
-                        self._dead_models = {}
-                    self._dead_models[dead_model] = time.time() + 300  # 5分钟TTL
-                    logger.warning(f"LLM 模型 {dead_model} 不可用（缓存失效300s），降级到 {candidates[model_idx]}")
-                    continue
-                # 凭证冷却（429 model_cooldown）：按 reset_seconds 等待，不烧重试次数
-                if "model_cooldown" in err_str or ("429" in err_str and "cooling down" in err_str):
-                    reset_s = 60
-                    import re as _re
-                    m = _re.search(r"reset_seconds.{0,3}(\d+)", err_str)
-                    if m:
-                        reset_s = min(int(m.group(1)) + 5, 180)
-                    logger.warning(f"LLM 凭证冷却，等 {reset_s}s 后重试（不计入重试次数）")
-                    time.sleep(reset_s)
-                    attempt -= 1  # 冷却等待不算失败
-                    continue
-                logger.warning(f"LLM 请求失败 attempt {attempt}: {self._redact(e)}")
-                if attempt < self.config.max_retries:
-                    wait = min(2 ** attempt, 30)
-                    logger.info(f"等待 {wait}s 后重试...")
-                    time.sleep(wait)
+                    # 模型下线/供应商不可用：有备用模型时切换，不重复撞同一个
+                    if info["kind"] in ("model_missing", "auth") and not is_last_candidate:
+                        self._mark_dead(model_name)
+                        logger.warning(f"LLM 模型 {model_name} 不可用（{info['kind']}，"
+                                       f"缓存失效300s），降级到 {candidates[ci + 1]}")
+                        break
 
-        # 2026-11-17 熔断：本次请求最终失败，计入连续失败窗口。
-        # 达阈值会写 nas/.batch_paused 并抛 CircuitOpen；批量任务应尽早退出，
-        # 避免像 11-17 上游网关 全挂那样空转 46 分钟打 1422 次 503。
-        try:
-            from .llm_breaker import record_failure
-            record_failure(self._redact(last_error)[:200])
-        except Exception as _be:
-            if type(_be).__name__ == "CircuitOpen":
-                raise
-        raise Exception(
-            f"LLM 请求在 {self.config.max_retries} 次重试后全部失败: {self._redact(last_error)}"
-        )
+                    if info["fatal"]:
+                        logger.error(f"LLM 致命错误（不重试）: {reason}")
+                        self._record_failure(reason, fatal=True)
+                        raise LLMAuthError(
+                            f"LLM 认证/权限错误（不重试）: {reason}",
+                            status=info["status"])
+
+                    if not info["retryable"]:
+                        logger.error(f"LLM 请求错误（不重试）: {reason}")
+                        self._record_failure(reason)
+                        raise LLMRequestError(
+                            f"LLM 请求错误（不重试）: {reason}",
+                            kind=info["kind"], status=info["status"])
+
+                    if info["kind"] == "rate_limit" and cooldown_waits < max_cooldown_waits:
+                        cooldown_waits += 1
+                        wait_s = self._cooldown_seconds(err_str)
+                        logger.warning(f"LLM 凭证冷却，等 {wait_s}s 后重试（{cooldown_waits}/"
+                                       f"{max_cooldown_waits}）")
+                        self._sleep(wait_s)
+                        continue
+
+                    # 每次失败 attempt 都计入熔断器（慢超时也能在有限请求内触发）
+                    self._record_failure(reason)
+                    logger.warning(f"LLM 请求失败 attempt {attempt}/{max_attempts}"
+                                   f"（{info['kind']}）: {reason}")
+
+                    if attempt < max_attempts:
+                        wait = min(2 ** attempt, 30) + random.uniform(0, 1.0)
+                        logger.info(f"等待 {wait:.1f}s 后重试...")
+                        self._sleep(wait)
+                        attempt += 1
+                        continue
+
+                    raise LLMTransientError(
+                        f"LLM 请求在 {max_attempts} 次重试后全部失败: {reason}",
+                        kind=info["kind"], status=info["status"])
+                else:
+                    logger.info(f"LLM 响应成功，长度={len(content)} 字符")
+                    return content
+
+        # 所有候选模型都不可用（理论上最后候选会抛错，这里兜底）
+        raise LLMTransientError("LLM 所有候选模型均不可用")
 
     def chat_json(
         self,
@@ -226,35 +420,48 @@ class LLMClient:
         """
         raw = self.chat(system_prompt, user_prompt, temperature=temperature)
 
+        obj = None
         # 尝试直接解析
         try:
-            return json.loads(raw)
+            obj = json.loads(raw)
         except json.JSONDecodeError:
             pass
 
         # 尝试从 ```json ... ``` 代码块提取
-        import re
-        patterns = [
-            r'```json\s*\n(.*?)\n\s*```',
-            r'```\s*\n(.*?)\n\s*```',
-        ]
-        for pat in patterns:
-            match = re.search(pat, raw, re.DOTALL)
-            if match:
-                try:
-                    return json.loads(match.group(1))
-                except json.JSONDecodeError:
-                    continue
+        if obj is None:
+            patterns = [
+                r'```json\s*\n(.*?)\n\s*```',
+                r'```\s*\n(.*?)\n\s*```',
+            ]
+            for pat in patterns:
+                match = re.search(pat, raw, re.DOTALL)
+                if match:
+                    try:
+                        obj = json.loads(match.group(1))
+                        break
+                    except json.JSONDecodeError:
+                        continue
 
         # 尝试找到第一个 { 和最后一个 }
-        first = raw.find('{')
-        last = raw.rfind('}')
-        if first >= 0 and last > first:
-            try:
-                return json.loads(raw[first:last + 1])
-            except json.JSONDecodeError:
-                pass
+        if obj is None:
+            first = raw.find('{')
+            last = raw.rfind('}')
+            if first >= 0 and last > first:
+                try:
+                    obj = json.loads(raw[first:last + 1])
+                except json.JSONDecodeError:
+                    pass
 
-        raise ValueError(
-            f"无法从 LLM 响应中解析 JSON。响应前500字符: {raw[:500]}"
-        )
+        if not isinstance(obj, dict):
+            raw_preview = self._redact(raw[:200])
+            self._record_failure(f"LLM 返回非法 JSON/非对象: {raw_preview}")
+            raise ValueError(
+                f"无法从 LLM 响应中解析 JSON 对象。响应前500字符: {raw_preview}"
+            )
+
+        try:
+            from .llm_breaker import record_success
+            record_success()
+        except Exception:  # noqa: BLE001
+            pass
+        return obj

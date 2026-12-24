@@ -21,3 +21,7 @@ venv/
 .vscode/
 .DS_Store
 node_modules/
+
+# Wrangler 本地状态
+.wrangler/
+**/.wrangler/

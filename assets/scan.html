@@ -176,7 +176,8 @@
       var zs = it.zones || [];
       for (var i = 0; i < zs.length; i++) {
         var z = zs[i];
-        if (p >= z.min && p <= z.max) return normLabel(z.label);
+        var upperOk = (p < z.max) || (i === zs.length - 1 && p <= z.max);
+        if (p >= z.min && upperOk) return normLabel(z.label);
       }
       return zs.length ? normLabel(zs[zs.length - 1].label) : "极端定价";
     }
@@ -373,8 +374,8 @@
         var liveTag = isFinite(it.livePrice) ? "" : '<span class="pcode">快照</span> ';
         var href = "guzhi.html?stock=" + encodeURIComponent(it.code);
         html += '<tr class="row" data-href="' + href + '">' +
-          '<td><a href="' + href + '" class="pname">' + esc(it.name) + '</a> <span class="pcode">' + it.code + '</span></td>' +
-          '<td><span class="tag ' + cls + '">' + lab + '</span></td>' +
+          '<td><a href="' + href + '" class="pname">' + esc(it.name) + '</a> <span class="pcode">' + esc(it.code) + '</span></td>' +
+          '<td><span class="tag ' + cls + '">' + esc(lab) + '</span></td>' +
           '<td class="r">' + liveTag + fmt(p) + '</td>' +
           '<td class="r">' + (it.midPoint != null ? fmt(it.midPoint) : "—") + '</td>' +
           '<td class="r ' + umCls + '">' + (isFinite(um) ? (um >= 0 ? "+" : "") + fmt(um, 1) + "%" : "—") + '</td>' +

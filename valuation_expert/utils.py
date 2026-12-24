@@ -106,3 +106,26 @@ def parse_stock_list(arg: str) -> list[str]:
     # 当作逗号分隔的代码列表
     parts = re.split(r'[，,\s]+', arg)
     return [normalize_code(p) for p in parts if p.strip()]
+
+
+def atomic_write_text(path, text: str, encoding: str = "utf-8") -> None:
+    """原子写入文本文件（同目录临时文件 + os.replace），避免中断留下半截文件。"""
+    import os
+    import tempfile
+    from pathlib import Path
+
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="." + p.name + ".", suffix=".tmp", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "w", encoding=encoding) as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        raise

@@ -63,9 +63,9 @@ class MethodRoutingConfig:
 
 @dataclass
 class BatchConfig:
-    wave_size: int = 1  # 保守默认（config.yaml 会覆盖为 2）
+    wave_size: int = 2
     max_retries: int = 2
-    wave_interval: float = 2.0
+    wave_interval: float = 10.0
 
 
 @dataclass

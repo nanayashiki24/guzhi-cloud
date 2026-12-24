@@ -141,7 +141,7 @@ def cmd_serve(args, config):
         sys.exit(1)
 
     handler = partial(SimpleHTTPRequestHandler, directory=str(output_dir))
-    server = HTTPServer(("0.0.0.0", port), handler)
+    server = HTTPServer(("127.0.0.1", port), handler)
 
     url = f"http://localhost:{port}/index.html"
     print(f"预览服务启动: {url}")

@@ -370,7 +370,8 @@
       d.zones = d.zones || [];
       for (i = 0; i < d.zones.length; i++) {
         z = d.zones[i];
-        if (price >= z.min && price <= z.max) return normalizeZone(z);
+        var upperOk = (price < z.max) || (i === d.zones.length - 1 && price <= z.max);
+        if (price >= z.min && upperOk) return normalizeZone(z);
       }
       var last = d.zones[d.zones.length - 1];
       return last ? normalizeZone(last) : { label: "数据不足", tone: "amber", conclusion: "估值数据不足，暂不判断现价位置。", weighing: "估值数据不足，需补齐财务和估值假设后再判断。" };
@@ -472,6 +473,21 @@
       return Math.floor(mn * 1.15);
     }
     function applyPrice(d, price, live) {
+      if (!isFinite(price) || price <= 0) {
+        $("mPrice").innerHTML = "行情缺失";
+        $("mPrice").className = "v";
+        $("mPriceNote").innerHTML = "无有效行情价格，暂不判断估值位置";
+        $("mPos").innerHTML = "数据不足";
+        $("mPos").className = "v";
+        $("mPosNote").innerHTML = "主合理区间 " + d.fairRange.low + "–" + d.fairRange.high + " 元";
+        $("mConclusion").innerHTML = "无有效行情价格，暂不判断现价所处区间，请核对行情数据后重试。";
+        $("weighing").innerHTML = "";
+        $("marketPricing").innerHTML = "";
+        var badge0 = $("liveBadge");
+        if (badge0) { badge0.innerHTML = "行情缺失"; badge0.className = "live-badge off"; }
+        window.GUZHI_CURRENT = { code: d.code, name: d.name, price: null, zone: "数据不足", levels: d.levels, timestamp: new Date().toISOString(), missingPrice: true };
+        return;
+      }
       var marketCap = d.shares ? price * d.shares : d.snapshot.marketCap;
       var pe = safeRatio(price, d.snapshot.epsTTM);
       var peFwd = d.snapshot.epsFwd ? safeRatio(price, d.snapshot.epsFwd) : pe;
@@ -515,7 +531,7 @@
 
     function boot() {
       var code = getQuery("stock");
-      if (!code) {
+      if (!code || !/^\d{6}$/.test(code)) {
         $("appLoading").style.display = "none";
         $("appEmpty").style.display = "block";
         document.title = "估值专家";

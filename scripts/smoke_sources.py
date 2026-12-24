@@ -28,6 +28,7 @@ def _safe_err(e) -> str:
 
 
 def timed(label, fn):
+    global FAILS
     t0 = time.time()
     try:
         out = fn()
@@ -41,9 +42,12 @@ def timed(label, fn):
         dt = time.time() - t0
         print(f"[FAIL] {label} ({dt:.2f}s): {_safe_err(e)}")
         return None
+    if not ok:
+        FAILS += 1
 
 
 def main():
+    global FAILS
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     codes = args or DEFAULT_CODES
     do_llm = "--llm" in sys.argv
@@ -79,14 +83,23 @@ def main():
         t0 = time.time()
         try:
             d = f.fetch_all(code)
+            errs = f.validate_core_data(d)
+            if errs:
+                FAILS += 1
+                print(f"[FAIL] {code} fetch_all 数据不完整: {'; '.join(errs)}")
+                continue
             ctx = f.format_data_context(d)
-            peers = f.fetch_peers(f.get_peer_codes(code))
-            print(f"[PASS] {code} fetch_all+peers ({time.time()-t0:.2f}s) "
-                  f"context={len(ctx)}chars peers={len(peers)} "
-                  f"segments={len(d.get('segments', []))}")
+            peers = f.fetch_peers(f.get_peer_codes(code, industry_hint=(d.get('profile') or {}).get('industry', '')))
+            if not peers:
+                FAILS += 1
+                print(f"[FAIL] {code} 同业行情为空")
+            else:
+                print(f"[PASS] {code} fetch_all+peers ({time.time()-t0:.2f}s) "
+                      f"context={len(ctx)}chars peers={len(peers)} "
+                      f"segments={len(d.get('segments', []))}")
         except Exception as e:  # noqa: BLE001
-            print(f"[FAIL] {code} fetch_all: {e}")
-            traceback.print_exc(limit=2)
+            FAILS += 1
+            print(f"[FAIL] {code} fetch_all: {_safe_err(e)}")
 
     if do_llm:
         print("\n== LLM 网关 ==")
@@ -96,22 +109,29 @@ def main():
               f"api_key={'已配置' if cfg.llm.api_key else '缺失'} "
               f"max_tokens={cfg.llm.max_tokens} timeout={cfg.llm.timeout}")
         if not (cfg.llm.base_url and cfg.llm.api_key and cfg.llm.model):
+            FAILS += 1
             print("[FAIL] LLM 配置为空（检查 config.local.yaml / GUZHI_LLM_*）")
         else:
-            import requests
+            from valuation_expert.llm_client import LLMClient
             t0 = time.time()
             try:
-                r = requests.post(
-                    cfg.llm.base_url.rstrip("/") + "/chat/completions",
-                    headers={"Authorization": f"Bearer {cfg.llm.api_key}",
-                             "Content-Type": "application/json"},
-                    json={"model": cfg.llm.model,
-                          "messages": [{"role": "user", "content": "只回复：OK"}],
-                          "max_tokens": 16, "temperature": 0},
-                    timeout=cfg.llm.timeout)
-                print(f"  HTTP {r.status_code} ({time.time()-t0:.1f}s): {r.text[:200]}")
+                # 验证真实 LLMClient 构造与请求路径（含 openai SDK 兼容性）
+                cli = LLMClient(cfg.llm)
+                chat = getattr(cli, "client", None)
+                if chat is not None:
+                    r = chat.chat.completions.create(
+                        model=cfg.llm.model,
+                        messages=[{"role": "user", "content": "只回复：OK"}],
+                        max_tokens=16, temperature=0)
+                    content = (((r.choices or [{}])[0].message.content) or "").strip()
+                else:
+                    content = ""
+                if content:
+                    print(f"[PASS] LLM ({time.time()-t0:.1f}s) 模型已配置，响应正常")
+                else:
+                    FAILS += 1
+                    print(f"[FAIL] LLM 返回空内容 ({time.time()-t0:.1f}s)")
             except Exception as e:  # noqa: BLE001
-                global FAILS
                 FAILS += 1
                 print(f"[FAIL] LLM ({time.time()-t0:.1f}s): {_safe_err(e)}")
 

@@ -1,4 +1,6 @@
-requests>=2.31.0
-pyyaml>=6.0
-openai>=1.40.0
-pytdx>=1.72
+requests>=2.31.0,<3.0
+pyyaml>=6.0,<7.0
+# openai 3.x 底层改用 httpx2，已通过 LLMClient._build_timeout 兼容并加回归测试；
+# 限制大版本避免未来 SDK 破坏性变更无预警进入流水线。
+openai>=1.40.0,<4.0
+pytdx>=1.72,<2.0

@@ -3,6 +3,9 @@
 
 用法：python scripts/cf_upload.py --project guzhi-cloud [--force] [--branch main]
 环境变量：CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / CF_PAGES_PROJECT
+
+安全：collect() 使用发布白名单，只上传站点页面、data 和 API 文件；
+runs/、audit_report.json、retry_codes.txt、日志等内部运行文件永不发布。
 """
 from __future__ import annotations
 
@@ -12,6 +15,8 @@ import hashlib
 import json
 import mimetypes
 import os
+import random
+import re
 import sys
 import time
 from pathlib import Path
@@ -23,6 +28,24 @@ OUTPUT_DIR = Path(os.environ.get("GUZHI_OUTPUT_DIR", "").strip() or PROJECT_ROOT
 STATE_FILE = PROJECT_ROOT / ".cf-pages-deploy-state.json"
 API = "https://api.cloudflare.com/client/v4"
 UPLOAD_BATCH = 40
+
+_ROOT_ALLOWED = {"index.html", "guzhi.html", "scan.html", "_headers", "favicon.ico"}
+_CODED_JS_RE = re.compile(r"^data/\d{6}\.js$")
+_CODED_API_RE = re.compile(r"^api/v1/stocks/\d{6}\.json$")
+_API_ALLOWED = {
+    "api/guzhi.json",
+    "api/v1/guzhi.json",
+    "api/v1/schema.json",
+}
+
+
+def _allowed_rel(rel: str) -> bool:
+    """发布白名单：只允许静态站点与 API 文件进入 Cloudflare Pages。"""
+    if rel in _ROOT_ALLOWED or rel in _API_ALLOWED:
+        return True
+    if rel in {"data/manifest.js", "data/scan-index.js"}:
+        return True
+    return bool(_CODED_JS_RE.match(rel) or _CODED_API_RE.match(rel))
 
 
 def load_env() -> tuple[str, str]:
@@ -53,21 +76,38 @@ def md5_of(path: Path) -> str:
 
 def collect() -> list[dict]:
     out = []
+    skipped = 0
     for p in sorted(OUTPUT_DIR.rglob("*")):
         if not p.is_file():
             continue
-        rel = p.relative_to(OUTPUT_DIR)
-        if rel.name.startswith("_") and rel.suffix == ".js":
-            continue
-        if rel.name in {".env", ".cf-pages-deploy-state.json"}:
+        rel = p.relative_to(OUTPUT_DIR).as_posix()
+        if not _allowed_rel(rel):
+            skipped += 1
             continue
         out.append({
             "path": p,
-            "rel": rel.as_posix(),
+            "rel": rel,
             "hash": md5_of(p),
             "contentType": mimetypes.guess_type(str(p))[0] or "application/octet-stream",
         })
+    if skipped:
+        print(f"[deploy] 白名单跳过 {skipped} 个非发布文件（runs/audit/retry 等不会上传）")
     return out
+
+
+def _atomic_write_state(data: dict) -> None:
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix=".cf-state.", suffix=".tmp", dir=str(PROJECT_ROOT))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, STATE_FILE)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        raise
 
 
 def api(token: str, method: str, path: str, *, auth: str = "token",
@@ -75,25 +115,40 @@ def api(token: str, method: str, path: str, *, auth: str = "token",
     headers = {"Authorization": f"Bearer {token if auth == 'token' else auth}"} if auth != "none" else {}
     if json_body is not None:
         headers["Content-Type"] = "application/json"
-    for attempt in range(3):
+    last = None
+    for attempt in range(1, 6):
         try:
             if form is not None:
-                return requests.request(method, f"{API}{path}", headers=headers,
-                                        files=form, timeout=timeout)
-            body = json.dumps(json_body) if json_body is not None else None
-            return requests.request(method, f"{API}{path}", headers=headers,
-                                    data=body.encode() if body else None, timeout=timeout)
+                r = requests.request(method, f"{API}{path}", headers=headers,
+                                     files=form, timeout=timeout)
+            else:
+                body = json.dumps(json_body) if json_body is not None else None
+                r = requests.request(method, f"{API}{path}", headers=headers,
+                                     data=body.encode() if body else None, timeout=timeout)
+            last = r
+            if r.status_code not in (408, 429) and r.status_code < 500:
+                return r
+            retry_after = r.headers.get("Retry-After")
+            wait = min(float(retry_after), 30.0) if retry_after and retry_after.replace(".", "", 1).isdigit() else min(2 ** attempt, 30)
         except requests.RequestException as e:
-            if attempt == 2:
-                raise
-            print(f"  网络重试 {attempt+1}: {type(e).__name__}")
-            time.sleep(3)
+            last = e
+            wait = min(2 ** attempt, 30)
+            print(f"  网络重试 {attempt}: {type(e).__name__}")
+        if attempt < 5:
+            time.sleep(wait + random.uniform(0, 1.0))
+    if isinstance(last, requests.Response):
+        return last
+    raise last
 
 
 def unwrap(r: requests.Response) -> dict:
-    d = r.json() if r.text else {}
+    try:
+        d = r.json() if r.text else {}
+    except Exception:  # noqa: BLE001
+        d = {}
     if r.status_code >= 400 or not d.get("success", True):
-        raise RuntimeError(f"HTTP {r.status_code}: {json.dumps(d, ensure_ascii=False)[:300]}")
+        detail = str(d)[:200] if d else r.text[:200]
+        raise RuntimeError(f"HTTP {r.status_code}: {detail}")
     return d.get("result") or {}
 
 
@@ -136,11 +191,11 @@ def deploy(project: str, force: bool, branch: str = "") -> int:
             "metadata": {"contentType": f["contentType"]},
             "base64": True,
         } for f in batch]
-        api(jwt, "POST", "/pages/assets/upload", json_body=payload)
+        unwrap(api(jwt, "POST", "/pages/assets/upload", json_body=payload))
         print(f"  批 {i // UPLOAD_BATCH + 1}: {len(batch)} 个 OK")
 
-    api(jwt, "POST", "/pages/assets/upsert-hashes",
-        json_body={"hashes": [f["hash"] for f in files]})
+    unwrap(api(jwt, "POST", "/pages/assets/upsert-hashes",
+               json_body={"hashes": [f["hash"] for f in files]}))
 
     manifest = {f"/{f['rel']}": f["hash"] for f in files}
     form = [("manifest", (None, json.dumps(manifest), "application/json"))]
@@ -151,10 +206,10 @@ def deploy(project: str, force: bool, branch: str = "") -> int:
                         form=form, timeout=300))
     url = result.get("url") or f"https://{project}.pages.dev"
 
-    STATE_FILE.write_text(json.dumps({
+    _atomic_write_state({
         "fingerprint": fp, "project_name": project,
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
-    }, indent=2), encoding="utf-8")
+    })
     print(f"[deploy] ✅ 完成 → {url}")
     return 0
 
@@ -164,7 +219,13 @@ def main() -> int:
     parser.add_argument("--project", default=os.environ.get("CF_PAGES_PROJECT", "").strip())
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--branch", default="", help="部署分支（空=production）")
+    parser.add_argument("--list", action="store_true", help="只打印将发布的文件清单（不上传）")
     args = parser.parse_args()
+    if args.list:
+        files = collect()
+        for f in files:
+            print(f["rel"])
+        return 0
     if not args.project:
         raise SystemExit("❌ 缺 --project 或环境变量 CF_PAGES_PROJECT")
     return deploy(project=args.project, force=args.force, branch=args.branch)

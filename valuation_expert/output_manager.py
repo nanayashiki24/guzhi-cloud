@@ -15,7 +15,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import Optional
 
-from .utils import normalize_code, market_of, now_iso_local
+from .utils import normalize_code, market_of, now_iso_local, atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +97,7 @@ class OutputManager:
             f'window.GUZHI["{code}"] = {json_str};\n'
         )
 
-        file_path.write_text(content, encoding="utf-8")
+        atomic_write_text(file_path, content)
         logger.info(f"写入数据文件: {file_path} ({len(content)} 字节)")
         return file_path
 
@@ -137,7 +137,7 @@ class OutputManager:
         # 写入
         json_str = json.dumps(items, ensure_ascii=False, indent=2)
         content = f"window.GUZHI_LIST = {json_str};\n"
-        manifest_path.write_text(content, encoding="utf-8")
+        atomic_write_text(manifest_path, content)
         logger.info(f"更新 manifest: {manifest_path} ({len(items)} 个标的)")
 
     def _load_manifest(self) -> list:
@@ -229,7 +229,7 @@ class OutputManager:
         )
 
         scan_path = self.data_dir / "scan-index.js"
-        scan_path.write_text(content, encoding="utf-8")
+        atomic_write_text(scan_path, content)
         logger.info(f"生成 scan-index.js: {len(items)} 个标的, 跳过 {skipped}")
 
     def _extract_json_from_text(self, text: str, start: int) -> Optional[dict]:
@@ -269,9 +269,12 @@ class OutputManager:
 
     def create_run(self, target_codes: list[str], label: str = "") -> dict:
         """创建批量运行控制文件"""
+        import re as _re
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
         if label:
-            run_id += f"-{label}"
+            safe_label = _re.sub(r"[^A-Za-z0-9_-]+", "-", str(label)).strip("-")[:40]
+            if safe_label:
+                run_id += f"-{safe_label}"
 
         run = {
             "runId": run_id,
@@ -288,7 +291,7 @@ class OutputManager:
         }
 
         run_path = self.runs_dir / f"{run_id}.json"
-        run_path.write_text(json.dumps(run, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_text(run_path, json.dumps(run, ensure_ascii=False, indent=2))
         logger.info(f"创建 run 文件: {run_path}")
         return run
 
@@ -309,7 +312,7 @@ class OutputManager:
         run["updatedAt"] = now_iso_local()
         run_id = run.get("runId", "unknown")
         run_path = self.runs_dir / f"{run_id}.json"
-        run_path.write_text(json.dumps(run, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_text(run_path, json.dumps(run, ensure_ascii=False, indent=2))
 
     def get_missing_codes(self, run: dict) -> list[str]:
         """计算 run 中尚未完成的代码"""

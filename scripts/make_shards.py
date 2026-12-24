@@ -30,13 +30,18 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pool", default=str(POOL))
     ap.add_argument("--codes", default="", help="逗号分隔的指定代码（覆盖池）")
+    ap.add_argument("--codes-file", default="", help="从文件读取指定代码（每行/逗号分隔）")
     ap.add_argument("--size", type=int, default=180)
     ap.add_argument("--limit", type=int, default=0, help="只取前 N 只（调试用）")
     ap.add_argument("--print-codes", action="store_true")
     args = ap.parse_args()
 
-    if args.codes.strip():
-        codes = [c.zfill(6) for c in re.split(r"[，,\s]+", args.codes.strip()) if c.strip()]
+    raw_codes = args.codes.strip()
+    if args.codes_file.strip():
+        cf = Path(args.codes_file)
+        raw_codes = cf.read_text(encoding="utf-8").strip() if cf.exists() else ""
+    if raw_codes:
+        codes = [c.zfill(6) for c in re.split(r"[，,\s]+", raw_codes) if c.strip()]
     else:
         codes = load_pool(Path(args.pool))
     codes = list(dict.fromkeys(codes))

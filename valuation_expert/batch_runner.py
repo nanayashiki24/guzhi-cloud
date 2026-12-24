@@ -8,6 +8,7 @@
 """
 
 import json
+import os
 import re
 import time
 import logging
@@ -24,6 +25,34 @@ from .output_manager import OutputManager
 from .utils import normalize_code, market_of, symbol_of, now_iso_local
 
 logger = logging.getLogger(__name__)
+
+
+def normalize_data_timestamp(data: dict, code: str = "", today=None) -> bool:
+    """将 dataTimestamp 统一为实际取数日（允许传入 today 便于测试）。
+
+    dataTimestamp 表示行情/取数日期，不是财报报告期；常规归一化不再向
+    gaps 追加噪音。返回原值是否异常（未来/超过30天/无法解析）。
+    """
+    import datetime as _dts
+    if today is None:
+        real = _dts.date.today()
+    elif isinstance(today, str):
+        real = _dts.date.fromisoformat(today[:10])
+    elif isinstance(today, _dts.datetime):
+        real = today.date()
+    else:
+        real = today
+    got = str(data.get("dataTimestamp") or "")[:10]
+    bad = True
+    try:
+        gd = _dts.date.fromisoformat(got)
+        bad = gd > real or (real - gd).days > 30
+    except ValueError:
+        bad = True
+    data["dataTimestamp"] = real.isoformat()
+    if bad:
+        logger.warning(f"[{code}] dataTimestamp 非法({got}) → 已修正为 {real.isoformat()}")
+    return bad
 
 
 class ValuationEngine:
@@ -338,6 +367,7 @@ class ValuationEngine:
             try:
                 peer_codes = self.fetcher.get_peer_codes(code)
                 if peer_codes:
+                    peer_codes = [c for c in peer_codes if normalize_code(c) != code]
                     logger.info(f"[{code}] Step 2: 获取 {len(peer_codes)} 家同业行情...")
                     peer_data = self.fetcher.fetch_peers(peer_codes)
                     if peer_data:
@@ -345,6 +375,26 @@ class ValuationEngine:
                         logger.info(f"[{code}] 获取到 {len(peer_data)} 家同业数据")
             except Exception as e:
                 logger.warning(f"[{code}] 同业行情获取失败: {e}")
+
+        # 核心数据完整性门禁：行情/财务/行业缺失时不浪费 LLM 调用，
+        # 直接返回失败进入重试队列（长期运行下防止数据源故障产出低质量结果）。
+        try:
+            core_errors = self.fetcher.validate_core_data(raw_data)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[{code}] 核心数据校验异常: {e}")
+            core_errors = []
+        if core_errors:
+            msg = "核心数据不完整: " + "; ".join(core_errors)
+            logger.error(f"[{code}] {msg}")
+            if prep is not None:
+                prep.update({
+                    "raw_data": raw_data,
+                    "data_context": data_context,
+                    "web_context": web_context,
+                    "peers_context": peers_context,
+                    "name": name,
+                })
+            return False, {}, [msg]
 
         # Step 4: LLM 深度估值分析
         logger.info(f"[{code}] Step 4: LLM 深度估值分析...")
@@ -391,7 +441,9 @@ class ValuationEngine:
                 msg = f"LLM 分析失败: {e}"
                 logger.error(f"[{code}] {msg}")
                 errors.append(msg)
-                continue
+                # LLM 传输/解析失败不进入“估值修复”轮：修复轮只处理校验错误，
+                # 否则一次超时会被重复放大成多轮（账号失效时曾空耗数小时）。
+                break
 
             # 2026-11-07 流程优化：LLM 输出后立即做可确定性修复的算术校正
             # （分部加总 total、cap 对齐），再进校验。根因：要求 LLM 手算
@@ -450,38 +502,7 @@ class ValuationEngine:
                 })
             return False, valuation_data or {}, errors
 
-        # 2026-11-09 修复 dataTimestamp 由 LLM 自由填写导致的问题：实测 8 只落盘
-        # 出现未来日期（2026-11-10 ~ 11-17，而当时是 11-09），会让读者以为数据
-        # 更新到了未来，也让事件重估的「事件日期 > 估值日期」判定失真。
-        # 数据日期应等于本次实际取数日期（行情快照日），由程序强制覆写。
-        try:
-            import datetime as _dts
-            _real = _dts.date.today().isoformat()
-            _got = str(valuation_data.get("dataTimestamp") or "")[:10]
-            _bad = False
-            try:
-                _gd = _dts.date.fromisoformat(_got)
-                # 未来日期、或早于 30 天（明显陈旧）都视为违规
-                _bad = _gd > _dts.date.today() or (_dts.date.today() - _gd).days > 30
-            except ValueError:
-                _bad = True
-            if _bad:
-                valuation_data["dataTimestamp"] = _real
-                logger.warning(f"[{code}] dataTimestamp 非法({_got}) → 已修正为 {_real}")
-                _g = valuation_data.get("gaps")
-                if not isinstance(_g, list):
-                    _g = []
-                    valuation_data["gaps"] = _g
-                if not any(isinstance(x, dict) and "数据日期" in str(x.get("item", "")) for x in _g):
-                    _g.append({
-                        "item": "数据日期由系统修正",
-                        "impact": f"原 dataTimestamp={_got or '空'} 非法（未来/过旧/格式错），"
-                                  f"已按实际取数日 {_real} 覆写",
-                        "verify": "以 snapshot 行情与财报期次为准复核",
-                    })
-        except Exception as _e:
-            logger.debug(f"[{code}] dataTimestamp 校验失败: {_e}")
-
+        normalize_data_timestamp(valuation_data, code)
         # 2026-11-08 产出层数据缺失保护：行情拿不到时，快照价/市值/PB 会是 0
         # 或空，但模型和前端都不会提示（实测 301392/000061 落盘出现"现价 0"）。
         # 这里不依赖模型是否听话，直接补一条 gaps 记录，并在 snapshot.note 打标，
@@ -649,8 +670,10 @@ class BatchRunner:
         codes = [normalize_code(c) for c in codes]
         codes = list(dict.fromkeys(codes))  # 去重保序
 
-        if len(codes) < 2:
-            return self.run_single(codes[0])
+        # 单只代码也走批量 run 流程（创建 run JSON），否则 finalize 无法从
+        # completedCodes 中移除已成功的重试码，会每天重复执行/部署。
+        if not codes:
+            return False
 
         # 复制模板
         if self.config.output.copy_templates:
@@ -668,6 +691,17 @@ class BatchRunner:
 
         wave_size = self.config.batch.wave_size
         max_retries = self.config.batch.max_retries
+        try:
+            _budget_min = float(os.environ.get("GUZHI_SHARD_BUDGET_MIN", "0") or 0)
+            _reserve_s = float(os.environ.get("GUZHI_SHARD_BUDGET_RESERVE_MIN", "10") or 10) * 60
+        except Exception:  # noqa: BLE001
+            _budget_min, _reserve_s = 0.0, 600.0
+        _started_at = time.monotonic()
+
+        def _budget_exceeded() -> bool:
+            if _budget_min <= 0:
+                return False
+            return (time.monotonic() - _started_at) >= max(0.0, _budget_min * 60 - _reserve_s)
 
         # 计算未完成
         missing = self.output.get_missing_codes(run)
@@ -693,6 +727,20 @@ class BatchRunner:
                     return False
             except Exception:
                 pass
+
+            if _budget_exceeded():
+                if missing:
+                    for _c in missing:
+                        if _c not in run.get("failedCodes", []):
+                            run["failedCodes"].append(_c)
+                note = (f"{now_iso_local()}: shard 时间预算耗尽"
+                        f"（{_budget_min:.0f} 分钟），剩余 {len(missing)} 只转入重试队列")
+                logger.warning(note)
+                run.setdefault("notes", []).append(note)
+                run["status"] = "partial"
+                self.output.save_run(run)
+                print(f"\n⏱ {note}")
+                return False
 
             wave_num += 1
             wave_codes = missing[:wave_size]
@@ -722,6 +770,9 @@ class BatchRunner:
                                 break
                         except Exception:
                             pass
+                        if _budget_exceeded():
+                            logger.error(f"[{code}] shard 时间预算耗尽，跳过串行重试")
+                            break
                         logger.info(f"[{code}] 串行重试 {retry + 1}/{max_retries}"
                                     f"{'（复用底座数据）' if retry else ''}...")
                         success2, data2, errors2 = self.engine.value_single(

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import statistics
 from pathlib import Path
 from typing import Optional
 
@@ -151,20 +152,32 @@ class DataFetcher:
         return results
 
     def format_peers_context(self, peers: list[dict], code: str = "") -> str:
-        """格式化同业真实行情（TTM 口径；不含卖方预测/评级）"""
+        """格式化同业真实行情（TTM 口径；不含卖方预测/评级）
+
+        本股在页面 peers 中会作为参照列出，但同业中位数统计必须排除本股，
+        且偶数样本使用标准中位数（两中间值平均），避免和模型复算结果矛盾。
+        """
         if not peers:
             return "(同业数据获取失败)"
+        self_code = normalize_code(code) if code else ""
+        sample = [p for p in peers if isinstance(p, dict)
+                  and (not self_code or normalize_code(str(p.get("code") or "")) != self_code)]
+        if not sample:
+            sample = list(peers)
         lines = []
-        pes = [p.get("pe_ttm") for p in peers
+        pes = [p.get("pe_ttm") for p in sample
                if isinstance(p.get("pe_ttm"), (int, float)) and p.get("pe_ttm") > 0]
-        pbs = [p.get("pb") for p in peers
+        pbs = [p.get("pb") for p in sample
                if isinstance(p.get("pb"), (int, float)) and p.get("pb") > 0]
-        if pes:
-            pes_s = sorted(pes)
-            med = pes_s[len(pes_s) // 2]
-            pb_txt = f"，PB 中位数 {sorted(pbs)[len(pbs)//2]:.2f} 倍" if pbs else ""
-            lines.append(f"  【同业TTM基准】样本 {len(pes)} 家，PE(TTM) 中位数 {med:.2f} 倍{pb_txt}")
-        for p in peers:
+        if pes or pbs:
+            bits = []
+            if pes:
+                bits.append(f"可比样本 {len(pes)} 家（不含本股），"
+                            f"PE(TTM) 中位数 {float(statistics.median(pes)):.2f} 倍")
+            if pbs:
+                bits.append(f"PB 中位数 {float(statistics.median(pbs)):.2f} 倍")
+            lines.append("  【同业TTM基准】" + "，".join(bits))
+        for p in sample:
             parts = [
                 f"现价 {p.get('price', '?')} 元",
                 f"PE(TTM) {p.get('pe_ttm', '?')}",
@@ -173,6 +186,25 @@ class DataFetcher:
             ]
             lines.append(f"  {p['name']}({p['code']}): " + ", ".join(parts))
         return "\n".join(lines)
+
+    def validate_core_data(self, data: dict) -> list[str]:
+        """核心数据完整性门禁：缺失时不要调用 LLM，直接失败进重试队列。"""
+        errs: list[str] = []
+        q = data.get("quote") if isinstance(data, dict) else {}
+        q = q if isinstance(q, dict) else {}
+        price = q.get("price")
+        if not isinstance(price, (int, float)) or price <= 0:
+            errs.append("行情价格缺失")
+        fin = data.get("finance") if isinstance(data, dict) else {}
+        fin = fin if isinstance(fin, dict) else {}
+        income = fin.get("income") if isinstance(fin.get("income"), list) else []
+        if len(income) < 2:
+            errs.append(f"财务期数不足({len(income)})")
+        prof = data.get("profile") if isinstance(data, dict) else {}
+        prof = prof if isinstance(prof, dict) else {}
+        if not str(prof.get("industry") or "").strip():
+            errs.append("行业/公司简况缺失")
+        return errs
 
     # ================================================================
     #  综合获取
@@ -211,6 +243,7 @@ class DataFetcher:
         }
         defaults = {"quote": {}, "profile": {}, "finance": {},
                     "dividend": [], "segments": [], "forecast": []}
+        fetch_errors: dict = {}
         import time
         deadline = time.time() + 45
         ex = ThreadPoolExecutor(max_workers=6)
@@ -220,10 +253,12 @@ class DataFetcher:
                 try:
                     data[k] = fut.result(timeout=max(0.1, deadline - time.time()))
                 except Exception as e:  # noqa: BLE001
-                    logger.debug(f"[{code}] {k} 获取失败: {type(e).__name__}")
+                    fetch_errors[k] = type(e).__name__
+                    logger.warning(f"[{code}] 数据源 {k} 获取失败: {type(e).__name__}")
                     data[k] = defaults[k]
         finally:
             ex.shutdown(wait=False, cancel_futures=True)
+        data["_fetch_errors"] = fetch_errors
 
         data["name"] = (data["quote"].get("name")
                         or data["profile"].get("name")

@@ -7,7 +7,7 @@
 // 安全：只持有一个 GH_TOKEN（fine-grained PAT，仅本仓库 Actions 读写）；无 fetch 处理器。
 
 const API = "https://api.github.com";
-const WINDOW_MIN = 4;
+const WINDOW_MIN = 9;
 
 function beijingNow(timestamp) {
   const d = new Date(timestamp + 8 * 3600 * 1000);
@@ -66,14 +66,21 @@ async function siteHealth(env) {
     });
     if (!r.ok) {
       console.log(`[guzhi-cron] site health: HTTP ${r.status}`);
+      if (await hasActiveRun(env, "revalue.yml")) return;
+      await dispatch(env, "revalue.yml", { label: "watchdog-api-error" });
       return;
     }
     const data = await r.json();
-    const stamped = Date.parse(String(data.generatedAt || "").replace(" ", "T") + "+08:00");
+    // 以数据日期(dataAsOf)判断新鲜度；generatedAt 只是生成时间，daily 更新 1 只也会变新
+    const asOf = String(data.dataAsOf || "").slice(0, 10);
+    const stamped = asOf ? Date.parse(asOf + "T00:00:00+08:00") : NaN;
     const ageDays = Number.isFinite(stamped) ? (Date.now() - stamped) / 86400000 : 999;
     const count = Number(data.count || 0);
-    if (ageDays <= 40 && count > 0) return;
-    console.log(`[guzhi-cron] site stale: ageDays=${ageDays.toFixed(1)} count=${count}`);
+    const staleDays = Number(env.GUZHI_STALE_DAYS || 35);
+    const minCount = Number(env.GUZHI_MIN_COUNT || 0);
+    const healthy = ageDays <= staleDays && count > 0 && (!minCount || count >= minCount);
+    if (healthy) return;
+    console.log(`[guzhi-cron] site stale: ageDays=${ageDays.toFixed(1)} count=${count} min=${minCount}`);
     if (await hasActiveRun(env, "revalue.yml")) return;
     await dispatch(env, "revalue.yml", { label: "watchdog-stale" });
   } catch (e) {
@@ -87,7 +94,9 @@ async function hasRecentRun(env, workflow, minutes) {
     if (!r.ok) return false;
     const data = await r.json();
     const since = Date.now() - minutes * 60000;
-    return (data.workflow_runs || []).some((x) => Date.parse(x.created_at) >= since);
+    return (data.workflow_runs || []).some((x) =>
+      ["queued", "in_progress", "waiting", "pending", "requested"].includes(x.status) ||
+      (x.conclusion === "success" && Date.parse(x.created_at) >= since));
   } catch {
     return false;
   }

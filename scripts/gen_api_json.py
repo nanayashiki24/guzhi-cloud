@@ -38,6 +38,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from valuation_expert.utils import atomic_write_text
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -104,20 +105,23 @@ def generate(dest: Path | None = None, out_dir: Path | None = None) -> Path:
     items = {}
     for f in sorted(base.glob("data/" + "[0-9]" * 6 + ".js")):
         parsed = _parse_stock_js(f)
-        if parsed and parsed.get("name"):
+        if parsed:
             items[parsed["code"]] = parsed
 
+    dates = [str(x.get("dataTimestamp") or "") for x in items.values()]
+    dates = [d for d in dates if len(d) == 10]
     payload = {
         "schemaVersion": "1.0",
         # 统一用北京时间（GitHub runner 默认 UTC，Worker 看门狗按 +08:00 解析）
         "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() + 8 * 3600)),
+        "dataAsOf": max(dates) if dates else "",
+        "oldestDataTimestamp": min(dates) if dates else "",
         "count": len(items),
         "source": "guzhi-expert",
         "zoneOrder": ZONE_ORDER,
         "items": items,
     }
-    dest.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-                    encoding="utf-8")
+    atomic_write_text(dest, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
     return dest
 
 

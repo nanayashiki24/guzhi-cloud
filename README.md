@@ -175,9 +175,9 @@ API 与站点在同一次 finalize 里原子生成、一起部署；更新节奏
 
 ## 调度（CF Worker cron）
 
-- 每月 28 日 09:00（北京时间）→ `revalue.yml`（preflight 预检 → ~140 只/片 shard，max-parallel 2 → finalize）
+- 每月 28 日 09:00（北京时间）→ `revalue.yml`（prepare 预检 → shard 级 LLM 预检/快速失败 → ~140 只/片，max-parallel 2 → 统一部署锁 finalize）
 - 每日 23:30 → `sync-pool.yml`（按参考项目固定池 JSON 同步 `data/seed/pool_week.json`）
-- 每日 23:50 → `daily.yml`（优先重试队列 + 缺估 diff，缺估才跑）
+- 每日 23:50 → `daily.yml`（优先重试队列 + 缺估/损坏/过期（默认 35 天）diff；超过阈值自动按 60 只/片分片执行）
 - 每日 12:00 → 站点新鲜度看门狗（`api/v1/guzhi.json` 超过 40 天或 count=0 时自动重跑全量）
 - 每月 10 日 09:10 → `sync-ref.yml`（刷新 `industry_map` 行业映射并提交回 `data/seed/`）
 
@@ -197,3 +197,12 @@ finalize 安全机制：
   ```
 - 工作流只通过 `${{ secrets.X }}` 注入环境变量，不打印密钥；日志过滤器会脱敏 URL/Key
 - 公开仓建议开启：main 分支保护、Actions 第三方 action 固定 SHA、Actions fork PR 需审批、Secret scanning、最小权限 Token
+
+
+## 长期运行与质量保护（2026-12 校准）
+
+- LLM：区分认证/权限致命错误与临时错误；致命错误不重试并立即熔断；SDK 内部重试关闭；每次失败 attempt 计入熔断，支持连续失败阈值；每片带墙钟预算，超时转入重试队列。
+- 调度：daily 与 revalue 共享部署并发组；取消的 revalue 不自动部署；daily 大缺口自动分片；计算 diff 前先回填线上 manifest；缓存仅在 finalize 成功后保存。
+- 数据：进入 LLM 前校验价格/财务期数/行业；同业中位数使用标准中位数且排除本股；缺失行情/损坏文件进入重试；F9 主营缺失不得编造。
+- 方法路由：按 `data/seed/methodology.json` 的优先级与关键词驱动；C4 使用真实股息率与多年利润稳定性；C7 优先年度/TTM 口径；C2 增加非金融高负债 ROE>25%/现金流检查；C5 仅使用 stage0 事件或公告事件词（避免“上市公司”误匹配）；C3 补齐 PCB。
+- 质量审计：`audit_data.py` 输出宽度分布、分区分布、时间戳异常、gaps/traps/segments/peers 完整度等质量报告；部署白名单只发布页面/数据/API，`runs/`、`audit_report.json`、`retry_codes.txt` 永不进入公开站点。

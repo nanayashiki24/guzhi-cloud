@@ -20,7 +20,9 @@ CORS 全开放（`Access-Control-Allow-Origin: *`），无需鉴权；数据为�
 {
   "schemaVersion": "1.0",
   "generatedAt": "2026-12-22 15:30:00",
-  "count": 2581,
+  "dataAsOf": "2026-12-22",
+  "oldestDataTimestamp": "2026-12-22",
+  "count": 1557,
   "source": "guzhi-expert",
   "zoneOrder": ["击球区", "偏低区", "偏贵区", "极端定价"],
   "items": {
@@ -53,8 +55,9 @@ CORS 全开放（`Access-Control-Allow-Origin: *`），无需鉴权；数据为�
 说明：
 - `price` / `marketCap` / `peTTM` / `pb` 是估值时点快照（非实时行情）；实时行情请自行拉取。
 - `zoneOfPrice` 是按快照价落入的档位；按实时价判断时用 `zones` 自行比较。
-- `dataTimestamp` 是该股数据日期。
-- 更新节奏：每月 28 日全量重估；每日补估缺失/失败队列；`generatedAt` 每次部署更新。
+- `dataTimestamp` 是该股行情/取数日期（不是财报报告期）；`generatedAt` 是本次 API 生成时间（北京时间）。
+- `dataAsOf` 是所有标的中最新的 `dataTimestamp`，`oldestDataTimestamp` 是最旧的；看门狗按 `dataAsOf` 判断新鲜度。
+- 更新节奏：每月 28 日全量重估；每日补估缺失/失败/过期（默认 35 天）队列；`generatedAt` 每次部署更新。
 - 该 API 不使用卖方一致预期/评级/目标价，前瞻假设为模型自建情景，详见各股详情页 `gaps` 与 `footer`。
 
 ## 生成一模一样的个股网页
@@ -67,3 +70,11 @@ CORS 全开放（`Access-Control-Allow-Origin: *`），无需鉴权；数据为�
 2. 用返回的 JSON 直接渲染即可得到相同的区间、四档分区、结论、陷阱表、分部、情景、同业、触发器、缺口等全部内容；
 3. 页面顶部的“实时”价格是浏览器另行获取的行情，API 不提供实时行情；外部项目可直接用 `snapshot.price`，或自行接入自己的实时行情源；
 4. `generatedAt` 为北京时间（UTC+8）。
+
+## 模板占位符与分区边界
+
+- 详情 JSON 的 `zones[].conclusion`、`zones[].weighing`、`marketPricing` 文本中可能出现
+  `{price}/{cap}/{pe}/{peFwd}/{pb}/{divYield}/{premium}` 占位符；页面 `guzhi.html` 会在渲染时用当前价/快照价计算并替换（`fillText`）。直接消费 API 的项目需要按同一公式替换，或自行展示原始文本时保留说明。
+- 分区边界统一定义为 `[min, max)`：价格等于 `buyZone` 时落入偏低区，等于 `watchLine` 时落入偏贵区，等于 `fairHigh` 时落入极端定价；最后一档 `极端定价` 为 `[fairHigh, +∞)`。`zoneOfPrice` 按此规则生成。
+- 仓库中的 `assets/guzhi.html` 含 `__GZ_LIVE_QUOTE_PRIMARY__` / `__GZ_LIVE_QUOTE_SECONDARY__` 行情端点占位符；外部复刻页面请使用构建后的 `output/guzhi.html` 或自行替换这两个占位符。
+- 本系统不提供卖方一致预期/评级/目标价；前瞻数据为模型自建情景，详见各股 `gaps/footer`。

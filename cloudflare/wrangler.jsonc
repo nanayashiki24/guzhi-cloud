@@ -7,6 +7,8 @@
   },
   "vars": {
     "GITHUB_REPO": "nanayashiki24/guzhi-cloud",
-    "GUZHI_SITE_BASE": "https://guzhi-cloud.pages.dev"
+    "GUZHI_SITE_BASE": "https://guzhi-cloud.pages.dev",
+    "GUZHI_STALE_DAYS": "35",
+    "GUZHI_MIN_COUNT": "1000"
   }
 }
