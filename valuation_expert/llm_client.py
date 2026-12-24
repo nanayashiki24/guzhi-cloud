@@ -387,8 +387,9 @@ class LLMClient:
                     logger.debug(f"LLM 错误分类: kind={info['kind']} status={info['status']} "
                                  f"retryable={info['retryable']} fatal={info['fatal']}")
 
-                    # 模型下线/供应商不可用：有备用模型时切换，不重复撞同一个
-                    if info["kind"] in ("model_missing", "auth") and not is_last_candidate:
+                    # 只有模型下线才切换备用模型；认证/权限错误直接熔断，
+                    # 因为同一网关下换模型通常共用同一账号池，重试无意义且放大风控压力
+                    if info["kind"] == "model_missing" and not is_last_candidate:
                         self._mark_dead(model_name)
                         logger.warning(f"LLM 模型 {model_name} 不可用（{info['kind']}，"
                                        f"缓存失效300s），降级到 {candidates[ci + 1]}")

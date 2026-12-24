@@ -98,3 +98,18 @@ def test_min_interval_pacing(monkeypatch):
     assert cli.chat("s", "u") == "ok"
     assert cli.chat("s", "u") == "ok"
     assert len(sleeps) == 1 and 0.04 <= sleeps[0] <= 0.2
+
+
+def test_auth_does_not_try_fallback(monkeypatch):
+    cli = _cli(fallback_models=["m2"], max_retries=2)
+    calls = []
+
+    def fake(kwargs):
+        calls.append(kwargs["model"])
+        raise RuntimeError("sign-in has expired")
+
+    monkeypatch.setattr(cli, "_call_with_watchdog", fake)
+    monkeypatch.setattr(cli, "_sleep", lambda s: None)
+    with pytest.raises(b.CircuitOpen):
+        cli.chat("s", "u")
+    assert calls == ["m1"]

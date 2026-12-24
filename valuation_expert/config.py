@@ -67,7 +67,7 @@ class MethodRoutingConfig:
 @dataclass
 class BatchConfig:
     wave_size: int = 1
-    max_retries: int = 2
+    max_retries: int = 1
     wave_interval: float = 10.0
 
 
