@@ -65,7 +65,7 @@ CORS 全开放（`Access-Control-Allow-Origin: *`），无需鉴权；数据为�
 `/api/v1/stocks/{code}.json` 与站点 `data/{code}.js` 中 `window.GUZHI["{code}"]` 的对象**字段完全一致**（是同一份数据去掉 JS 包装后的纯 JSON），因此包含生成 `guzhi.html?stock={code}` 所需的全部内容：
 `code/name/market/symbol/dataTimestamp/shares/snapshot/fairRange/buyLine/midPoint/levels/zones/traps/segments/scenarios/peers/marketPricing/premiumDiscount/marketImplied/triggers/gaps/footer`。
 
-`premiumDiscount` 为可选对象 `{premium, discount}`：现价高于 fairHigh 时页面显示 premium（点名“支撑现价的是预期与流动性而非已公开经营数据”，并给出市场给予溢价的具体理由；无理由则定位为流动性/主题炒作）；现价低于 fairLow 时显示 discount（折价对应的情况与公司具体理由、是否过度、修复条件）；价格在合理区间内不显示。
+`premiumDiscount` 为可选对象 `{premium, discount}`：现价高于 fairHigh 时页面把 premium 整合进“一句话结论”并标红（点名“支撑现价的是预期与流动性而非已公开经营数据”，并给出市场给予溢价的具体理由；无理由则定位为流动性/主题炒作）；现价低于 fairLow 时把 discount 整合进“一句话结论”并标绿（折价对应的情况与公司具体理由、是否过度、修复条件）；价格在合理区间内不显示。
 
 `marketImplied` 是程序按现价/TTM 净利率反推的“现价隐含要求”（非 LLM 生成）：`available/price/marketCap/ttmNetProfit/ttmRevenue/ttmNetMargin/currentPe/currentPs/cases[]/note`，`cases` 含 30/50/70x 参考 PE 下的 `requiredNetProfit/requiredRevenue/revenueMultiple`，仅作概率推演，不是目标价或估值结论。
 

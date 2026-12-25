@@ -267,3 +267,26 @@ def test_growth_anchors_deterministic_and_apply():
     assert "程序化成长情景锚" in sc["note"]
     assert any("反向推导" in c["name"] for c in sc["cross"])
     assert "50x PE" in sc["cross"][-1]["base"]
+
+
+def test_prevalidate_syncs_fairrange_low_high_caps():
+    eng = object.__new__(ValuationEngine)
+    data = {
+        "shares": 10.0,
+        "fairRange": {"low": 0.98, "high": 3.03, "lowCap": 16.16, "highCap": 50.0,
+                      "text": "0.98 ~ 3.03 元", "capText": "对应市值 16.16 ~ 50.00 亿元"},
+        "scenarios": {
+            "main": [
+                {"name": "A", "bear": 4, "base": 16, "bull": 37},
+                {"name": "B", "bear": 2, "base": 7.08, "bull": 13},
+                {"name": "加总", "bear": 6, "base": 23.08, "bull": 50, "total": True},
+            ],
+            "bearCap": 6, "baseCap": 23.08, "bullCap": 50,
+        },
+    }
+    notes = eng._prevalidate_fix(data, "002307")
+    fr = data["fairRange"]
+    assert fr["low"] == 0.6 and fr["high"] == 5.0
+    assert fr["lowCap"] == 6 and fr["highCap"] == 50
+    assert "6" in fr["capText"] and "50" in fr["capText"]
+    assert any("caps 对齐" in n for n in notes)

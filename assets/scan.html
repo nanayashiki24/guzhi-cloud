@@ -111,7 +111,7 @@
       <section class="hero">
         <h1>市场扫描 · 价格区间分布</h1>
         <p class="sub">把全部标的按<b>实时股价</b>落入各自的估值价格区，看整体市场定价冷热。点击分区卡片或表格行跳转至该标的的估值报告。</p>
-        <p class="sub" style="margin-top:6px">价格区含义：<b>击球区</b>=低估；<b>偏低区</b>=合理偏低；<b>偏贵区</b>=合理偏贵；<b>极端定价</b>=过热异常。</p>
+        <p class="sub" style="margin-top:6px">价格区含义：<b>击球区</b>=市场定价低于目前公开数据合理定价；<b>偏低区</b>=合理偏低；<b>偏贵区</b>=合理偏贵；<b>极端定价</b>=市场定价高于目前公开数据合理定价。</p>
         <div class="live-row">实时行情状态：<span id="liveStat">—</span><span id="liveBadge" class="live-badge off">快照</span>　<button id="btnRefresh" class="btn ghost" type="button">刷新行情</button>　<a href="index.html" class="btn ghost">返回标的列表</a></div>
       </section>
 
@@ -264,10 +264,10 @@
       for (var i = 0; i < total; i++) counts[zoneOf(ITEMS[i], curPrice(ITEMS[i]))]++;
       var html = "";
       var cards = [
-        { k: "击球区", t: "低估", cls: "green" },
+        { k: "击球区", t: "市场定价低于目前公开数据合理定价", cls: "green" },
         { k: "偏低区", t: "合理偏低", cls: "blue" },
         { k: "偏贵区", t: "合理偏贵", cls: "amber" },
-        { k: "极端定价", t: "过热异常", cls: "red" }
+        { k: "极端定价", t: "市场定价高于目前公开数据合理定价", cls: "red" }
       ];
       for (var c = 0; c < cards.length; c++) {
         var card = cards[c], n = counts[card.k], pct = total ? Math.round(n / total * 100) : 0;

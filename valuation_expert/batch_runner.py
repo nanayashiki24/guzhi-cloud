@@ -398,6 +398,16 @@ class ValuationEngine:
                         drift = True
                     elif abs(old_v - new_v) / old_v > 0.05:
                         drift = True
+                if plausible:
+                    # caps 是市值口径权威锚；fairRange 的 lowCap/highCap/capText 必须同步，
+                    # 避免出现 low=0.36 元但 lowCap 仍写着旧值 16.16 亿的口径分裂。
+                    new_lowcap, new_highcap = round(bear, 2), round(bull, 2)
+                    if (fr.get("lowCap") != new_lowcap or fr.get("highCap") != new_highcap):
+                        fr["lowCap"], fr["highCap"] = new_lowcap, new_highcap
+                        fr["capText"] = f"对应市值 {new_lowcap} ~ {new_highcap} 亿元"
+                        notes.append(f"fairRange caps 对齐 {new_lowcap}~{new_highcap}")
+                    elif not str(fr.get("capText") or "").strip():
+                        fr["capText"] = f"对应市值 {new_lowcap} ~ {new_highcap} 亿元"
                 if drift and plausible:
                     fr["low"], fr["high"] = new_low, new_high
                     fr["text"] = str(new_low) + " ~ " + str(new_high) + " 元"
