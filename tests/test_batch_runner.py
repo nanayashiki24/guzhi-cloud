@@ -228,13 +228,20 @@ def test_growth_anchors_deterministic_and_apply():
             ],
             "cashflow": [{"fcf": 0.924}],
         },
-        "quote": {"total_shares": 4.0446434, "price": 696.42},
+        "quote": {"total_shares": 4.0446434, "price": 696.42, "market_cap": 2816.7},
         "forecast": [{"notice_date": "2026-08-14", "report_date": "2026-06-30",
                       "finance": "营业收入", "yoy_lower": 35.62, "yoy_upper": 45.41}],
     }
     a = compute_growth_anchors(raw)
     assert a["revenue_growth_capped"] == 55.71
     assert len(a["growth_evidence"]) == 3
+    assert a["market_implied"]["cases"][1]["pe"] == 50
+    assert abs(a["market_implied"]["cases"][1]["required_np"] - 2816.7 / 50) < 0.02
+    assert a["anchor_multiples"]["base_ttm_pe"] > 0
+    from valuation_expert.anchors import format_growth_anchor_directive
+    directive = format_growth_anchor_directive(a)
+    assert "现价反向推导" in directive and "推演/靠猜" in directive
+    assert "锚对应估值" in directive
     assert abs(a["scenario"]["base"]["profit_growth"] - 32.28) < 0.03
     assert abs(a["scenario"]["base"]["pe"] - 62.28) < 0.03
     assert a["bearCap"] < a["baseCap"] < a["bullCap"]
@@ -248,6 +255,7 @@ def test_growth_anchors_deterministic_and_apply():
                 {"name": "加总", "bear": 80, "base": 100, "bull": 120, "total": True},
             ],
             "bearCap": 80, "baseCap": 100, "bullCap": 120, "note": "n",
+            "cross": [{"name": "已有交叉验证", "bear": "a", "base": "b", "bull": "c"}],
         }
     }
     apply_growth_anchors(data, a)
@@ -256,3 +264,5 @@ def test_growth_anchors_deterministic_and_apply():
     assert sc["bullCap"] == a["bullCap"]
     assert abs(sc["main"][-1]["base"] - a["baseCap"]) < 0.01
     assert "程序化成长情景锚" in sc["note"]
+    assert any("反向推导" in c["name"] for c in sc["cross"])
+    assert "50x PE" in sc["cross"][-1]["base"]

@@ -181,10 +181,13 @@ class DataFetcher:
         if pes or pbs:
             bits = []
             if pes:
-                bits.append(f"可比样本 {len(pes)} 家（不含本股），"
-                            f"PE(TTM) 中位数 {float(statistics.median(pes)):.2f} 倍")
+                neg = len(sample) - len(pes)
+                bits.append(f"有效PE样本 {len(pes)} 家（不含本股；仅统计正PE"
+                            + (f"，另有 {neg} 家亏损/负PE未计入" if neg > 0 else "")
+                            + f"），PE(TTM) 中位数 {float(statistics.median(pes)):.2f} 倍")
             if pbs:
-                bits.append(f"PB 中位数 {float(statistics.median(pbs)):.2f} 倍")
+                bits.append(f"PB有效样本 {len(pbs)} 家（不含本股），"
+                            f"PB 中位数 {float(statistics.median(pbs)):.2f} 倍")
             lines.append("  【同业TTM基准】" + "，".join(bits))
         for p in sample:
             parts = [
