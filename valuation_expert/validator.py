@@ -135,6 +135,16 @@ class Validator:
                                 for k in ("pe", "requiredNetProfit", "requiredRevenue", "revenueMultiple")):
                             result.add_error(f"marketImplied.cases[{idx}] 数值字段不完整")
 
+        # 4c. premiumDiscount（LLM 输出，可选；旧数据兼容）
+        pd = obj.get("premiumDiscount")
+        if pd is not None:
+            if not isinstance(pd, dict):
+                result.add_error(f"premiumDiscount 必须是对象，当前类型: {type(pd).__name__}")
+            else:
+                for _k in ("premium", "discount"):
+                    if pd.get(_k) is not None and not isinstance(pd.get(_k), str):
+                        result.add_error(f"premiumDiscount.{_k} 必须是字符串")
+
         # 5. buyLine 字段长度检查
         bl = obj.get("buyLine", {})
         if isinstance(bl, dict):

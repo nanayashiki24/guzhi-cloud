@@ -103,7 +103,7 @@ def apply_author_buy_levels(data: dict, company_class: str = "") -> list:
             data["buyLine"] = bl
         old = (lv.get("buyZone"), lv.get("watchLine"), lv.get("midPoint"))
         bl["zone"], bl["watch"] = buy, watch
-        bl["text"] = ("≤ " + str(buy) + " 元进入击球区")[:40]
+        bl["text"] = ("≤ " + str(buy) + " 元")[:24]
         bl["watchText"] = ("≤ " + str(watch) + " 元进入偏低区")[:40]
         zones = data.get("zones")
         if isinstance(zones, list) and len(zones) == 4:

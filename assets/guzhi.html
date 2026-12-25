@@ -36,6 +36,10 @@
     th, td { border-bottom: 1px solid #e5e7eb; padding: 10px 8px; text-align: left; vertical-align: top; word-wrap: break-word; overflow-wrap: break-word; word-break: break-all; }
     th { color: #344054; background: #f9fafb; font-weight: 700; }
     .callout { border-left: 4px solid #d92d20; background: #fff7f5; padding: 12px 14px; border-radius: 12px; margin: 14px 0; word-wrap: break-word; }
+    .pd-box { border: 1px solid #e5e7eb; border-radius: 12px; padding: 12px 14px; margin: 12px 0; font-size: 13px; line-height: 1.6; word-wrap: break-word; }
+    .pd-box strong { display: block; margin-bottom: 4px; font-size: 14px; }
+    .pd-box.premium { background: #fff1f2; border-color: #fda29b; color: #912018; }
+    .pd-box.discount { background: #eff8ff; border-color: #b2ddff; color: #175cd3; }
     .chart { height: 340px; width: 100%; margin-top: 8px; }
     .chart-peer { height: 360px; }
     ul { margin: 8px 0 0 20px; padding: 0; }
@@ -165,6 +169,7 @@
         <h2>五、现价隐含的要求是什么？</h2>
         <p class="small" id="impliedNote"></p>
         <div class="table-scroll" id="impliedWrap"><table><thead><tr><th>参考 PE</th><th>需要归母净利</th><th>需要营收</th><th>相当于 TTM 营收</th></tr></thead><tbody id="tblImplied"></tbody></table></div>
+        <div id="premiumDiscountBox" class="pd-box" style="display:none"><strong id="pdTitle"></strong><span id="pdText"></span></div>
         <p id="marketPricing"></p>
         <div class="callout"><strong>估值专家称重：</strong><span id="weighing">—</span></div>
         <div class="table-scroll"><table><thead><tr><th>触发器</th><th>证实阈值</th><th>证伪阈值</th><th>动作</th></tr></thead><tbody id="tblTrig"></tbody></table></div>
@@ -341,8 +346,10 @@
       $("mWatchNote").innerHTML = esc((d.levels.watchLine || "—") + " 元为偏低区上限，之下为击球区");
       $("mExp").innerHTML = esc((d.levels.watchLine || "—") + "–" + (d.levels.fairHigh || d.fairRange.high || "—") + " 元");
       $("mExpNote").innerHTML = esc((d.levels.fairHigh || d.fairRange.high || "—") + " 元为主合理区间上沿，之下为偏贵区");
-      $("mBuy").innerHTML = esc(shortText(cleanLabel(d.buyLine.text) || (d.buyLine.zone ? ("≤ " + d.buyLine.zone + " 元") : "—"), 18));
-      $("mBuyNote").innerHTML = esc(shortText(d.buyLine.zoneNote || "击球区 = 低估，较中长期流动性回归", 32));
+      var _bz = (d.levels.buyZone != null) ? d.levels.buyZone : d.buyLine.zone;
+      $("mBuy").innerHTML = esc(_bz != null ? ("≤ " + fmt(_bz) + " 元") : "—");
+      var _bn = $("mBuyNote");
+      if (_bn) { _bn.innerHTML = ""; _bn.style.display = "none"; }
       $("mMid").innerHTML = "<span class=\"mid-read\">怎么读这张表：主合理区间 = 公司值多少钱的估计带；击球区 = 市场低估；偏低区 = 合理偏低；偏贵区 = 合理偏贵；极端定价 = 过热异常。</span>" + "参考口径：中间价格/中枢 = " + esc(d.midPoint || "—") + " 元，仅作为过程量，不作为第二个并列价格区间。";
 
       fillTable("tblTraps", d.traps, ["k", "fact", "meaning"]);
@@ -498,6 +505,25 @@
         + fmt(np, 2) + " 亿、TTM 营收 " + fmt(rev, 2) + " 亿、TTM 净利率 " + fmt(margin, 1)
         + "%。下表是市场当前价格隐含的盈利要求（按 TTM 净利率不变反推），仅作概率推演，不是预测或目标价。");
     }
+    function renderPremiumDiscount(d, price, vars) {
+      var box = $("premiumDiscountBox"), title = $("pdTitle"), txt = $("pdText");
+      if (!box) return;
+      var fr = d.fairRange || {}, lo = parseFloat(fr.low), hi = parseFloat(fr.high);
+      var pd = d.premiumDiscount || {};
+      var mid = parseFloat(d.midPoint != null ? d.midPoint : (d.levels && d.levels.midPoint));
+      var pct = (isFinite(price) && mid > 0) ? ((price / mid - 1) * 100) : NaN;
+      var content = "", label = "", cls = "";
+      if (isFinite(price) && isFinite(hi) && price > hi) {
+        content = pd.premium || ""; label = "市场溢价预期"; cls = "premium";
+      } else if (isFinite(price) && isFinite(lo) && price < lo) {
+        content = pd.discount || ""; label = "市场折价预期"; cls = "discount";
+      }
+      if (!content) { box.style.display = "none"; return; }
+      box.className = "pd-box " + cls;
+      box.style.display = "";
+      title.innerHTML = esc(label + (isFinite(pct) ? ("（现价较合理中枢 " + (pct >= 0 ? "+" : "") + fmt(pct, 1) + "%）") : ""));
+      txt.innerHTML = esc(fillText(content, vars || {}));
+    }
     function applyPrice(d, price, live) {
       if (!isFinite(price) || price <= 0) {
         $("mPrice").innerHTML = "行情缺失";
@@ -509,6 +535,7 @@
         $("mConclusion").innerHTML = "无有效行情价格，暂不判断现价所处区间，请核对行情数据后重试。";
         $("weighing").innerHTML = "";
         $("marketPricing").innerHTML = "";
+        var _pd0 = $("premiumDiscountBox"); if (_pd0) _pd0.style.display = "none";
         try { renderImplied(d, 0, 0); } catch (e0) {}
         var badge0 = $("liveBadge");
         if (badge0) { badge0.innerHTML = "行情缺失"; badge0.className = "live-badge off"; }
@@ -543,6 +570,7 @@
       $("weighing").innerHTML = esc(weigh);
       $("marketPricing").innerHTML = esc(fillText(typeof d.marketPricing === "object" ? (d.marketPricing.template || d.marketPricing.static || "") : d.marketPricing, vars));
       try { renderImplied(d, price, marketCap); } catch (eImp) {}
+      try { renderPremiumDiscount(d, price, vars); } catch (ePd) {}
 
       try { renderCharts(d, marketCap); } catch (e) {}
       try { ts = new Date().toISOString(); } catch (e2) { ts = String(new Date().getTime()); }
