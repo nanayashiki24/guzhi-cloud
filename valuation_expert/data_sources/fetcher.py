@@ -70,7 +70,7 @@ class DataFetcher:
                 self._peer_mapping = {}
         return self._peer_mapping
 
-    def get_peer_codes(self, code: str, industry_hint: str = "") -> list[str]:
+    def get_peer_codes(self, code: str, industry_hint: str = "", market_cap: float | None = None) -> list[str]:
         """同业代码列表：硬编码映射（加行业校验）→ 行业映射推导"""
         code = normalize_code(code)
         if code in self.peer_mapping:
@@ -87,7 +87,7 @@ class DataFetcher:
                     if len(same) >= 2:
                         return same[:5]
                     fill = [p for p in peers_for(code, industry_hint=my_ind,
-                                                 limit=5 - len(same))
+                                                 limit=5 - len(same), market_cap=market_cap)
                             if p not in same]
                     merged = (same + fill)[:5]
                     if merged:
@@ -99,7 +99,7 @@ class DataFetcher:
 
         try:
             from ..industry_peers import peers_for
-            peers = peers_for(code, industry_hint=industry_hint or "")
+            peers = peers_for(code, industry_hint=industry_hint or "", market_cap=market_cap)
             if peers:
                 logger.info(f"[{code}] 同业映射表未覆盖，按行业推导 {len(peers)} 家: {peers}")
                 return peers

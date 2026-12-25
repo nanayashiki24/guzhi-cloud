@@ -55,3 +55,10 @@
 - `methodology.json` C7 补充 R7_0（成长股三分类与不线性外推）、R7_6（资本密集型/半导体：capex、折旧、FCF、产能利用率、ASP、正常化盈利与 PB/PS/EV-EBITDA 交叉，FCF 为负不能 PE 单一主锚）、R7_7（研发投入不能当利润，扣非/补助/少数股东权益还原）、R7_8（冯柳含债调整 PE÷ROE 仅辅助）；新增元规则 M9。
 - `references/author-methodology-core.md` 与 `author-cases/c7-growth-endgame.md` 增补成长股三分类、立讯 PEG 反例、半导体长/中/短周期与扩产时滞纪律。
 - 本地实测 688981 中芯国际：C7 路由；合理区间 44.20~122.60 元（约 2.77x），基准 63.07 元，击球区上限 44.20 元；输出显式使用 capex/FCF（2025 capex 599.5 亿、FCF -398.7 亿）、少数股东权益 33.8%、扣非与归母差异、历史 PB/PS 中位数与 P90，并在乐观情景才使用高增长假设。
+
+
+## 2026-12-25：修复同业选择（新股/688 行业映射缺 mcap 导致跌到 L2 小盘）
+
+- `industry_peers.peers_for` 不再因为 `industry_map` 中 `mcap/name` 缺失而跳过三级行业同组样本；对缺失市值样本用距离惩罚并允许进入候选，由 `fetch_peers` 取实时行情补齐。
+- `get_peer_codes` / `peers_for` 支持传入实时总市值；`batch_runner` 传入 `quote.market_cap`。
+- 688981 中芯国际同业从「三佳科技/中晶科技/台基股份/博通集成/阿石创」变为更可比的「赛微电子/华虹宏力/灿芯股份/晶合集成/芯联集成-U」（三级行业 X400105 晶圆制造）。

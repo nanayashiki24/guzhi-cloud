@@ -181,7 +181,8 @@ def industry_of(code: str) -> str:
     return str((load_map().get(code) or {}).get("industry") or "")
 
 
-def peers_for(code: str, industry_hint: str = "", limit: int = 5) -> list[str]:
+def peers_for(code: str, industry_hint: str = "", limit: int = 5,
+              market_cap: float | None = None) -> list[str]:
     """返回同业代码列表（不含自身）
 
     选样顺序（2026-11-15 起）：
@@ -200,7 +201,7 @@ def peers_for(code: str, industry_hint: str = "", limit: int = 5) -> list[str]:
     me = m.get(code) or {}
     my_ind = str(me.get("industry") or industry_hint or "").strip()
     my_t3 = me.get("tdx_l3")
-    my_mcap = me.get("mcap")
+    my_mcap = market_cap if isinstance(market_cap, (int, float)) and market_cap > 0 else me.get("mcap")
     _cmap = load_concepts()
     _my_concepts = set(_cmap.get(code) or [])
     _cset = {c: set(v) for c, v in _cmap.items()} if _my_concepts else {}
@@ -221,10 +222,14 @@ def peers_for(code: str, industry_hint: str = "", limit: int = 5) -> list[str]:
             if str(v.get(key_field) or "").strip() != key_val:
                 continue
             mc = v.get("mcap")
+            # 行业映射里部分 688/新股没有 mcap/name；不要直接跳过三级行业同组样本，
+            # 用较大距离惩罚放进候选，等 fetch_peers 取实时行情再补齐市值。
             if not isinstance(mc, (int, float)) or mc <= 0:
-                continue
-            dist = (abs(math.log(mc / my_mcap))
-                    if isinstance(my_mcap, (int, float)) and my_mcap > 0 else mc)
+                mc = None
+                dist = 2.5
+            else:
+                dist = (abs(math.log(mc / my_mcap))
+                        if isinstance(my_mcap, (int, float)) and my_mcap > 0 else 0.0)
             ov = len(_my_concepts & _cset.get(c, set())) if _my_concepts else 0
             bs = biz_sim(code, c)
             # 产品级权重最高；概念次之；市值只做微调
@@ -236,7 +241,8 @@ def peers_for(code: str, industry_hint: str = "", limit: int = 5) -> list[str]:
             return [c for _, _, _, c in base[:limit]]
 
         for floor in (0.10, 0.05, 0.02, 0.0):
-            picked = [c for _, _, mc, c in base if mc >= my_mcap * floor]
+            picked = [c for _, _, mc, c in base
+                      if mc is None or mc >= my_mcap * floor]
             if len(picked) >= limit:
                 return picked[:limit]
         return [c for _, _, _, c in base[:limit]]

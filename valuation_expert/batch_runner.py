@@ -427,7 +427,9 @@ class ValuationEngine:
             peers_context = ""
             peer_data = []
             try:
-                peer_codes = self.fetcher.get_peer_codes(code)
+                peer_codes = self.fetcher.get_peer_codes(
+                    code, industry_hint=(raw_data.get("profile") or {}).get("industry", ""),
+                    market_cap=(raw_data.get("quote") or {}).get("market_cap"))
                 if peer_codes:
                     peer_codes = [c for c in peer_codes if normalize_code(c) != code]
                     logger.info(f"[{code}] Step 2: 获取 {len(peer_codes)} 家同业行情...")
