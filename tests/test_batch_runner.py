@@ -131,3 +131,26 @@ def test_run_batch_time_budget_stops_and_marks_remaining(monkeypatch):
     r = _make_batch_runner(2)
     assert r.run_batch(["000001", "600519"], label="budget") is False
     assert set(r.output.runs[-1]["failedCodes"]) == {"000001", "600519"}
+
+
+def test_author_buy_levels_discount():
+    from valuation_expert.batch_runner import apply_author_buy_levels
+
+    def mk():
+        return {
+            "shares": 10.0,
+            "scenarios": {"baseCap": 100.0},
+            "fairRange": {"low": 5.0, "high": 20.0},
+            "levels": {"fairLow": 5.0, "fairHigh": 20.0, "buyZone": 8.0,
+                       "watchLine": 10.0, "midPoint": 10.0},
+            "midPoint": 10.0, "buyLine": {"zone": 8.0, "watch": 10.0},
+            "zones": [{"min": 0, "max": 8, "label": "击球区"},
+                      {"min": 8, "max": 10, "label": "偏低区"},
+                      {"min": 10, "max": 20, "label": "偏贵区"},
+                      {"min": 20, "max": 9999, "label": "极端定价"}],
+        }
+    d = mk(); apply_author_buy_levels(d, "C1_cycle_price")
+    assert d["midPoint"] == 10.0 and d["levels"]["watchLine"] == 10.0
+    assert d["levels"]["buyZone"] == 7.0 and d["zones"][0]["max"] == 7.0
+    d2 = mk(); apply_author_buy_levels(d2, "C0_general")
+    assert d2["levels"]["buyZone"] == 9.0

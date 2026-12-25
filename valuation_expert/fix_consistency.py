@@ -49,7 +49,7 @@ def fix(d: dict) -> tuple[bool, list[str]]:
     if shares and shares > 0:
         bear = num(sc.get("bearCap"))
         bull = num(sc.get("bullCap"))
-        if bear and bull:
+        if isinstance(bear, (int, float)) and isinstance(bull, (int, float)) and bear > 0 and bull > 0:
             new_lo, new_hi = round(bear / shares, 2), round(bull / shares, 2)
             if (lo is None or abs(new_lo - lo) / max(lo, 0.01) > 0.20) or \
                (hi is None or abs(new_hi - hi) / max(hi, 0.01) > 0.20):
@@ -72,16 +72,34 @@ def fix(d: dict) -> tuple[bool, list[str]]:
     if buy_zone is None or watch is None:
         return bool(changed), changed
 
-    # 边界约束修正（保持语义：fairLow<=buyZone<=watch<=mid<=fairHigh）
-    # R1 大幅收窄 fairRange 时原 buy/watch 可能越界：按 60%/75% 分位回缩，保证四档非零宽
-    buy_zone = min(max(buy_zone, lo), round(lo + (hi - lo) * 0.60, 2))
-    watch = min(max(watch, buy_zone), round(lo + (hi - lo) * 0.75, 2))
-    if mid is None or mid < watch:
-        new_mid = max(watch, round(lo + (hi - lo) * 0.75, 2))
-        changed.append(f"R7 midPoint {mid} -> {new_mid}（中枢不低于偏低区上限）")
-        mid = new_mid
-    if mid > hi:
-        mid = hi
+    # 作者买点体系：midPoint/watchLine=baseCap/股本；buyZone=mid×0.7/0.9（不低于fairLow）
+    base_cap = num(sc.get("baseCap"))
+    use_author = (isinstance(base_cap, (int, float)) and base_cap > 0)
+    if use_author:
+        base_px = round(base_cap / shares, 2)
+        if lo - 0.01 <= base_px <= hi + 0.01:
+            mid = min(max(base_px, lo), hi)
+            high_unc = str(company_class or "") in {
+                "C1_cycle_price", "C2_high_debt", "C3_capacity_driven",
+                "C5_event_catalyst", "C7_growth_endgame",
+            }
+            disc = 0.7 if high_unc else 0.9
+            buy_zone = min(max(round(mid * disc, 2), lo), mid)
+            watch = mid
+            if mid != num(levels.get("midPoint")) or buy_zone != num(levels.get("buyZone"))                     or watch != num(levels.get("watchLine")):
+                changed.append(f"R4 作者买点对齐 mid/watch={mid} buy={buy_zone}(×{disc})")
+        else:
+            use_author = False
+    if not use_author:
+        # 兼容旧数据：没有有效 baseCap 时按区间分位夹逼，保证四档非零宽
+        buy_zone = min(max(buy_zone, lo), round(lo + (hi - lo) * 0.60, 2))
+        watch = min(max(watch, buy_zone), round(lo + (hi - lo) * 0.75, 2))
+        if mid is None or mid < watch:
+            new_mid = max(watch, round(lo + (hi - lo) * 0.75, 2))
+            changed.append(f"R7 midPoint {mid} -> {new_mid}（中枢不低于偏低区上限）")
+            mid = new_mid
+        if mid > hi:
+            mid = hi
 
     # 写回 levels/buyLine/midPoint
     if num(levels.get("buyZone")) != buy_zone or num(levels.get("watchLine")) != watch \

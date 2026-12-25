@@ -55,6 +55,68 @@ def normalize_data_timestamp(data: dict, code: str = "", today=None) -> bool:
     return bad
 
 
+_AUTHOR_HIGH_UNCERTAINTY = {
+    "C1_cycle_price", "C2_high_debt", "C3_capacity_driven",
+    "C5_event_catalyst", "C7_growth_endgame",
+}
+
+
+def author_buy_discount(company_class: str = "") -> float:
+    """作者买点折扣：高不确定/事件/周期类 0.7；稳定/中枢型 0.9。"""
+    return 0.7 if str(company_class or "") in _AUTHOR_HIGH_UNCERTAINTY else 0.9
+
+
+def apply_author_buy_levels(data: dict, company_class: str = "") -> list:
+    """按作者买点体系对齐 levels/buyLine/zones。
+
+    - midPoint = watchLine = 基准情景合理价 baseCap / shares
+    - buyZone = midPoint × 0.7（高不确定）或 × 0.9（稳定/中枢型），且不低于 fairLow
+    """
+    notes = []
+    try:
+        shares = data.get("shares")
+        sc = data.get("scenarios") if isinstance(data.get("scenarios"), dict) else {}
+        fr = data.get("fairRange") if isinstance(data.get("fairRange"), dict) else {}
+        lv = data.get("levels") if isinstance(data.get("levels"), dict) else {}
+        lo, hi = fr.get("low"), fr.get("high")
+        base_cap = sc.get("baseCap")
+        if not (isinstance(shares, (int, float)) and shares > 0
+                and isinstance(lo, (int, float)) and isinstance(hi, (int, float))
+                and isinstance(base_cap, (int, float)) and base_cap > 0
+                and lo > 0 and hi >= lo):
+            return notes
+        mid = round(base_cap / shares, 2)
+        if mid < lo - 0.01 or mid > hi + 0.01:
+            return notes
+        mid = min(max(mid, lo), hi)
+        disc = author_buy_discount(company_class)
+        buy = round(mid * disc, 2)
+        buy = min(max(buy, lo), mid)
+        watch = mid
+        lv.update({"fairLow": lo, "fairHigh": hi, "buyZone": buy,
+                   "watchLine": watch, "midPoint": mid})
+        data["levels"] = lv
+        data["midPoint"] = mid
+        bl = data.get("buyLine")
+        if not isinstance(bl, dict):
+            bl = {}
+            data["buyLine"] = bl
+        old = (lv.get("buyZone"), lv.get("watchLine"), lv.get("midPoint"))
+        bl["zone"], bl["watch"] = buy, watch
+        bl["text"] = ("≤ " + str(buy) + " 元进入击球区")[:40]
+        bl["watchText"] = ("≤ " + str(watch) + " 元进入偏低区")[:40]
+        zones = data.get("zones")
+        if isinstance(zones, list) and len(zones) == 4:
+            bounds = [(0, buy), (buy, watch), (watch, hi), (hi, 9999)]
+            for z, (mn, mx) in zip(zones, bounds):
+                if isinstance(z, dict):
+                    z["min"], z["max"] = mn, mx
+        notes.append(f"作者买点对齐({company_class or 'C0'}): mid/watch={mid}, buy={buy}(×{disc})")
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"作者买点对齐异常: {e}")
+    return notes
+
+
 class ValuationEngine:
     """单股估值引擎"""
 
@@ -453,6 +515,9 @@ class ValuationEngine:
                 _autofix = self._prevalidate_fix(valuation_data, code)
                 if _autofix:
                     logger.info(f"[{code}] 预校正: " + "; ".join(_autofix[:3]))
+                _author_fix = apply_author_buy_levels(valuation_data, company_class)
+                if _author_fix:
+                    logger.info(f"[{code}] 买点纪律: " + "; ".join(_author_fix[:2]))
 
             # Step 5: 校验
             logger.info(f"[{code}] Step 5: 质量校验...")
@@ -480,7 +545,7 @@ class ValuationEngine:
         if valuation_data is not None and not result.ok:
             try:
                 from .fix_consistency import fix as _fix_consistency
-                changed, fixlog = _fix_consistency(valuation_data)
+                changed, fixlog = _fix_consistency(valuation_data, company_class)
                 if changed:
                     logger.info(f"[{code}] 确定性矫正: {'; '.join(fixlog[:4])}")
                     validator = Validator(method_class=company_class or None)

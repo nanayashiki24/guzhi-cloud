@@ -20,3 +20,11 @@
 - 代表性路由单测：C0/C1/C2/C3/C4/C5/C6/C7/C8 见 `tests/test_method_routing.py`。
 - 质量审计新增区间宽度、分区分布、时间戳、占位符、同业一致性指标，见 `scripts/audit_data.py`。
 - 版本号：`methodology.json.methodology_version = "1.1-corpus-2026-12"`。
+
+
+## 2026-12-25：进一步贴近原作者语料
+
+- 新增 `valuation_expert/references/author-methodology-core.md`，在每次估值时始终优先加载作者总纲（好公司≠好股票、能力圈、安全边际/数倍空间、高负债ROE>25%、破净不是底、分红不等于价值、卖出三原则等）。
+- 买点体系对齐原作者 M3：`midPoint = watchLine = baseCap / 总股本`；`buyZone = midPoint × 0.7（周期/高负债/产能/事件/成长）` 或 `× 0.9（分红稳定/银行/平台混合/通用）`，且不低于 `fairLow`；`_prevalidate_fix` 之后用 `apply_author_buy_levels` 对齐，并新增对应单测。
+- 参考文档抽取逻辑修复：保留“核心目标→建议骨架”之间的全部章节（包含同业比较的跨财年/TTM 对齐），之后单独保留“避坑”；优先加载作者总纲。
+- `methodology.json` 新增 M6（好公司≠好股票）、M7（卖出三原则）、M8（能力圈/可验证性），版本 `1.2-author-levels-2026-12`。

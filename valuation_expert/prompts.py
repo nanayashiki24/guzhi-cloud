@@ -25,9 +25,9 @@ DATA_CONTRACT = """## 数据契约（输出 JSON 结构规范，20 个必填顶�
 1. 基础：code、market(sh/sz)、symbol("sh"+代码)、name、dataTimestamp(YYYY-MM-DD，必须填本次行情取数当日，不是财报报告期)、shares(总股本/亿股)
 2. snapshot：price、marketCap(亿)、epsTTM、bps、netProfitTTM(亿)、equityParent(归母净资产/亿)、peTTM、pb、divYield(%)、epsFwd(自建基准情景下一年度EPS，非卖方一致预期)、dps、forwardNetProfit(自建基准情景下一年度归母净利/亿)、high52、low52、note
 3. fairRange：{low, high, lowCap, highCap, text, capText}。text 只写价格区间（如 "5.8 ~ 13.0 元"），禁止含"市值"；市值写 capText。
-4. buyLine：{zone(击球区上限), watch(偏低区上限), text(≤24字), watchText(≤24字), zoneNote(≤24字)}
-5. midPoint：数字（中间价格/中枢，不是对象）
-6. levels：{fairLow, fairHigh, watchLine, buyZone, midPoint}，须与 fairRange/buyLine/midPoint 一致，且 fairLow <= buyZone <= watchLine <= midPoint <= fairHigh
+4. buyLine：{zone(击球区上限), watch(偏低区上限), text(≤24字), watchText(≤24字), zoneNote(≤24字)}。按作者折扣规则：以基准合理市值/股本 = midPoint；击球区上限 buyZone = midPoint × 0.7（周期/高负债/产能驱动/事件/成长/高不确定）或 × 0.9（分红稳定/银行/平台混合/通用稳健），且不得低于 fairLow；偏低区上限 watchLine = midPoint（基准合理价值）；不得把击球区做成区间固定百分数。
+5. midPoint：数字（基准情景合理价，约等于 baseCap / shares，不是对象）
+6. levels：{fairLow, fairHigh, watchLine, buyZone, midPoint}，须与 fairRange/buyLine/midPoint 一致，且 fairLow <= buyZone <= watchLine <= midPoint <= fairHigh；watchLine 与 midPoint 都对应基准情景合理价
 7. zones：**必须恰好 4 个对象**（少一个都会被校验器判错），按顺序覆盖 击球区/偏低区/偏贵区/极端定价，min/max 与 levels 完全一致：
    [{"min":0,"max":buyZone,"label":"击球区","tone":"green","conclusion":"现价 {price} 元处于击球区…（每条≥60字）","weighing":"…"},
     {"min":buyZone,"max":watchLine,"label":"偏低区","tone":"blue","conclusion":"…","weighing":"…"},
@@ -56,8 +56,19 @@ ANALYSIS_SYSTEM_PROMPT = """你是一位资深 A 股估值分析师。根据底�
 1. 选锚：成熟价值 PE/股息率；成长 PE/PS/终局反推（按成功率折回）；景气周期 低PS/PB/吨利润；困境反转 净资产折扣；资源股 NAV/股息率/中枢利润；平台混合 必须 SOTP；高负债 真实PE=(市值+负债-现金-合同负债)/利润。
 2. 建假设：每个输入标注依据，区分事实与猜测；只用底座数据、公司公告与公开事实，禁止凭记忆编数字；数据不足写进 gaps。
 3. 算区间：bear/base/bull 三情景，逐行列式；bear=已兑现趋势线性外推，base=最可能，bull=成长兑现（默认概率20-30%）；终局反推须按成功率折回；"利润兑现×泡沫倍数"双重乐观不得入主情景。区间宽度须与不确定性匹配：稳定公司 high/low 一般不超 2x，宽度≥4x 必须在 scenarios.cross 或 gaps 说明原因，不得机械按 ±50% 扩宽。
-4. 分价格状态：按确定性打 10-40% 得击球区上限；四档=击球区/偏低区/偏贵区/极端定价；边界 fairLow<=buyZone<=watchLine<=midPoint<=fairHigh。
+4. 分价格状态（按作者折扣）：midPoint = 基准情景合理价 = baseCap/总股本；watchLine = midPoint（偏低区上限）；buyZone = midPoint×0.7（周期/高负债/产能/事件/成长/高不确定）或 ×0.9（分红稳定/银行/平台混合/通用稳健），且 buyZone≥fairLow；四档=击球区/偏低区/偏贵区/极端定价；边界 fairLow<=buyZone<=watchLine<=midPoint<=fairHigh。
 5. 跟踪验证：量/价/利三类硬数据触发器≥2条，能在下一季报或定期报告直接验证。
+
+## 作者核心纪律（雷雨季节语料，优先于通用框架）
+- 好公司不等于好股票：价格透支未来时，优秀公司也可以是差股票；买入看价格相对内在价值的折扣，宁可错过不要买贵。
+- 安全边际与能力圈：先确保判断错误不大亏；不懂的生意/无法验证的假设必须写入 gaps；理想重仓机会来自内在价值与股价的数倍空间（3倍以上空间是重仓条件，不是普遍目标）。
+- 非金融高负债企业原则上不碰；若参与必须 ROE>25% 且自由现金流/偿债能力可验证（高负债企业没有天然高PE）。
+- 破净不是底：破净资产可继续跌到 0.5PB/0.3PB，危机情景参考 0.1PB；银行利润是会计估计，不能只看低PE。
+- 分红本身不创造价值，只有业绩增长/填权才创造回报；股息率不能脱离利润下滑和现金流。
+- 不线性外推连续高增长；不把单季/一次性利润年化；高增长消失会杀估值。
+- 估值不是算术公式：周期股 PE 常失效，成长股 PE 可被短期增长扭曲；必须结合行业阶段、资产质量、现金流和分红。
+- 卖出三原则：判断错误立即卖；有收益风险比明显更好的标的换仓；价格严重高于内在价值时卖出（机会成本变成现金）。
+- 所有结论都要能落到下一份定期报告/公告的验证指标；不能验证的只是观点，不是事实。
 
 ## 交叉验证（至少两条独立路径）
 分部加总之外换锚再算：PB×归母净资产、利润×PE、DCF/股息率反推、历史底部、NAV 等。
@@ -97,6 +108,16 @@ def load_reference_supplement(data_context: str) -> str:
 
     parts = []
     data_lower = data_context.lower()
+
+    # --- 作者方法论总纲（始终优先加载，来自原始语料提炼） ---
+    core_path = _REF_DIR / "author-methodology-core.md"
+    if core_path.exists():
+        try:
+            core_txt = core_path.read_text(encoding="utf-8").strip()
+            if core_txt:
+                parts.append("### 作者方法论总纲（优先遵循）\n" + core_txt[:4200])
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"读取作者方法论总纲失败: {e}")
 
     # --- 始终加载的核心参考 ---
     core_text = _extract_ref_sections("valuation-pricing.md")
@@ -162,7 +183,7 @@ def load_reference_supplement(data_context: str) -> str:
     return header + "\n\n".join(parts) + "\n"
 
 
-def _extract_ref_sections(filename: str, max_chars: int = 1200) -> str:
+def _extract_ref_sections(filename: str, max_chars: int = 1500) -> str:
     """从参考文档中提取核心章节（分析步骤 + 避坑），控制总长度
 
     Args:
@@ -185,17 +206,17 @@ def _extract_ref_sections(filename: str, max_chars: int = 1200) -> str:
     char_count = 0
 
     for line in lines:
-        # 进入目标章节
-        if line.startswith("## 分析步骤") or line.startswith("### 分析步骤"):
+        # 进入目标章节：核心目标到建议骨架之间的章节全部保留（含跨财年/TTM 对齐），
+        # 之后再单独保留“避坑”章节，避免漏掉参考文档的核心内容。
+        if line.startswith("## 核心目标") or line.startswith("## 分析步骤") or line.startswith("### 分析步骤"):
             in_target = True
         elif line.startswith("## 避坑"):
             in_target = True
-        elif line.startswith("## 核心目标"):
-            in_target = True
         elif line.startswith("## ") and in_target:
-            # 遇到新的 ## 章节，停止
-            if not line.startswith("## 避坑"):
+            if line.startswith("## 建议骨架") or line.startswith("## 可执行工具"):
                 in_target = False
+            elif line.startswith("## 避坑"):
+                in_target = True
 
         if in_target:
             result_lines.append(line)

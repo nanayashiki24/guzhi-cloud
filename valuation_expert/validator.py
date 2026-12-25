@@ -383,6 +383,32 @@ class Validator:
                             f"fairRange.{fr_key}={frv}元 与 {cap_key}={cap:.0f}亿/总股本{shares:.2f}亿股="
                             f"{implied:.0f}元 不一致（偏差>20%）——股价区间必须由市值除以总股本得出")
 
+        # 作者买点体系：midPoint/watchLine 应等于 baseCap/股本；buyZone 应接近基准价×0.7/0.9
+        base_cap = sc.get("baseCap")
+        mid = obj.get("midPoint")
+        watch = (obj.get("levels") or {}).get("watchLine") if isinstance(obj.get("levels"), dict) else None
+        buy = (obj.get("levels") or {}).get("buyZone") if isinstance(obj.get("levels"), dict) else None
+        if (isinstance(shares, (int, float)) and shares > 0
+                and isinstance(base_cap, (int, float)) and base_cap > 0
+                and isinstance(mid, (int, float)) and mid > 0):
+            base_px = base_cap / shares
+            if abs(base_px - mid) / max(mid, 0.01) > 0.15:
+                result.add_error(
+                    f"midPoint={mid} 与 baseCap/股本={base_px:.2f} 不一致（偏差>15%，"
+                    f"基准情景合理价应为中枢）")
+            if isinstance(watch, (int, float)) and abs(watch - mid) / max(mid, 0.01) > 0.10:
+                result.add_warning(
+                    f"watchLine={watch} 与 midPoint={mid} 偏离>10%（作者体系偏低区上沿=基准合理价）")
+            if isinstance(buy, (int, float)) and buy > 0:
+                high_unc = method_class in ("C1_cycle_price", "C2_high_debt",
+                                            "C3_capacity_driven", "C5_event_catalyst",
+                                            "C7_growth_endgame")
+                disc = 0.7 if high_unc else 0.9
+                exp_buy = mid * disc
+                if abs(buy - exp_buy) / max(exp_buy, 0.01) > 0.08:
+                    result.add_warning(
+                        f"buyZone={buy} 偏离作者折扣 midPoint×{disc}={exp_buy:.2f}")
+
         if method_class == "C2_high_debt":
             has_debt_pe = any(
                 isinstance(r, dict) and ("含债" in str(r.get("name", "")) or "真实PE" in str(r.get("name", "")))
