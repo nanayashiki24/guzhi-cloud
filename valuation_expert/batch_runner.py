@@ -678,6 +678,14 @@ class ValuationEngine:
             return False, valuation_data or {}, errors
 
         normalize_data_timestamp(valuation_data, code)
+        # 基本面数据指纹：供每日 detect_changes 判断是否需要重估（不纳入行情/估值历史）
+        try:
+            from .fingerprint import compute_data_fingerprint
+            _fp = compute_data_fingerprint(raw_data)
+            if _fp:
+                valuation_data["dataFingerprint"] = _fp
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[{code}] 数据指纹计算失败: {e}")
         # 现价隐含要求（作者寒武纪式反向推导）：程序确定性写入，供网页表格与API使用
         try:
             from .anchors import compute_market_implied

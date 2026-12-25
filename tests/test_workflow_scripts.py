@@ -94,3 +94,22 @@ def test_gen_api_zone_boundary_and_metadata(tmp_path):
     # 边界 10.0 归属下一档（偏低区->偏贵区），与 [min,max) 规则一致
     assert item["zoneOfPrice"] == "偏贵区"
     assert payload["dataAsOf"] == "2026-12-24"
+
+
+def test_daily_diff_merges_changed_codes_and_filters_pool(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    data = out / "data"
+    data.mkdir(parents=True)
+    (data / "000001.js").write_text(make_stock_js("000001", "甲"), encoding="utf-8")
+    (out / "changed_codes.txt").write_text("000001\n000099\n000002\n", encoding="utf-8")
+    monkeypatch.setenv("GUZHI_OUTPUT_DIR", str(out))
+    monkeypatch.setattr(dd, "load_pool", lambda: ["000001", "000002"])
+    out_file = tmp_path / "diff.txt"
+    monkeypatch.setattr(sys, "argv", ["daily_diff.py", "--out", str(out_file),
+                                      "--stale-days", "0",
+                                      "--extra-codes", str(out / "changed_codes.txt")])
+    assert dd.main() == 0
+    codes = [x for x in out_file.read_text(encoding="utf-8").splitlines() if x]
+    # 000001 有产出且数据变化 -> 纳入；000002 无产出 -> 作为缺失纳入但不算 changed；
+    # 000099 不在固定池 -> 被过滤
+    assert "000001" in codes and "000002" in codes and "000099" not in codes

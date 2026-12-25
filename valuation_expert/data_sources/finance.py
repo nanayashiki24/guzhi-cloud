@@ -378,6 +378,52 @@ def fetch_finance(code: str, market: str, num_periods: int = 6,
             "annual": annual, "quarterly": quarterly}
 
 
+def fetch_main_income(code: str, market: str, num_periods: int = 6,
+                      session=None) -> list[dict]:
+    """轻量版主要财务指标：只请求 RPT_F10_FINANCE_MAINFINADATA（用于每日数据变化指纹）。
+
+    字段与 fetch_finance() 返回的 income[] 保持同口径，不额外请求资产负债表/现金流明细。
+    """
+    s = session or make_session()
+    params = {
+        "reportName": REPORT,
+        "columns": COLUMNS,
+        "filter": f'(SECUCODE="{secucode(code, market)}")',
+        "pageSize": max(num_periods * 12, 80),
+        "pageNumber": 1,
+        "sortColumns": "REPORT_DATE",
+        "sortTypes": "-1",
+    }
+    try:
+        d = get_json(s, require("finance_api_url"), params=params)
+    except Exception:  # noqa: BLE001
+        return []
+    data = ((d or {}).get("result") or {}).get("data") or []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for r in data[:num_periods]:
+        p = str(r.get("REPORT_DATE") or "")[:10]
+        if not p:
+            continue
+        rev = safe_float(r.get("TOTALOPERATEREVE"))
+        np_ = safe_float(r.get("PARENTNETPROFIT"))
+        ded = safe_float(r.get("KCFJCXSYJLR"))
+        out.append({
+            "period": p,
+            "revenue": round(rev / 1e8, 4) if rev is not None else None,
+            "net_profit": round(np_ / 1e8, 4) if np_ is not None else None,
+            "deduct_profit": round(ded / 1e8, 4) if ded is not None else None,
+            "gross_margin": safe_float(r.get("XSMLL")),
+            "eps": safe_float(r.get("EPSJB")),
+            "roe": safe_float(r.get("ROEJQ")),
+            "net_profit_yoy": safe_float(r.get("PARENTNETPROFITTZ")),
+            "revenue_yoy": safe_float(r.get("TOTALOPERATEREVETZ")),
+            "source": "public_finance",
+        })
+    return out
+
+
 def fetch_forecast(code: str, market: str, limit: int = 6, session=None) -> list[dict]:
     """公司业绩预告/业绩快报等自身披露（公告口径，非卖方预测）"""
     import datetime as _dt

@@ -13,7 +13,7 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
       has: ${{ steps.diff.outputs.has }}
@@ -37,12 +37,18 @@ jobs:
           key: guzhi-site-${{ github.run_id }}
           restore-keys: |
             guzhi-site-
+      - name: 检测基本面数据变化
+        continue-on-error: true
+        timeout-minutes: 35
+        env:
+          GUZHI_ENDPOINTS_JSON: ${{ secrets.GUZHI_ENDPOINTS_JSON }}
+        run: python scripts/detect_changes.py --out output/changed_codes.txt --concurrency 6
       - name: 计算缺估/重试/过期代码
         id: diff
         env:
           GUZHI_LIVE_BASE: https://guzhi-cloud.pages.dev
         run: |
-          python scripts/daily_diff.py --out "$GITHUB_WORKSPACE/diff_codes.txt" --stale-days 35
+          python scripts/daily_diff.py --out "$GITHUB_WORKSPACE/diff_codes.txt" --stale-days 35 --extra-codes output/changed_codes.txt
           if [ -s diff_codes.txt ]; then
             COUNT=$(python -c "print(sum(1 for x in open('diff_codes.txt', encoding='utf-8') if x.strip()))")
             echo "has=yes" >> "$GITHUB_OUTPUT"

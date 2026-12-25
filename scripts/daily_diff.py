@@ -31,6 +31,8 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--stale-days", type=int, default=35,
                     help=">0 时把 dataTimestamp 早于 N 天或无法解析的也纳入；0=不检查")
+    ap.add_argument("--extra-codes", default="",
+                    help="附加代码文件（如 detect_changes.py 产出的基本面变化清单）")
     ap.add_argument("--live-base", default=os.environ.get("GUZHI_LIVE_BASE", "").strip())
     args = ap.parse_args()
 
@@ -85,11 +87,26 @@ def main() -> int:
             except Exception:
                 stale.append(c)
 
-    # 去重并保持优先级：retry + 缺估/损坏 + 过期
-    codes = list(dict.fromkeys(retry + missing + corrupt + stale))
+    changed = []
+    if args.extra_codes:
+        ep = Path(args.extra_codes)
+        if not ep.is_absolute():
+            if ep.exists():
+                pass
+            elif (out_dir / ep).exists():
+                ep = out_dir / ep
+            else:
+                ep = out_dir / ep.name
+        if ep.exists():
+            changed = [x.strip() for x in ep.read_text(encoding="utf-8").splitlines()
+                       if _CODE_RE.match(x.strip()) and x.strip() in pool_set and x.strip() in have]
+            changed = list(dict.fromkeys(changed))
+
+    # 去重并保持优先级：重试 + 基本面变化 + 缺估/损坏 + 过期
+    codes = list(dict.fromkeys(retry + changed + missing + corrupt + stale))
     result = {"pool": len(pool), "have": len(have), "missing": len(missing),
               "corrupt": len(corrupt), "stale": len(stale), "retry": len(retry),
-              "codes": codes}
+              "changed": len(changed), "codes": codes}
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
@@ -97,7 +114,8 @@ def main() -> int:
         print(f"池 {len(pool)}，已产出 {len(have)}{live_info}，缺 {len(missing)}"
               + (f"，损坏 {len(corrupt)}" if corrupt else "")
               + (f"，过期 {len(stale)}" if stale else "")
-              + (f"，重试队列 {len(retry)}" if retry else ""))
+              + (f"，重试队列 {len(retry)}" if retry else "")
+              + (f"，基本面变化 {len(changed)}" if changed else ""))
         if codes:
             print("待重估: " + ",".join(codes[:30]) + (" ..." if len(codes) > 30 else ""))
 

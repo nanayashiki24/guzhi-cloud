@@ -171,13 +171,13 @@ gh workflow run revalue.yml -f codes="600519,002307" -f label=canary
 - 字段说明与示例：[docs/api.md](docs/api.md)
 - CORS 全开放（`assets/_headers` 注入；`Access-Control-Allow-Origin: *`）
 
-API 与站点在同一次 finalize 里原子生成、一起部署；更新节奏：每月 28 日全量 + 每日补估。
+API 与站点在同一次 finalize 里原子生成、一起部署；更新节奏：每月 28 日全量 + 每日补估（含固定池新增、失败重试、过期刷新与基本面数据变化检测）。
 
 ## 调度（CF Worker cron）
 
 - 每月 28 日 09:00（北京时间）→ `revalue.yml`（prepare 预检 → shard 级 LLM 预检/快速失败 → ~140 只/片，max-parallel 2 → 统一部署锁 finalize）
 - 每日 23:30 → `sync-pool.yml`（按参考项目固定池 JSON 同步 `data/seed/pool_week.json`）
-- 每日 23:50 → `daily.yml`（优先重试队列 + 缺估/损坏/过期（默认 35 天）diff；超过阈值自动按 60 只/片分片执行）
+- 每日 23:50 → `daily.yml`（优先重试队列 + 缺估/损坏/过期（默认 35 天）+ 基本面数据指纹变化 diff；超过阈值自动按 60 只/片分片执行）
 - 每日 12:00 → 站点新鲜度看门狗（`api/v1/guzhi.json` 超过 40 天或 count=0 时自动重跑全量）
 - 每月 10 日 09:10 → `sync-ref.yml`（刷新 `industry_map` 行业映射并提交回 `data/seed/`）
 

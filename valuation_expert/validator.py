@@ -135,6 +135,11 @@ class Validator:
                                 for k in ("pe", "requiredNetProfit", "requiredRevenue", "revenueMultiple")):
                             result.add_error(f"marketImplied.cases[{idx}] 数值字段不完整")
 
+        # 4b2. dataFingerprint（程序写入，可选；旧数据兼容）
+        df = obj.get("dataFingerprint")
+        if df is not None and (not isinstance(df, str) or not re.fullmatch(r"[0-9a-fA-F]{8,32}", df)):
+            result.add_error("dataFingerprint 必须是 8~32 位十六进制字符串")
+
         # 4c. premiumDiscount（LLM 输出，可选；旧数据兼容）
         pd = obj.get("premiumDiscount")
         if pd is not None:
