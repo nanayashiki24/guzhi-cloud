@@ -156,6 +156,26 @@ def test_author_buy_levels_discount():
     assert d2["levels"]["buyZone"] == 9.0
 
 
+def test_apply_peer_fields_uses_full_real_peer_list():
+    from valuation_expert.batch_runner import apply_peer_fields
+    data = {"name": "宇树科技-W", "peers": {"names": ["宇树科技-W", "埃斯顿", "江苏北人"],
+                                          "pe": [501.63, 130.6, -212.5],
+                                          "pb": [31.56, 9.3, 4.62],
+                                          "note": "保留", "bullets": ["保留"]}}
+    raw = {"name": "宇树科技-W", "quote": {"pe_ttm": 501.63, "pb": 31.56}}
+    peers = [
+        {"name": "埃斯顿", "pe_ttm": 130.6, "pb": 9.3},
+        {"name": "江苏北人", "pe_ttm": -212.5, "pb": 4.63},
+        {"name": "埃夫特-U", "pe_ttm": -21.5, "pb": 6.9},
+    ]
+    notes = apply_peer_fields(data, peers, raw)
+    assert notes
+    assert data["peers"]["names"] == ["宇树科技-W", "埃斯顿", "江苏北人", "埃夫特-U"]
+    assert data["peers"]["pe"] == [501.63, 130.6, -212.5, -21.5]
+    assert data["peers"]["pb"] == [31.56, 9.3, 4.63, 6.9]
+    assert data["peers"]["note"] == "保留"
+
+
 def test_cycle_pb_anchors_deterministic_and_apply():
     from valuation_expert.anchors import compute_cycle_pb_anchors, apply_cycle_pb_anchors
     raw = {
@@ -192,3 +212,43 @@ def test_cycle_pb_anchors_deterministic_and_apply():
     assert sc["bearCap"] == a["bearCap"] and sc["baseCap"] == a["baseCap"]
     assert abs(sc["main"][-1]["base"] - a["baseCap"]) < 0.01
     assert "程序化周期PB锚" in sc["note"]
+
+
+def test_growth_anchors_deterministic_and_apply():
+    from valuation_expert.anchors import compute_growth_anchors, apply_growth_anchors
+    raw = {
+        "valuation_history": {"period_start": "2026-08-19", "period_end": "2026-12-24",
+                              "trading_days": 86, "short_history": True},
+        "finance": {
+            "ttm": {"net_profit": 5.6054, "revenue": 23.4947},
+            "annual": [
+                {"period": "2025-12-31", "revenue": 16.9927, "net_profit": 2.7821},
+                {"period": "2024-12-31", "revenue": 3.9277, "net_profit": 0.9547},
+            ],
+            "cashflow": [{"fcf": 0.924}],
+        },
+        "quote": {"total_shares": 4.0446434, "price": 696.42},
+    }
+    a = compute_growth_anchors(raw)
+    assert a["revenue_growth_capped"] == 40.0
+    assert a["scenario"]["base"]["profit_growth"] == 26.0
+    assert a["scenario"]["base"]["pe"] == 56.0
+    assert a["bearCap"] < a["baseCap"] < a["bullCap"]
+    assert a == compute_growth_anchors(raw)
+    assert abs(a["fairMid"] - a["baseCap"] / 4.0446434) < 0.02
+    data = {
+        "scenarios": {
+            "main": [
+                {"name": "A", "bear": 50, "base": 60, "bull": 70},
+                {"name": "B", "bear": 30, "base": 40, "bull": 50},
+                {"name": "加总", "bear": 80, "base": 100, "bull": 120, "total": True},
+            ],
+            "bearCap": 80, "baseCap": 100, "bullCap": 120, "note": "n",
+        }
+    }
+    apply_growth_anchors(data, a)
+    sc = data["scenarios"]
+    assert sc["bearCap"] == a["bearCap"] and sc["baseCap"] == a["baseCap"]
+    assert sc["bullCap"] == a["bullCap"]
+    assert abs(sc["main"][-1]["base"] - a["baseCap"]) < 0.01
+    assert "程序化成长情景锚" in sc["note"]

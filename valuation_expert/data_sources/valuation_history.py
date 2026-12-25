@@ -80,11 +80,24 @@ def fetch_valuation_history(code: str, market: str = "", session=None) -> dict:
     pbs = [_num(r.get("PB_MRQ")) for r in rows]
     pss = [_num(r.get("PS_TTM")) for r in rows]
     latest = rows[-1]
+    start_date = str(rows[0].get("TRADE_DATE") or "")[:10]
+    end_date = str(latest.get("TRADE_DATE") or "")[:10]
+    span_days = None
+    try:
+        from datetime import date
+        span_days = (date.fromisoformat(end_date) - date.fromisoformat(start_date)).days
+    except ValueError:
+        span_days = None
+    short_history = len(rows) < 250 or (span_days is not None and span_days < 365)
     out = {
         "source": "public_valuation_history",
-        "period_start": str(rows[0].get("TRADE_DATE") or "")[:10],
-        "period_end": str(latest.get("TRADE_DATE") or "")[:10],
+        "period_start": start_date,
+        "period_end": end_date,
         "trading_days": len(rows),
+        "span_days": span_days,
+        "short_history": short_history,
+        "note": ("上市/数据样本不足 1 年，历史分位仅反映上市以来短样本，"
+                 "不能作为长期估值中枢或周期高低位依据") if short_history else "",
         "pe_ttm": _stats([x for x in pes if x is not None], _num(latest.get("PE_TTM"))),
         "pb_mrq": _stats([x for x in pbs if x is not None], _num(latest.get("PB_MRQ"))),
         "ps_ttm": _stats([x for x in pss if x is not None], _num(latest.get("PS_TTM"))),

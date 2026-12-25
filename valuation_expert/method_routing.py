@@ -173,11 +173,13 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     gms = [_safe(i.get("gross_margin")) for i in income if _safe(i.get("gross_margin")) is not None]
     is_financial = any(k in industry for k in _financial_keywords)
 
-    # 毛利率历史极值：需同时满足波动 >=5pp 且处于区间边缘（2026-12-22 修复）
+    # 毛利率历史高位：需同时满足波动 >=5pp 且接近区间上沿（2026-12 校准）
+    # 仅凭低毛利率（可能是成长股产品结构变化/亏损期）不能判定为周期价格型；
+    # 周期价格型的主锚是价格周期，毛利率处于历史高位才是典型“周期高位”特征。
     gm_extreme = False
     if gms and gm_now is not None and len(gms) >= 4:
         gm_range = max(gms) - min(gms)
-        gm_extreme = gm_range >= 5.0 and (gm_now >= max(gms) * 0.98 or gm_now <= min(gms) * 1.02)
+        gm_extreme = gm_range >= 5.0 and gm_now >= max(gms) * 0.98
 
     seg_significant = [s for s in segments
                        if isinstance(s, dict) and (_safe(s.get("revenue_pct")) or 0) >= 10]
@@ -216,6 +218,9 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     pe_growth_thr = _value_from(m, "C7_growth_endgame", "pe_ttm", 40)
     seg_cnt_thr = _value_from(m, "C6_sotp_mixed", "segments_count", 3)
     seg_margin_thr = _value_from(m, "C6_sotp_mixed", "segment_margin_spread", 15)
+    # 高增长 + 高 PE 的成长股特征：用于避免被“毛利率历史高位”兜底误判为周期股
+    growth_like = (np_yoy is not None and np_yoy > growth_thr
+                   and pe_ttm is not None and pe_ttm > pe_growth_thr)
 
     def _check(cid: str) -> None:
         if cid == "C8_bank":
@@ -228,9 +233,9 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
         elif cid == "C1_cycle_price":
             if any(k in industry for k in cyc_kw):
                 _hit("C1_cycle_price", f"行业「{industry}」属周期价格型")
-            elif gm_extreme:
+            elif gm_extreme and not growth_like:
                 _hit("C1_cycle_price",
-                     f"毛利率 {gm_now:.1f}% 处历史极值（近{len(gms)}期 min={min(gms):.1f}/max={max(gms):.1f}）")
+                     f"毛利率 {gm_now:.1f}% 处历史高位（近{len(gms)}期 min={min(gms):.1f}/max={max(gms):.1f}）")
         elif cid == "C5_event_catalyst":
             if s0_major:
                 evs = "、".join(f"{e.get('date', '?')}{str(e.get('text', ''))[:14]}" for e in s0_major[:3])

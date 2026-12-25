@@ -26,7 +26,7 @@
         "or_conditions": [
           {
             "field": "gross_margin_extreme",
-            "desc": "毛利率处于历史极值（近3年最高/最低20%分位外）"
+            "desc": "毛利率处于历史高位（近端≥区间上沿98%）且非“高增长+高PE”成长股；低毛利率不单独判周期"
           }
         ]
       },
@@ -489,7 +489,7 @@
     "C6_sotp_mixed"
   ],
   "priority_note": "C8>C2>C1 前置：银行金融类行业词判定最客观；高负债次之；周期价格型再次。C2>C1 前置：高负债判定最客观（数字阈值）且胜率最高；C6 兜底（任何公司都可用SOTP验证）",
-  "methodology_version": "1.1-corpus-2026-12",
+  "methodology_version": "1.7-growth-anchor-2026-12",
   "changelog": [
     {
       "version": "1.1-corpus-2026-12",
@@ -520,6 +520,11 @@
       "version": "1.6-growth-2026-12",
       "date": "2026-12-25",
       "note": "补充成长股/硬科技资本密集型估值规则（C7）：成长分类、capex/FCF、研发与补贴还原、含债PE/ROE辅助"
+    },
+    {
+      "version": "1.7-growth-anchor-2026-12",
+      "date": "2026-12-25",
+      "note": "修复C1毛利率极值误判成长股（宇树科技688836）改为C7；新增C7程序化成长情景锚（TTM利润+封顶收入增速，保证可复现）；上市不足1年标注短样本；peers结构化数组按底座全量同业对齐"
     }
   ]
 }

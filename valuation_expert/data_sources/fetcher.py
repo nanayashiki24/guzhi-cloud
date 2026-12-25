@@ -497,6 +497,9 @@ class DataFetcher:
             lines.append("【历史估值分位】")
             lines.append(f"  样本区间: {hist.get('period_start', '?')} ~ {hist.get('period_end', '?')} "
                          f"（{hist.get('trading_days', '?')} 个交易日，来源: 公开估值分析数据）")
+            if hist.get("short_history"):
+                lines.append(f"  ⚠️ {hist.get('note') or '样本不足 1 年，历史分位不具长期统计意义'}；"
+                             "不得把上市以来短样本分位当作长期估值中枢或周期高低位依据，需在 gaps 说明。")
             for label, key in (("PE(TTM)", "pe_ttm"), ("PB(MRQ)", "pb_mrq"), ("PS(TTM)", "ps_ttm")):
                 h = hist.get(key) or {}
                 if not h:

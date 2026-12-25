@@ -175,3 +175,173 @@ def apply_cycle_pb_anchors(data: dict, anchors: dict) -> list:
             sc[k] = v
         notes.append("程序化周期PB锚已覆盖 caps")
     return notes
+
+
+def _recent_revenue_growth(fin: dict) -> Optional[float]:
+    """最近两个完整年度的营业收入增速（%）；不足/异常返回 None。"""
+    annual = []
+    for a in fin.get("annual") or []:
+        if not isinstance(a, dict):
+            continue
+        p = str(a.get("period") or "")[:10]
+        if p.endswith("12-31"):
+            annual.append(a)
+    annual.sort(key=lambda x: str(x.get("period") or ""), reverse=True)
+    if len(annual) < 2:
+        return None
+    r0, r1 = _f(annual[0].get("revenue")), _f(annual[1].get("revenue"))
+    if r0 is None or r1 is None or r0 <= 0 or r1 <= 0:
+        return None
+    return (r0 / r1 - 1.0) * 100.0
+
+
+def compute_growth_anchors(raw_data: dict) -> dict:
+    """从底座 raw_data 计算 C7 成长/终局情景锚（确定性、可复现）。
+
+    规则与作者语料一致：
+    - 用 TTM 归母净利作为基准盈利，不用单季低基数年化；
+    - 收入增速封顶 40% 后再映射到盈利增速与 PE 倍数，避免高增长线性外推；
+    - bear 为增长失速/杀估值，base 为温和可持续增长，bull 为成长兑现上限；
+    - 该锚只冻结情景骨架，FCF/资本开支/研发等仍需在 cross 中交叉验证。
+    """
+    try:
+        fin = raw_data.get("finance") or {}
+        ttm = fin.get("ttm") or {}
+        p = _f(ttm.get("net_profit"))
+        if p is None or p <= 0:
+            annual = sorted(
+                [a for a in (fin.get("annual") or []) if isinstance(a, dict)],
+                key=lambda x: str(x.get("period") or ""), reverse=True)
+            for a in annual:
+                p = _f(a.get("net_profit"))
+                if p is not None and p > 0:
+                    break
+        if p is None or p <= 0:
+            return {}
+        quote = raw_data.get("quote") or {}
+        shares = _f(quote.get("total_shares"))
+        if not shares or shares <= 0:
+            return {}
+        raw_g = _recent_revenue_growth(fin)
+        g = max(0.0, min(40.0, raw_g if raw_g is not None else 20.0))
+
+        bear_p = p * 0.85
+        bear_pe = 30.0 + 0.2 * g
+        base_g = 10.0 + 0.4 * g
+        base_p = p * (1.0 + base_g / 100.0)
+        base_pe = 40.0 + 0.4 * g
+        bull_g = 30.0 + 0.8 * g
+        bull_p = p * (1.0 + bull_g / 100.0)
+        bull_pe = 70.0 + 0.8 * g
+
+        bear_cap = round(bear_p * bear_pe, 2)
+        base_cap = round(base_p * base_pe, 2)
+        bull_cap = round(bull_p * bull_pe, 2)
+        if not (0 < bear_cap < base_cap < bull_cap):
+            return {}
+        vh = raw_data.get("valuation_history") or {}
+        return {
+            "company_class": "C7_growth_endgame",
+            "ttm_net_profit": round(p, 4),
+            "revenue_growth_raw": round(raw_g, 2) if raw_g is not None else None,
+            "revenue_growth_capped": round(g, 2),
+            "growth_cap": 40.0,
+            "ttm_revenue": _f(ttm.get("revenue")),
+            "fcf": _f((fin.get("cashflow") or [{}])[0].get("fcf")) if fin.get("cashflow") else None,
+            "scenario": {
+                "bear": {"net_profit": round(bear_p, 4), "profit_growth": -15.0,
+                         "pe": round(bear_pe, 2)},
+                "base": {"net_profit": round(base_p, 4), "profit_growth": round(base_g, 2),
+                         "pe": round(base_pe, 2)},
+                "bull": {"net_profit": round(bull_p, 4), "profit_growth": round(bull_g, 2),
+                         "pe": round(bull_pe, 2)},
+            },
+            "shares": round(shares, 4),
+            "bearCap": bear_cap, "baseCap": base_cap, "bullCap": bull_cap,
+            "fairLow": round(bear_cap / shares, 2),
+            "fairMid": round(base_cap / shares, 2),
+            "fairHigh": round(bull_cap / shares, 2),
+            "history_short": bool(vh.get("short_history")),
+            "history_days": vh.get("trading_days"),
+        }
+    except Exception:
+        return {}
+
+
+def format_growth_anchor_directive(a: dict) -> str:
+    if not a:
+        return ""
+    sc = a.get("scenario") or {}
+    b, ba, bu = sc.get("bear") or {}, sc.get("base") or {}, sc.get("bull") or {}
+    hist_note = ("上市/样本不足1年，历史估值分位仅作观察，不可作为长期中枢"
+                 if a.get("history_short") else
+                 f"有 {a.get('history_days')} 个交易日历史估值样本，可在 cross 中作位置参考")
+    fcf = a.get("fcf")
+    fcf_line = ""
+    if fcf is not None:
+        if fcf < 0:
+            fcf_line = (f"\n- 最近期自由现金流 {fcf} 亿元（为负）：PE 锚仅作情景骨架，"
+                        "必须在 cross 中用 PB/PS/正常化盈利交叉验证，并说明资本开支与折旧压力")
+        else:
+            fcf_line = f"\n- 最近期自由现金流 {fcf} 亿元（为正，仍需核对可持续性）"
+    return f"""
+
+## 程序化成长情景锚（C7强制采用，程序按TTM利润与封顶收入增速计算）
+- 基准盈利：TTM归母净利 {a.get('ttm_net_profit')} 亿元（不用单季利润年化）；最近年度收入增速 {a.get('revenue_growth_raw')}%，封顶后用于推演 {a.get('revenue_growth_capped')}%（上限 {a.get('growth_cap')}%）
+- 情景规则（禁止自行更改）：
+  - bear：净利 {b.get('net_profit')} 亿（{b.get('profit_growth')}%）× PE {b.get('pe')} = {a.get('bearCap')} 亿
+  - base：净利 {ba.get('net_profit')} 亿（+{ba.get('profit_growth')}%）× PE {ba.get('pe')} = {a.get('baseCap')} 亿
+  - bull：净利 {bu.get('net_profit')} 亿（+{bu.get('profit_growth')}%）× PE {bu.get('pe')} = {a.get('bullCap')} 亿
+- 对应股价：fairLow={a.get('fairLow')} 元，基准中枢={a.get('fairMid')} 元，fairHigh={a.get('fairHigh')} 元{fcf_line}
+- 历史估值：{hist_note}
+- scenarios.main 必须按以上三个市值拆分并加总；不得把高增长线性外推，不得把终局故事或高倍数叠加进 base。若自由现金流为负/资本开支高/研发与补助影响大，必须在 cross 中用 PB、PS 或正常化盈利/扣非口径交叉验证，但不得更改上述情景骨架；区间宽度≥4x 须在 cross 或 note 解释原因。
+"""
+
+
+def apply_growth_anchors(data: dict, anchors: dict) -> list:
+    """将程序化 C7 成长锚写入 LLM 输出；按比例缩放 main 各分部并覆盖 caps。"""
+    notes = []
+    if not anchors or not isinstance(data, dict):
+        return notes
+    sc = data.get("scenarios")
+    if not isinstance(sc, dict):
+        return notes
+    new_caps = {"bearCap": anchors["bearCap"], "baseCap": anchors["baseCap"],
+                "bullCap": anchors["bullCap"]}
+    rows = sc.get("main")
+    if isinstance(rows, list) and rows:
+        def _ok(v):
+            return isinstance(v, (int, float))
+        non_total = [r for r in rows if isinstance(r, dict) and not r.get("total")]
+        if any(not all(_ok(r.get(k)) for k in ("bear", "base", "bull")) for r in non_total):
+            return notes
+        total_row = next((r for r in rows if isinstance(r, dict) and r.get("total")), None)
+        for field, row_key in (("bearCap", "bear"), ("baseCap", "base"), ("bullCap", "bull")):
+            new_val = new_caps[field]
+            if total_row and _ok(total_row.get(row_key)):
+                old_total = total_row[row_key]
+            else:
+                vals = [r.get(row_key) for r in non_total if _ok(r.get(row_key))]
+                old_total = sum(vals) if vals else None
+            if old_total and old_total > 0:
+                factor = new_val / old_total
+                for r in non_total:
+                    r[row_key] = round(r[row_key] * factor, 2)
+            if total_row is not None:
+                total_row[row_key] = new_val
+        for k, v in new_caps.items():
+            sc[k] = v
+        sc["anchor_note"] = (
+            f"程序化成长情景锚：TTM归母净利 {anchors.get('ttm_net_profit')} 亿；"
+            f"收入增速封顶 {anchors.get('revenue_growth_capped')}%；"
+            f"bear/base/bull PE={anchors['scenario']['bear']['pe']}/"
+            f"{anchors['scenario']['base']['pe']}/{anchors['scenario']['bull']['pe']}")
+        note = sc.get("note")
+        if isinstance(note, str) and "程序化成长情景锚" not in note:
+            sc["note"] = note + "；" + sc["anchor_note"]
+        notes.append(sc["anchor_note"])
+    else:
+        for k, v in new_caps.items():
+            sc[k] = v
+        notes.append("程序化成长情景锚已覆盖 caps")
+    return notes

@@ -117,6 +117,54 @@ def apply_author_buy_levels(data: dict, company_class: str = "") -> list:
     return notes
 
 
+def apply_peer_fields(data: dict, peer_data: list[dict], raw_data: dict) -> list:
+    """用底座实取行情确定性对齐 peers.names/pe/pb，避免 LLM 漏列同业或改写数值。
+
+    只覆盖结构化数组（names/pe/pb），保留模型写的 note/bullets 分析。
+    当底座有效样本不足（本股+至少 2 家同业）时保持 LLM 原值。
+    """
+    notes = []
+    try:
+        p = data.get("peers")
+        if not isinstance(p, dict):
+            return notes
+        q = (raw_data or {}).get("quote") or {}
+        self_name = str((raw_data or {}).get("name") or data.get("name") or "").strip()
+        names: list[str] = []
+        pes: list[float] = []
+        pbs: list[float] = []
+
+        def _num(v):
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                return None
+            f = float(v)
+            return f if f == f and abs(f) != float("inf") else None
+
+        pe0, pb0 = _num(q.get("pe_ttm")), _num(q.get("pb"))
+        if self_name and pe0 is not None and pb0 is not None:
+            names.append(self_name)
+            pes.append(round(pe0, 2))
+            pbs.append(round(pb0, 2))
+        for x in peer_data or []:
+            if not isinstance(x, dict):
+                continue
+            nm = str(x.get("name") or "").strip()
+            pe, pb = _num(x.get("pe_ttm")), _num(x.get("pb"))
+            if nm and pe is not None and pb is not None and nm != self_name:
+                names.append(nm)
+                pes.append(round(pe, 2))
+                pbs.append(round(pb, 2))
+        if len(names) < 3:
+            return notes
+        old = (p.get("names"), p.get("pe"), p.get("pb"))
+        if old != (names, pes, pbs):
+            p["names"], p["pe"], p["pb"] = names, pes, pbs
+            notes.append(f"peers 实取对齐: {len(names)} 家（本股+{len(names)-1}同业）")
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"同业字段对齐异常: {e}")
+    return notes
+
+
 class ValuationEngine:
     """单股估值引擎"""
 
@@ -407,6 +455,7 @@ class ValuationEngine:
             data_context = prep.get("data_context", "")
             web_context = prep.get("web_context", "")
             peers_context = prep.get("peers_context", "")
+            peer_data = prep.get("peer_data") or []
             name = prep.get("name", "")
             logger.info(f"[{code}] 复用底座缓存（跳过 Step 1~3），直接重跑 LLM")
         else:
@@ -456,6 +505,7 @@ class ValuationEngine:
                     "data_context": data_context,
                     "web_context": web_context,
                     "peers_context": peers_context,
+                    "peer_data": peer_data,
                     "name": name,
                 })
             return False, {}, [msg]
@@ -489,6 +539,20 @@ class ValuationEngine:
                                 f"(周期位置 {cycle_anchors['cycle_position']})")
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"[{code}] 周期PB锚计算失败: {e}")
+
+        # C7 成长/终局：程序化成长情景锚（TTM 利润 + 封顶收入增速），消除情景漂移
+        growth_anchors = {}
+        if company_class == "C7_growth_endgame":
+            try:
+                from .anchors import compute_growth_anchors, format_growth_anchor_directive
+                growth_anchors = compute_growth_anchors(raw_data)
+                if growth_anchors:
+                    method_directives = (method_directives or "") + format_growth_anchor_directive(growth_anchors)
+                    logger.info(f"[{code}] 程序化成长锚: cap {growth_anchors['bearCap']}/"
+                                f"{growth_anchors['baseCap']}/{growth_anchors['bullCap']} "
+                                f"(收入增速封顶 {growth_anchors['revenue_growth_capped']}%)")
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"[{code}] 成长锚计算失败: {e}")
 
         # 动态加载分析方法论文档
         reference_supplement = load_reference_supplement(data_context)
@@ -536,12 +600,23 @@ class ValuationEngine:
                             logger.info(f"[{code}] 周期锚校准: {_anotes[0]}")
                     except Exception as e:  # noqa: BLE001
                         logger.debug(f"[{code}] 周期锚写入失败: {e}")
+                if growth_anchors:
+                    try:
+                        from .anchors import apply_growth_anchors
+                        _gnotes = apply_growth_anchors(valuation_data, growth_anchors)
+                        if _gnotes:
+                            logger.info(f"[{code}] 成长锚校准: {_gnotes[0]}")
+                    except Exception as e:  # noqa: BLE001
+                        logger.debug(f"[{code}] 成长锚写入失败: {e}")
                 _autofix = self._prevalidate_fix(valuation_data, code)
                 if _autofix:
                     logger.info(f"[{code}] 预校正: " + "; ".join(_autofix[:3]))
                 _author_fix = apply_author_buy_levels(valuation_data, company_class)
                 if _author_fix:
                     logger.info(f"[{code}] 买点纪律: " + "; ".join(_author_fix[:2]))
+                _peer_fix = apply_peer_fields(valuation_data, peer_data, raw_data)
+                if _peer_fix:
+                    logger.info(f"[{code}] 同业字段: " + "; ".join(_peer_fix[:2]))
 
             # Step 5: 校验
             logger.info(f"[{code}] Step 5: 质量校验...")
@@ -587,6 +662,7 @@ class ValuationEngine:
                     "data_context": data_context,
                     "web_context": web_context,
                     "peers_context": peers_context,
+                    "peer_data": peer_data,
                     "name": name,
                 })
             return False, valuation_data or {}, errors
@@ -644,6 +720,7 @@ class ValuationEngine:
                 "data_context": data_context,
                 "web_context": web_context,
                 "peers_context": peers_context,
+                "peer_data": peer_data,
                 "name": name,
             })
         return True, valuation_data, []
