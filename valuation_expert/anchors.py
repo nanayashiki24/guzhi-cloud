@@ -177,14 +177,18 @@ def apply_cycle_pb_anchors(data: dict, anchors: dict) -> list:
     return notes
 
 
-def _recent_revenue_growth(fin: dict) -> Optional[float]:
-    """最近期营业收入同比增速（%）；优先用最新累计报告期 revenue_yoy，退化用年报。"""
+def _growth_evidence(raw_data: dict) -> list[dict]:
+    """收集公司自身的增长证据：最新累计收入同比、公司收入指引中值、最近年报收入同比。"""
+    ev: list[dict] = []
+    fin = raw_data.get("finance") or {}
     income = [x for x in (fin.get("income") or []) if isinstance(x, dict)]
     income.sort(key=lambda x: str(x.get("period") or ""), reverse=True)
     for row in income:
         y = _f(row.get("revenue_yoy"))
         if y is not None:
-            return y
+            ev.append({"source": "最新累计收入同比", "value": round(y, 2),
+                       "period": str(row.get("period") or "")[:10]})
+            break
     annual = []
     for a in fin.get("annual") or []:
         if not isinstance(a, dict):
@@ -193,21 +197,49 @@ def _recent_revenue_growth(fin: dict) -> Optional[float]:
         if p.endswith("12-31"):
             annual.append(a)
     annual.sort(key=lambda x: str(x.get("period") or ""), reverse=True)
-    if len(annual) < 2:
-        return None
-    r0, r1 = _f(annual[0].get("revenue")), _f(annual[1].get("revenue"))
-    if r0 is None or r1 is None or r0 <= 0 or r1 <= 0:
-        return None
-    return (r0 / r1 - 1.0) * 100.0
+    if len(annual) >= 2:
+        r0, r1 = _f(annual[0].get("revenue")), _f(annual[1].get("revenue"))
+        if r0 is not None and r1 is not None and r0 > 0 and r1 > 0:
+            ev.append({"source": "最近年报收入同比", "value": round((r0 / r1 - 1.0) * 100.0, 2),
+                       "period": str(annual[0].get("period") or "")[:10]})
+    # 公司公告的收入指引（非卖方一致预期）
+    best = None
+    for x in raw_data.get("forecast") or []:
+        if not isinstance(x, dict) or "营业收入" not in str(x.get("finance") or ""):
+            continue
+        lo, hi = _f(x.get("yoy_lower")), _f(x.get("yoy_upper"))
+        if lo is None and hi is None:
+            continue
+        mid = (lo + hi) / 2.0 if (lo is not None and hi is not None) else (lo if lo is not None else hi)
+        key = str(x.get("notice_date") or x.get("report_date") or "")
+        if best is None or key > best[0]:
+            best = (key, mid)
+    if best is not None:
+        ev.append({"source": "公司收入指引中值", "value": round(best[1], 2)})
+    return ev
 
 
-def compute_growth_anchors(raw_data: dict) -> dict:
+def _peer_revenue_growth_median(peer_data: list[dict] | None) -> Optional[float]:
+    vals = []
+    for p in peer_data or []:
+        if not isinstance(p, dict):
+            continue
+        fin = p.get("financial") if isinstance(p.get("financial"), dict) else {}
+        v = _f(fin.get("revenue_yoy"))
+        if v is not None:
+            vals.append(v)
+    return round(statistics.median(vals), 2) if vals else None
+
+
+def compute_growth_anchors(raw_data: dict, peer_data: list[dict] | None = None) -> dict:
     """从底座 raw_data 计算 C7 成长/终局情景锚（确定性、可复现）。
 
     规则与作者语料一致：
     - 用 TTM 归母净利作为基准盈利，不用单季低基数年化；
-    - 用最新累计报告期收入同比（缺失才用最近年报），封顶 60% 后再映射到盈利增速与 PE 倍数，
-      避免用陈旧年报增速或把高增长线性外推；
+    - 增速不设统一的行业上限：取“最新累计收入同比 / 公司收入指引中值 / 最近年报收入同比”
+      的中位数作为公司自身增长证据，避免单一低基数或一次性数据失真；
+    - 仅保留 100% 的异常值保护（防 0→1 极低基数把增速推到失真的量级），不是行业规律判断；
+    - 同业收入增速中位数只作行业参照并在 cross 要求解释差异，不机械压低公司自身增速；
     - bear 为增长失速/杀估值，base 为温和可持续增长，bull 为成长兑现上限；
     - 该锚只冻结情景骨架，FCF/资本开支/研发等仍需在 cross 中交叉验证。
     """
@@ -229,9 +261,12 @@ def compute_growth_anchors(raw_data: dict) -> dict:
         shares = _f(quote.get("total_shares"))
         if not shares or shares <= 0:
             return {}
-        raw_g = _recent_revenue_growth(fin)
-        growth_cap = 60.0
-        g = max(0.0, min(growth_cap, raw_g if raw_g is not None else 20.0))
+        evidence = _growth_evidence(raw_data)
+        vals = [e["value"] for e in evidence if _f(e.get("value")) is not None]
+        raw_g = statistics.median(vals) if vals else None
+        guard = 100.0
+        g = max(0.0, min(guard, raw_g if raw_g is not None else 20.0))
+        peer_g = _peer_revenue_growth_median(peer_data)
 
         bear_p = p * 0.85
         bear_pe = 30.0 + 0.2 * g
@@ -251,9 +286,11 @@ def compute_growth_anchors(raw_data: dict) -> dict:
         return {
             "company_class": "C7_growth_endgame",
             "ttm_net_profit": round(p, 4),
+            "growth_evidence": evidence,
             "revenue_growth_raw": round(raw_g, 2) if raw_g is not None else None,
             "revenue_growth_capped": round(g, 2),
-            "growth_cap": growth_cap,
+            "growth_guard": guard,
+            "peer_revenue_growth_median": peer_g,
             "ttm_revenue": _f(ttm.get("revenue")),
             "fcf": _f((fin.get("cashflow") or [{}])[0].get("fcf")) if fin.get("cashflow") else None,
             "scenario": {
@@ -292,10 +329,21 @@ def format_growth_anchor_directive(a: dict) -> str:
                         "必须在 cross 中用 PB/PS/正常化盈利交叉验证，并说明资本开支与折旧压力")
         else:
             fcf_line = f"\n- 最近期自由现金流 {fcf} 亿元（为正，仍需核对可持续性）"
+    ev = a.get("growth_evidence") or []
+    ev_text = "；".join(
+        f"{e.get('source')}{('(' + str(e.get('period')) + ')') if e.get('period') else ''} {e.get('value')}%"
+        for e in ev) or "缺失"
+    peer_g = a.get("peer_revenue_growth_median")
+    if peer_g is None:
+        peer_line = "\n- 同业收入增速：无有效同业样本，需在 gaps 说明"
+    else:
+        peer_line = (f"\n- 同业收入增速中位数 {peer_g}%（非本股）；若公司增速显著高于同业，"
+                     "必须在 cross 解释细分行业/产品/阶段差异，不能仅凭赛道叙事维持高增速")
     return f"""
 
-## 程序化成长情景锚（C7强制采用，程序按TTM利润与封顶收入增速计算）
-- 基准盈利：TTM归母净利 {a.get('ttm_net_profit')} 亿元（不用单季利润年化）；最近年度收入增速 {a.get('revenue_growth_raw')}%，封顶后用于推演 {a.get('revenue_growth_capped')}%（上限 {a.get('growth_cap')}%）
+## 程序化成长情景锚（C7强制采用，程序按公司增长证据与TTM利润计算）
+- 基准盈利：TTM归母净利 {a.get('ttm_net_profit')} 亿元（不用单季利润年化）
+- 增长证据（取中位数，不设统一行业增速上限）：{ev_text} → 采用 {a.get('revenue_growth_capped')}%（仅设 {a.get('growth_guard')}% 低基数异常保护；该保护不是行业增速判断）{peer_line}
 - 情景规则（禁止自行更改）：
   - bear：净利 {b.get('net_profit')} 亿（{b.get('profit_growth')}%）× PE {b.get('pe')} = {a.get('bearCap')} 亿
   - base：净利 {ba.get('net_profit')} 亿（+{ba.get('profit_growth')}%）× PE {ba.get('pe')} = {a.get('baseCap')} 亿
@@ -341,7 +389,8 @@ def apply_growth_anchors(data: dict, anchors: dict) -> list:
             sc[k] = v
         sc["anchor_note"] = (
             f"程序化成长情景锚：TTM归母净利 {anchors.get('ttm_net_profit')} 亿；"
-            f"收入增速封顶 {anchors.get('revenue_growth_capped')}%；"
+            f"增长证据中位数 {anchors.get('revenue_growth_raw')}% → 采用 {anchors.get('revenue_growth_capped')}%"
+            f"（异常保护 {anchors.get('growth_guard')}%）；"
             f"bear/base/bull PE={anchors['scenario']['bear']['pe']}/"
             f"{anchors['scenario']['base']['pe']}/{anchors['scenario']['bull']['pe']}")
         note = sc.get("note")

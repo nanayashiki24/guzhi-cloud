@@ -229,9 +229,12 @@ def test_growth_anchors_deterministic_and_apply():
             "cashflow": [{"fcf": 0.924}],
         },
         "quote": {"total_shares": 4.0446434, "price": 696.42},
+        "forecast": [{"notice_date": "2026-08-14", "report_date": "2026-06-30",
+                      "finance": "营业收入", "yoy_lower": 35.62, "yoy_upper": 45.41}],
     }
     a = compute_growth_anchors(raw)
     assert a["revenue_growth_capped"] == 55.71
+    assert len(a["growth_evidence"]) == 3
     assert abs(a["scenario"]["base"]["profit_growth"] - 32.28) < 0.03
     assert abs(a["scenario"]["base"]["pe"] - 62.28) < 0.03
     assert a["bearCap"] < a["baseCap"] < a["bullCap"]

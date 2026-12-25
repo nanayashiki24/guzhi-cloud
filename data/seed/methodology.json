@@ -489,7 +489,7 @@
     "C6_sotp_mixed"
   ],
   "priority_note": "C8>C2>C1 前置：银行金融类行业词判定最客观；高负债次之；周期价格型再次。C2>C1 前置：高负债判定最客观（数字阈值）且胜率最高；C6 兜底（任何公司都可用SOTP验证）",
-  "methodology_version": "1.8-growth-current-growth-2026-12",
+  "methodology_version": "1.9-growth-evidence-2026-12",
   "changelog": [
     {
       "version": "1.1-corpus-2026-12",
@@ -530,6 +530,11 @@
       "version": "1.8-growth-current-growth-2026-12",
       "date": "2026-12-25",
       "note": "C7成长锚改用最新累计报告期收入同比(revenue_yoy)，封顶上限由40%调到60%，避免用陈旧年报增速过度压制；同步更新宇树科技/中芯国际验证"
+    },
+    {
+      "version": "1.9-growth-evidence-2026-12",
+      "date": "2026-12-25",
+      "note": "取消C7统一增速上限（原40%/60%为工程护栏）：改用最新累计收入同比、公司收入指引中值、年报收入同比的中位数；仅保留100%低基数异常保护；同业收入增速仅作行业参照并要求解释差异"
     }
   ]
 }

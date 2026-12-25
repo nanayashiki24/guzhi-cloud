@@ -545,7 +545,7 @@ class ValuationEngine:
         if company_class == "C7_growth_endgame":
             try:
                 from .anchors import compute_growth_anchors, format_growth_anchor_directive
-                growth_anchors = compute_growth_anchors(raw_data)
+                growth_anchors = compute_growth_anchors(raw_data, peer_data=peer_data)
                 if growth_anchors:
                     method_directives = (method_directives or "") + format_growth_anchor_directive(growth_anchors)
                     logger.info(f"[{code}] 程序化成长锚: cap {growth_anchors['bearCap']}/"
