@@ -113,3 +113,18 @@ def test_auth_does_not_try_fallback(monkeypatch):
     with pytest.raises(b.CircuitOpen):
         cli.chat("s", "u")
     assert calls == ["m1"]
+
+
+def test_openai_sdk_internal_retries_disabled(monkeypatch):
+    import valuation_expert.llm_client as m
+    captured = {}
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(m, "OpenAI", FakeOpenAI)
+    cli = _cli(max_retries=3)
+    cli._make_client()
+    assert captured["max_retries"] == 0
+    assert captured["base_url"] == "https://example.invalid/v1"
