@@ -71,7 +71,8 @@ def fetch_balance(code: str, market: str, num_periods: int = 6,
             "reportName": report,
             "columns": cols,
             "filter": f'(SECUCODE="{secucode(code, market)}")',
-            "pageSize": max(num_periods + 20, 24),
+            # 拉取更多历史行供近10年年度趋势使用；输出 income/quarterly 仍取最近 num_periods 期
+        "pageSize": max(num_periods * 12, 80),
             "pageNumber": 1,
             "sortColumns": "REPORT_DATE",
             "sortTypes": "-1",
@@ -113,7 +114,7 @@ def fetch_finance(code: str, market: str, num_periods: int = 6,
         "reportName": REPORT,
         "columns": COLUMNS,
         "filter": f'(SECUCODE="{secucode(code, market)}")',
-        "pageSize": max(num_periods + 20, 24),
+        "pageSize": max(num_periods * 12, 80),
         "pageNumber": 1,
         "sortColumns": "REPORT_DATE",
         "sortTypes": "-1",
@@ -194,7 +195,7 @@ def fetch_finance(code: str, market: str, num_periods: int = 6,
             "source": "public_finance",
         })
 
-    # ---- 年度历史（近 5 个完整年度，供自建基准情景用，不依赖卖方预测）----
+    # ---- 年度历史（近 10 个完整年度，供自建基准情景/周期分位用，不依赖卖方预测）----
     annual = []
     seen_annual = set()
     for r in data:
@@ -218,7 +219,7 @@ def fetch_finance(code: str, market: str, num_periods: int = 6,
             "eps": safe_float(r.get("EPSJB")),
             "source": "public_finance",
         })
-        if len(annual) >= 5:
+        if len(annual) >= 10:
             break
 
     # ---- 单季运行率（累计报表差分；季报是年内累计口径）----

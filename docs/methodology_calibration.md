@@ -28,3 +28,13 @@
 - 买点体系对齐原作者 M3：`midPoint = watchLine = baseCap / 总股本`；`buyZone = midPoint × 0.7（周期/高负债/产能/事件/成长）` 或 `× 0.9（分红稳定/银行/平台混合/通用）`，且不低于 `fairLow`；`_prevalidate_fix` 之后用 `apply_author_buy_levels` 对齐，并新增对应单测。
 - 参考文档抽取逻辑修复：保留“核心目标→建议骨架”之间的全部章节（包含同业比较的跨财年/TTM 对齐），之后单独保留“避坑”；优先加载作者总纲。
 - `methodology.json` 新增 M6（好公司≠好股票）、M7（卖出三原则）、M8（能力圈/可验证性），版本 `1.2-author-levels-2026-12`。
+
+
+## 2026-12-25：补齐历史估值分位与宏观利率数据
+
+- 复用现有 `finance_api_url` 公开接口：
+  - `RPT_VALUEANALYSIS_DET`：日频历史 PE_TTM/PB_MRQ/PS_TTM，计算当前估值在历史区间（约 2018 年至今）中的分位、中位数、P10/P90 和区间。
+  - `RPTA_WEB_TREASURYYIELD`：中国 10 年期国债收益率（字段 `EMM00166466`，按历史日期核对过口径）。
+  - `RPT_F10_FINANCE_MAINFINADATA`：年度历史从近 5 年扩展到近 10 年。
+- `format_data_context()` 输出【历史估值分位】【宏观利率】区块；提示词要求 C1/C4/C7 优先引用真实历史分位与当前国债收益率，不编造历史、不沿用案例旧值。
+- 数据获取仍复用现有 `GUZHI_ENDPOINTS_JSON` 中的 `finance_api_url`，不新增私有地址或密钥。

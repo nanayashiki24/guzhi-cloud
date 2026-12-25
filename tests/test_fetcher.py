@@ -41,3 +41,31 @@ def test_validate_core_data_gate():
     bad = {"quote": {"price": 0}, "finance": {"income": [{}]}, "profile": {"industry": ""}}
     errs = ff.validate_core_data(bad)
     assert len(errs) == 3
+
+
+def test_valuation_history_stats():
+    from valuation_expert.data_sources.valuation_history import _stats
+    s = _stats([1, 2, 3, 4, 5], 3)
+    assert s["current"] == 3.0 and s["median"] == 3.0
+    assert s["min"] == 1.0 and s["max"] == 5.0
+    assert s["percentile"] == 60.0
+    assert _stats([-1, 0, None], -1) == {}
+
+
+def test_format_context_includes_history_and_macro():
+    ff = _ff()
+    data = {
+        "code": "000001", "name": "测试", "quote": {}, "profile": {},
+        "finance": {}, "dividend": [], "segments": [], "forecast": [],
+        "valuation_history": {
+            "period_start": "2018-01-02", "period_end": "2026-12-24",
+            "trading_days": 2179,
+            "pe_ttm": {"current": 10.95, "median": 16.97, "p10": 10.41, "p90": 23.84,
+                       "min": 8.88, "max": 44.96, "percentile": 14.9},
+        },
+        "macro": {"yield_10y": 1.5367, "date": "2026-12-24"},
+    }
+    txt = ff.format_data_context(data)
+    assert "【历史估值分位】" in txt
+    assert "当前分位 14.9%" in txt
+    assert "中国10年期国债收益率: 1.5367%" in txt

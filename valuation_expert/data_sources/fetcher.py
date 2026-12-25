@@ -29,6 +29,7 @@ from .f9 import fetch_segments
 from .finance import fetch_finance, fetch_forecast
 from .profile import fetch_profile
 from .quote import QuoteClient
+from .valuation_history import fetch_valuation_history, fetch_bond_yield
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +226,8 @@ class DataFetcher:
             "dividend": [],
             "segments": [],
             "forecast": [],
+            "valuation_history": {},
+            "macro": {},
         }
 
         # 六个数据源相互独立：并行拉取（每个任务独立 session，避免 Session 线程安全问题）
@@ -240,13 +243,16 @@ class DataFetcher:
             "dividend": lambda: fetch_dividend(code, session=_sess()),
             "segments": lambda: fetch_segments(code),
             "forecast": lambda: fetch_forecast(code, market, session=_sess()),
+            "valuation_history": lambda: fetch_valuation_history(code, market, _sess()),
+            "macro": lambda: fetch_bond_yield(_sess()),
         }
         defaults = {"quote": {}, "profile": {}, "finance": {},
-                    "dividend": [], "segments": [], "forecast": []}
+                    "dividend": [], "segments": [], "forecast": [],
+                    "valuation_history": {}, "macro": {}}
         fetch_errors: dict = {}
         import time
         deadline = time.time() + 45
-        ex = ThreadPoolExecutor(max_workers=6)
+        ex = ThreadPoolExecutor(max_workers=8)
         try:
             futs = {k: ex.submit(fn) for k, fn in tasks.items()}
             for k, fut in futs.items():
@@ -449,4 +455,29 @@ class DataFetcher:
             lines.append("  (无分红记录或获取失败)")
         lines.append("")
 
+        # 历史估值分位（公开估值分析接口，通常可回溯至 2018 年）
+        hist = data.get("valuation_history") or {}
+        if hist:
+            lines.append("【历史估值分位】")
+            lines.append(f"  样本区间: {hist.get('period_start', '?')} ~ {hist.get('period_end', '?')} "
+                         f"（{hist.get('trading_days', '?')} 个交易日，来源: 公开估值分析数据）")
+            for label, key in (("PE(TTM)", "pe_ttm"), ("PB(MRQ)", "pb_mrq"), ("PS(TTM)", "ps_ttm")):
+                h = hist.get(key) or {}
+                if not h:
+                    continue
+                pct = h.get("percentile")
+                pct_s = f"，当前分位 {pct}%" if pct is not None else ""
+                lines.append(
+                    f"  {label}: 当前 {h.get('current', '?')}，历史中位数 {h.get('median', '?')}，"
+                    f"P10 {h.get('p10', '?')}/P90 {h.get('p90', '?')}，"
+                    f"区间 {h.get('min', '?')} ~ {h.get('max', '?')}{pct_s}")
+            lines.append("")
+
+        # 宏观利率（C4 类债锚必需）
+        macro = data.get("macro") or {}
+        if macro:
+            lines.append("【宏观利率】")
+            lines.append(f"  中国10年期国债收益率: {macro.get('yield_10y', '?')}% "
+                         f"（日期 {macro.get('date', '?')}，来源: 公开宏观数据）")
+            lines.append("")
         return "\n".join(lines)
