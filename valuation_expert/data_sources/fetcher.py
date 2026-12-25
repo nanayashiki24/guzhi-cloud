@@ -435,7 +435,7 @@ class DataFetcher:
             if segments[0].get("period"):
                 lines.append(f"    (数据报告期: {segments[0]['period']})")
         else:
-            lines.append("  (主营构成数据获取失败，请基于行业常识和财务报表推算各分部)")
+            lines.append("  (主营构成数据获取失败：不得基于行业常识编造分部数字；请在 gaps 中标注分部数据缺失，segments 按可验证信息列示或说明缺失)")
         lines.append("")
 
         # 分红
