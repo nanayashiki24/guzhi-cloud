@@ -69,3 +69,18 @@ def test_format_context_includes_history_and_macro():
     assert "【历史估值分位】" in txt
     assert "当前分位 14.9%" in txt
     assert "中国10年期国债收益率: 1.5367%" in txt
+
+
+def test_format_context_includes_market_implied():
+    ff = _ff()
+    data = {
+        "code": "000001", "name": "测试",
+        "quote": {"price": 100.0, "market_cap": 1000.0, "total_shares": 10.0},
+        "profile": {}, "finance": {"ttm": {"net_profit": 10.0, "revenue": 100.0}},
+        "dividend": [], "segments": [], "forecast": [],
+    }
+    txt = ff.format_data_context(data)
+    assert "【现价隐含要求" in txt
+    assert "30x PE → 需要归母净利 33.33 亿" in txt
+    assert "需要营收 333.33 亿" in txt
+    assert "仅作概率推演" in txt

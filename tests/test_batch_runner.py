@@ -236,7 +236,8 @@ def test_growth_anchors_deterministic_and_apply():
     assert a["revenue_growth_capped"] == 55.71
     assert len(a["growth_evidence"]) == 3
     assert a["market_implied"]["cases"][1]["pe"] == 50
-    assert abs(a["market_implied"]["cases"][1]["required_np"] - 2816.7 / 50) < 0.02
+    assert abs(a["market_implied"]["cases"][1]["requiredNetProfit"] - 2816.7 / 50) < 0.02
+    assert a["market_implied"]["available"] is True
     assert a["anchor_multiples"]["base_ttm_pe"] > 0
     from valuation_expert.anchors import format_growth_anchor_directive
     directive = format_growth_anchor_directive(a)

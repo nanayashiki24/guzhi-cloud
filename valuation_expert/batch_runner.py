@@ -668,6 +668,14 @@ class ValuationEngine:
             return False, valuation_data or {}, errors
 
         normalize_data_timestamp(valuation_data, code)
+        # 现价隐含要求（作者寒武纪式反向推导）：程序确定性写入，供网页表格与API使用
+        try:
+            from .anchors import compute_market_implied
+            _mi = compute_market_implied(raw_data)
+            if _mi:
+                valuation_data["marketImplied"] = _mi
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[{code}] 现价隐含要求计算失败: {e}")
         # 2026-11-08 产出层数据缺失保护：行情拿不到时，快照价/市值/PB 会是 0
         # 或空，但模型和前端都不会提示（实测 301392/000061 落盘出现"现价 0"）。
         # 这里不依赖模型是否听话，直接补一条 gaps 记录，并在 snapshot.note 打标，

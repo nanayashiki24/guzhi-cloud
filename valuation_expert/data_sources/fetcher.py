@@ -522,4 +522,25 @@ class DataFetcher:
             lines.append(f"  中国10年期国债收益率: {macro.get('yield_10y', '?')}% "
                          f"（日期 {macro.get('date', '?')}，来源: 公开宏观数据）")
             lines.append("")
+
+        # 现价隐含要求（反向推导，作者寒武纪式；只作概率推演）
+        try:
+            from ..anchors import compute_market_implied
+            mi = compute_market_implied(data)
+            if mi:
+                lines.append("【现价隐含要求（反向推导，仅作概率推演，不是预测）】")
+                lines.append(
+                    f"  现价 {mi.get('price', '?')} 元、市值 {mi.get('marketCap', '?')} 亿；"
+                    f"TTM 归母净利 {mi.get('ttmNetProfit', '?')} 亿、TTM 营收 {mi.get('ttmRevenue', '?')} 亿、"
+                    f"TTM 净利率 {mi.get('ttmNetMargin', '?')}%")
+                if mi.get("available"):
+                    for c in mi.get("cases") or []:
+                        lines.append(
+                            f"  {c.get('pe')}x PE → 需要归母净利 {c.get('requiredNetProfit')} 亿、"
+                            f"需要营收 {c.get('requiredRevenue')} 亿（TTM 营收的 {c.get('revenueMultiple')} 倍）")
+                lines.append(f"  说明：{mi.get('note') or '仅作概率推演'}。分析时须结合公司指引、分部、产能/客户与行业阶段"
+                             "判断能否落地；要区分线性外推与指数级/非线性变化，没有证据的写入 gaps。")
+                lines.append("")
+        except Exception:
+            pass
         return "\n".join(lines)

@@ -231,6 +231,60 @@ def _peer_revenue_growth_median(peer_data: list[dict] | None) -> Optional[float]
     return round(statistics.median(vals), 2) if vals else None
 
 
+def compute_market_implied(raw_data: dict) -> dict:
+    """现价隐含要求（作者寒武纪式反向推导，输出给页面/LLM，仅作概率推演）。
+
+    现价市值 ÷ 参考 PE(30/50/70x) → 所需归母净利 → ÷ TTM 净利率 → 所需营收，
+    并与 TTM 营收比较倍数。TTM 亏损/数据缺失时只返回说明，不编造。
+    """
+    try:
+        fin = raw_data.get("finance") or {}
+        ttm = fin.get("ttm") or {}
+        q = raw_data.get("quote") or {}
+        p = _f(ttm.get("net_profit"))
+        rev = _f(ttm.get("revenue"))
+        price = _f(q.get("price"))
+        shares = _f(q.get("total_shares"))
+        mcap = _f(q.get("market_cap"))
+        if (not mcap or mcap <= 0) and price and shares and price > 0 and shares > 0:
+            mcap = price * shares
+        if not mcap or mcap <= 0:
+            return {}
+        out = {
+            "price": round(price, 2) if price else None,
+            "marketCap": round(mcap, 2),
+            "ttmNetProfit": round(p, 2) if p is not None else None,
+            "ttmRevenue": round(rev, 2) if rev is not None else None,
+            "ttmNetMargin": None,
+            "currentPe": round(mcap / p, 1) if (p is not None and p > 0) else None,
+            "currentPs": round(mcap / rev, 1) if (rev is not None and rev > 0) else None,
+            "cases": [],
+            "available": False,
+            "note": "",
+        }
+        if p is not None and p > 0 and rev is not None and rev > 0:
+            margin = p / rev
+            out["ttmNetMargin"] = round(margin * 100.0, 2)
+            for pe_ref in (30, 50, 70):
+                req_np = mcap / pe_ref
+                req_rev = req_np / margin
+                out["cases"].append({
+                    "pe": pe_ref,
+                    "requiredNetProfit": round(req_np, 2),
+                    "requiredRevenue": round(req_rev, 2),
+                    "revenueMultiple": round(req_rev / rev, 2),
+                })
+            out["available"] = True
+            out["note"] = ("按 TTM 净利率不变反推，仅作概率推演，不是预测、目标价或估值结论；"
+                           "需结合公司指引、分部/产能/客户与行业阶段判断能否兑现。")
+        else:
+            out["note"] = ("TTM 归母净利或营收缺失/为负，无法按 PE×净利率反推营收要求；"
+                           "请用 PS/PB 或正常化盈利另行分析。")
+        return out
+    except Exception:
+        return {}
+
+
 def compute_growth_anchors(raw_data: dict, peer_data: list[dict] | None = None) -> dict:
     """从底座 raw_data 计算 C7 成长/终局情景锚（确定性、可复现）。
 
@@ -283,30 +337,8 @@ def compute_growth_anchors(raw_data: dict, peer_data: list[dict] | None = None) 
         if not (0 < bear_cap < base_cap < bull_cap):
             return {}
         # 作者寒武纪式反向推导：现价市值 ÷ 参考PE → 所需净利 → ÷ TTM 净利率 → 所需营收
-        market_implied = {}
+        market_implied = compute_market_implied(raw_data)
         ttm_rev = _f(ttm.get("revenue"))
-        mcap = _f(quote.get("market_cap"))
-        price = _f(quote.get("price"))
-        if mcap and mcap > 0 and ttm_rev and ttm_rev > 0 and p > 0:
-            margin = p / ttm_rev
-            cases = []
-            for pe_ref in (30, 50, 70):
-                req_np = mcap / pe_ref
-                req_rev = req_np / margin
-                cases.append({
-                    "pe": pe_ref,
-                    "required_np": round(req_np, 2),
-                    "required_revenue": round(req_rev, 2),
-                    "revenue_multiple": round(req_rev / ttm_rev, 2),
-                })
-            market_implied = {
-                "price": round(price, 2) if price else None,
-                "market_cap": round(mcap, 2),
-                "ttm_revenue": round(ttm_rev, 2),
-                "ttm_net_profit": round(p, 2),
-                "ttm_net_margin": round(margin * 100.0, 2),
-                "cases": cases,
-            }
         vh = raw_data.get("valuation_history") or {}
         anchor_multiples = {
             "bear_ttm_pe": round(bear_cap / p, 1),
@@ -378,11 +410,11 @@ def format_growth_anchor_directive(a: dict) -> str:
     implied_line = ""
     if mi.get("cases"):
         cases = "；".join(
-            f"{c.get('pe')}x → 需净利 {c.get('required_np')} 亿 / 所需营收 {c.get('required_revenue')} 亿（TTM 营收的 {c.get('revenue_multiple')} 倍）"
+            f"{c.get('pe')}x → 需净利 {c.get('requiredNetProfit')} 亿 / 所需营收 {c.get('requiredRevenue')} 亿（TTM 营收的 {c.get('revenueMultiple')} 倍）"
             for c in mi.get("cases") or [])
         implied_line = (
-            f"\n- 现价反向推导（作者寒武纪式，仅作概率推演）：现价 {mi.get('price')} 元、市值 {mi.get('market_cap')} 亿，"
-            f"TTM 净利率 {mi.get('ttm_net_margin')}%；{cases}。请在 cross 评估 2-3 年实现概率并标注“推演/靠猜”， "
+            f"\n- 现价反向推导（作者寒武纪式，仅作概率推演）：现价 {mi.get('price')} 元、市值 {mi.get('marketCap')} 亿，"
+            f"TTM 净利率 {mi.get('ttmNetMargin')}%；{cases}。请在 cross 评估 2-3 年实现概率并标注“推演/靠猜”， "
             "不得把现价隐含预期写成事实或 base。")
     am = a.get("anchor_multiples") or {}
     multiples_line = ""
@@ -456,8 +488,8 @@ def apply_growth_anchors(data: dict, anchors: dict) -> list:
             entry = {"name": "现价反向推导（作者寒武纪式，概率推演/靠猜）"}
             for key, c in zip(("bear", "base", "bull"), cases[:3]):
                 entry[key] = (
-                    f"{c.get('pe')}x PE：需归母净利 {c.get('required_np')} 亿、"
-                    f"所需营收 {c.get('required_revenue')} 亿（TTM 营收的 {c.get('revenue_multiple')} 倍）；"
+                    f"{c.get('pe')}x PE：需归母净利 {c.get('requiredNetProfit')} 亿、"
+                    f"所需营收 {c.get('requiredRevenue')} 亿（TTM 营收的 {c.get('revenueMultiple')} 倍）；"
                     "与当前营收/增速和2-3年可实现性对照，仅概率推演，不是事实或基准")
             cross.append(entry)
         notes.append(sc["anchor_note"])

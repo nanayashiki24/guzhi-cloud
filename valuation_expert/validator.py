@@ -119,6 +119,22 @@ class Validator:
         if mp is not None and not isinstance(mp, str):
             result.add_error(f"marketPricing 必须是字符串模板，当前类型: {type(mp).__name__}")
 
+        # 4b. marketImplied（程序写入，可选）结构检查
+        mi = obj.get("marketImplied")
+        if mi is not None:
+            if not isinstance(mi, dict):
+                result.add_error(f"marketImplied 必须是对象，当前类型: {type(mi).__name__}")
+            elif mi.get("available"):
+                cases = mi.get("cases")
+                if not isinstance(cases, list) or len(cases) < 3:
+                    result.add_error("marketImplied.available=True 时 cases 至少需要 3 档")
+                else:
+                    for idx, c in enumerate(cases):
+                        if not isinstance(c, dict) or not all(
+                                isinstance(c.get(k), (int, float))
+                                for k in ("pe", "requiredNetProfit", "requiredRevenue", "revenueMultiple")):
+                            result.add_error(f"marketImplied.cases[{idx}] 数值字段不完整")
+
         # 5. buyLine 字段长度检查
         bl = obj.get("buyLine", {})
         if isinstance(bl, dict):

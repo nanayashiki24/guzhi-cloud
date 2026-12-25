@@ -162,7 +162,9 @@
       </section>
 
       <section class="section">
-        <h2>五、市场现在定价了什么？</h2>
+        <h2>五、现价隐含的要求是什么？</h2>
+        <p class="small" id="impliedNote"></p>
+        <div class="table-scroll" id="impliedWrap"><table><thead><tr><th>参考 PE</th><th>需要归母净利</th><th>需要营收</th><th>相当于 TTM 营收</th></tr></thead><tbody id="tblImplied"></tbody></table></div>
         <p id="marketPricing"></p>
         <div class="callout"><strong>估值专家称重：</strong><span id="weighing">—</span></div>
         <div class="table-scroll"><table><thead><tr><th>触发器</th><th>证实阈值</th><th>证伪阈值</th><th>动作</th></tr></thead><tbody id="tblTrig"></tbody></table></div>
@@ -472,6 +474,30 @@
       if (!isFinite(mn) || mn >= 0) return 0;
       return Math.floor(mn * 1.15);
     }
+    function renderImplied(d, price, marketCap) {
+      var wrap = $("impliedWrap"), note = $("impliedNote"), tb = $("tblImplied");
+      if (!wrap || !tb) return;
+      var mi = d.marketImplied || {};
+      if (!mi.available || !(mi.ttmRevenue > 0) || !(mi.ttmNetMargin > 0) || !isFinite(price) || price <= 0) {
+        wrap.style.display = "none";
+        tb.innerHTML = "";
+        if (note) note.innerHTML = esc((mi && mi.note) || "该标的暂无现价隐含要求数据（TTM 亏损或字段缺失）。");
+        return;
+      }
+      var cap = isFinite(marketCap) && marketCap > 0 ? marketCap : mi.marketCap;
+      var margin = mi.ttmNetMargin, rev = mi.ttmRevenue, np = mi.ttmNetProfit;
+      var pes = [30, 50, 70], html = "";
+      for (var i = 0; i < pes.length; i++) {
+        var pe = pes[i], reqNp = cap / pe, reqRev = reqNp / (margin / 100), mult = reqRev / rev;
+        html += "<tr><td>" + pe + "x</td><td><strong>" + esc(fmt(reqNp, 1)) + " 亿</strong></td><td>"
+          + esc(fmt(reqRev, 1)) + " 亿</td><td>" + esc(fmt(mult, 1)) + "x</td></tr>";
+      }
+      tb.innerHTML = html;
+      wrap.style.display = "";
+      if (note) note.innerHTML = esc("现价 " + fmt(price) + " 元、市值 " + fmt(cap, 1) + " 亿元；TTM 归母净利 "
+        + fmt(np, 2) + " 亿、TTM 营收 " + fmt(rev, 2) + " 亿、TTM 净利率 " + fmt(margin, 1)
+        + "%。下表是市场当前价格隐含的盈利要求（按 TTM 净利率不变反推），仅作概率推演，不是预测或目标价。");
+    }
     function applyPrice(d, price, live) {
       if (!isFinite(price) || price <= 0) {
         $("mPrice").innerHTML = "行情缺失";
@@ -483,6 +509,7 @@
         $("mConclusion").innerHTML = "无有效行情价格，暂不判断现价所处区间，请核对行情数据后重试。";
         $("weighing").innerHTML = "";
         $("marketPricing").innerHTML = "";
+        try { renderImplied(d, 0, 0); } catch (e0) {}
         var badge0 = $("liveBadge");
         if (badge0) { badge0.innerHTML = "行情缺失"; badge0.className = "live-badge off"; }
         window.GUZHI_CURRENT = { code: d.code, name: d.name, price: null, zone: "数据不足", levels: d.levels, timestamp: new Date().toISOString(), missingPrice: true };
@@ -515,6 +542,7 @@
       weigh = fillText(z.weighing, vars);
       $("weighing").innerHTML = esc(weigh);
       $("marketPricing").innerHTML = esc(fillText(typeof d.marketPricing === "object" ? (d.marketPricing.template || d.marketPricing.static || "") : d.marketPricing, vars));
+      try { renderImplied(d, price, marketCap); } catch (eImp) {}
 
       try { renderCharts(d, marketCap); } catch (e) {}
       try { ts = new Date().toISOString(); } catch (e2) { ts = String(new Date().getTime()); }
