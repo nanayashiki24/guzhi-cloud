@@ -474,6 +474,20 @@ class ValuationEngine:
             except Exception as e:
                 logger.warning(f"[{code}] 方法路由失败（退回通用框架）: {e}")
 
+        # C1 周期价格型：程序化 PB 锚（历史估值分位 + 10年利润中枢），减少 LLM 情景漂移
+        cycle_anchors = {}
+        if company_class == "C1_cycle_price":
+            try:
+                from .anchors import compute_cycle_pb_anchors, format_cycle_anchor_directive
+                cycle_anchors = compute_cycle_pb_anchors(raw_data)
+                if cycle_anchors:
+                    method_directives = (method_directives or "") + format_cycle_anchor_directive(cycle_anchors)
+                    logger.info(f"[{code}] 程序化周期PB锚: PB {cycle_anchors['pb']['bear']}/"
+                                f"{cycle_anchors['pb']['base']}/{cycle_anchors['pb']['bull']} "
+                                f"(周期位置 {cycle_anchors['cycle_position']})")
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"[{code}] 周期PB锚计算失败: {e}")
+
         # 动态加载分析方法论文档
         reference_supplement = load_reference_supplement(data_context)
         if reference_supplement:
@@ -512,6 +526,14 @@ class ValuationEngine:
             # 分部加总与 total 精确一致本质是要求模型做算术，必然出错；
             # 修复轮只是让它再算一遍，属纯返工。程序算准则一次通过。
             if valuation_data is not None:
+                if cycle_anchors:
+                    try:
+                        from .anchors import apply_cycle_pb_anchors
+                        _anotes = apply_cycle_pb_anchors(valuation_data, cycle_anchors)
+                        if _anotes:
+                            logger.info(f"[{code}] 周期锚校准: {_anotes[0]}")
+                    except Exception as e:  # noqa: BLE001
+                        logger.debug(f"[{code}] 周期锚写入失败: {e}")
                 _autofix = self._prevalidate_fix(valuation_data, code)
                 if _autofix:
                     logger.info(f"[{code}] 预校正: " + "; ".join(_autofix[:3]))

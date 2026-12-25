@@ -476,6 +476,11 @@
       "version": "1.4-cycle-peak-2026-12",
       "date": "2026-12-25",
       "note": "新增 C1 周期高位回归约束，防止盈利/毛利率高位时用历史中位PB给出过高基准"
+    },
+    {
+      "version": "1.5-cycle-pb-anchor-2026-12",
+      "date": "2026-12-25",
+      "note": "新增C1程序化PB锚（历史PB分位+周期位置），保证情景市值/fairRange/levels可复现"
     }
   ]
 }

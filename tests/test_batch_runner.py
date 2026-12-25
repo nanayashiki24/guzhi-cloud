@@ -154,3 +154,41 @@ def test_author_buy_levels_discount():
     assert d["levels"]["buyZone"] == 7.0 and d["zones"][0]["max"] == 7.0
     d2 = mk(); apply_author_buy_levels(d2, "C0_general")
     assert d2["levels"]["buyZone"] == 9.0
+
+
+def test_cycle_pb_anchors_deterministic_and_apply():
+    from valuation_expert.anchors import compute_cycle_pb_anchors, apply_cycle_pb_anchors
+    raw = {
+        "valuation_history": {"period_start": "2018-01-02", "period_end": "2026-12-24",
+                              "trading_days": 2179,
+                              "pb_mrq": {"median": 2.59, "p90": 3.75, "min": 1.84, "p10": 2.12}},
+        "finance": {
+            "balance": [{"parent_equity": 365.488}],
+            "ttm": {"net_profit": 73.11},
+            "annual": [{"net_profit": x} for x in (67.6, 58.7, 27.0, 36.2, 43.6,
+                                                   35.6, 21.7, 30.8, 17.0, 12.0)],
+            "income": [{"net_profit": 58.7}],
+        },
+        "quote": {"total_shares": 30.7342168, "price": 26.18},
+    }
+    a = compute_cycle_pb_anchors(raw)
+    assert a["cycle_position"] == "high"
+    assert a["pb"]["base"] == 1.94
+    assert a["pb"]["bear"] < a["pb"]["base"] < a["pb"]["bull"]
+    # 同一底座重复计算必须完全一致
+    assert a == compute_cycle_pb_anchors(raw)
+    data = {
+        "scenarios": {
+            "main": [
+                {"name": "A", "bear": 50, "base": 60, "bull": 70},
+                {"name": "B", "bear": 30, "base": 40, "bull": 50},
+                {"name": "加总", "bear": 80, "base": 100, "bull": 120, "total": True},
+            ],
+            "bearCap": 80, "baseCap": 100, "bullCap": 120, "note": "n",
+        }
+    }
+    apply_cycle_pb_anchors(data, a)
+    sc = data["scenarios"]
+    assert sc["bearCap"] == a["bearCap"] and sc["baseCap"] == a["baseCap"]
+    assert abs(sc["main"][-1]["base"] - a["baseCap"]) < 0.01
+    assert "程序化周期PB锚" in sc["note"]

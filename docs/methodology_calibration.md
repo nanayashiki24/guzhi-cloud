@@ -38,3 +38,13 @@
   - `RPT_F10_FINANCE_MAINFINADATA`：年度历史从近 5 年扩展到近 10 年。
 - `format_data_context()` 输出【历史估值分位】【宏观利率】区块；提示词要求 C1/C4/C7 优先引用真实历史分位与当前国债收益率，不编造历史、不沿用案例旧值。
 - 数据获取仍复用现有 `GUZHI_ENDPOINTS_JSON` 中的 `finance_api_url`，不新增私有地址或密钥。
+
+
+## 2026-12-25：C1 程序化周期 PB 锚（保证可复现）
+
+- 新增 `valuation_expert/anchors.py`：
+  - 用底座 `valuation_history.pb_mrq`（历史中位数/P90/最低）与近10年年度归母净利中位数、TTM 利润判断周期位置（high/mid/low）；
+  - 自动输出 bear/base/bull PB 与对应市值、股价：高景气时 base PB = 历史中位×0.75，bear = min(历史最低, base×0.8)，bull = min(历史P90, base×1.5)；
+  - 锚点同时注入 LLM 方法指令，并在 LLM 返回后按比例缩放 `scenarios.main` 各分部、覆盖 `bearCap/baseCap/bullCap`，保证同一底座重复运行的情景市值/fairRange/levels 可复现；
+  - 极端 0.3~0.5PB 只作为压力测试写在 cross/traps，不作为 fairRange 常规下沿。
+- 002001 实测（2026-12-25）：周期位置 high，PB 锚 1.55/1.94/2.91，对应 fairRange 18.48~34.65 元、中枢 23.10 元、击球区上限 18.48 元，两次运行核心结构一致。
