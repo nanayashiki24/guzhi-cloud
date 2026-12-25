@@ -489,7 +489,7 @@
     "C6_sotp_mixed"
   ],
   "priority_note": "C8>C2>C1 前置：银行金融类行业词判定最客观；高负债次之；周期价格型再次。C2>C1 前置：高负债判定最客观（数字阈值）且胜率最高；C6 兜底（任何公司都可用SOTP验证）",
-  "methodology_version": "1.7-growth-anchor-2026-12",
+  "methodology_version": "1.8-growth-current-growth-2026-12",
   "changelog": [
     {
       "version": "1.1-corpus-2026-12",
@@ -525,6 +525,11 @@
       "version": "1.7-growth-anchor-2026-12",
       "date": "2026-12-25",
       "note": "修复C1毛利率极值误判成长股（宇树科技688836）改为C7；新增C7程序化成长情景锚（TTM利润+封顶收入增速，保证可复现）；上市不足1年标注短样本；peers结构化数组按底座全量同业对齐"
+    },
+    {
+      "version": "1.8-growth-current-growth-2026-12",
+      "date": "2026-12-25",
+      "note": "C7成长锚改用最新累计报告期收入同比(revenue_yoy)，封顶上限由40%调到60%，避免用陈旧年报增速过度压制；同步更新宇树科技/中芯国际验证"
     }
   ]
 }

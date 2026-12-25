@@ -221,6 +221,7 @@ def test_growth_anchors_deterministic_and_apply():
                               "trading_days": 86, "short_history": True},
         "finance": {
             "ttm": {"net_profit": 5.6054, "revenue": 23.4947},
+            "income": [{"period": "2026-09-30", "revenue": 18.1729, "revenue_yoy": 55.71}],
             "annual": [
                 {"period": "2025-12-31", "revenue": 16.9927, "net_profit": 2.7821},
                 {"period": "2024-12-31", "revenue": 3.9277, "net_profit": 0.9547},
@@ -230,9 +231,9 @@ def test_growth_anchors_deterministic_and_apply():
         "quote": {"total_shares": 4.0446434, "price": 696.42},
     }
     a = compute_growth_anchors(raw)
-    assert a["revenue_growth_capped"] == 40.0
-    assert a["scenario"]["base"]["profit_growth"] == 26.0
-    assert a["scenario"]["base"]["pe"] == 56.0
+    assert a["revenue_growth_capped"] == 55.71
+    assert abs(a["scenario"]["base"]["profit_growth"] - 32.28) < 0.03
+    assert abs(a["scenario"]["base"]["pe"] - 62.28) < 0.03
     assert a["bearCap"] < a["baseCap"] < a["bullCap"]
     assert a == compute_growth_anchors(raw)
     assert abs(a["fairMid"] - a["baseCap"] / 4.0446434) < 0.02

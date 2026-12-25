@@ -178,7 +178,13 @@ def apply_cycle_pb_anchors(data: dict, anchors: dict) -> list:
 
 
 def _recent_revenue_growth(fin: dict) -> Optional[float]:
-    """最近两个完整年度的营业收入增速（%）；不足/异常返回 None。"""
+    """最近期营业收入同比增速（%）；优先用最新累计报告期 revenue_yoy，退化用年报。"""
+    income = [x for x in (fin.get("income") or []) if isinstance(x, dict)]
+    income.sort(key=lambda x: str(x.get("period") or ""), reverse=True)
+    for row in income:
+        y = _f(row.get("revenue_yoy"))
+        if y is not None:
+            return y
     annual = []
     for a in fin.get("annual") or []:
         if not isinstance(a, dict):
@@ -200,7 +206,8 @@ def compute_growth_anchors(raw_data: dict) -> dict:
 
     规则与作者语料一致：
     - 用 TTM 归母净利作为基准盈利，不用单季低基数年化；
-    - 收入增速封顶 40% 后再映射到盈利增速与 PE 倍数，避免高增长线性外推；
+    - 用最新累计报告期收入同比（缺失才用最近年报），封顶 60% 后再映射到盈利增速与 PE 倍数，
+      避免用陈旧年报增速或把高增长线性外推；
     - bear 为增长失速/杀估值，base 为温和可持续增长，bull 为成长兑现上限；
     - 该锚只冻结情景骨架，FCF/资本开支/研发等仍需在 cross 中交叉验证。
     """
@@ -223,7 +230,8 @@ def compute_growth_anchors(raw_data: dict) -> dict:
         if not shares or shares <= 0:
             return {}
         raw_g = _recent_revenue_growth(fin)
-        g = max(0.0, min(40.0, raw_g if raw_g is not None else 20.0))
+        growth_cap = 60.0
+        g = max(0.0, min(growth_cap, raw_g if raw_g is not None else 20.0))
 
         bear_p = p * 0.85
         bear_pe = 30.0 + 0.2 * g
@@ -245,7 +253,7 @@ def compute_growth_anchors(raw_data: dict) -> dict:
             "ttm_net_profit": round(p, 4),
             "revenue_growth_raw": round(raw_g, 2) if raw_g is not None else None,
             "revenue_growth_capped": round(g, 2),
-            "growth_cap": 40.0,
+            "growth_cap": growth_cap,
             "ttm_revenue": _f(ttm.get("revenue")),
             "fcf": _f((fin.get("cashflow") or [{}])[0].get("fcf")) if fin.get("cashflow") else None,
             "scenario": {
