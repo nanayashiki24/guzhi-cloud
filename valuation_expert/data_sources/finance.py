@@ -28,10 +28,13 @@ REPORT = "RPT_F10_FINANCE_MAINFINADATA"
 
 BAL_COMMON = ("SECUCODE,REPORT_DATE,TOTAL_ASSETS,TOTAL_LIABILITIES,TOTAL_EQUITY,"
               "TOTAL_PARENT_EQUITY,MINORITY_EQUITY,OTHER_EQUITY_TOOL,SHARE_CAPITAL")
+BAL_GENERAL_EXTRA = ("ACCOUNTS_RECE,INVENTORY,FIXED_ASSET,CIP,SHORT_LOAN,LONG_LOAN,"
+                     "BOND_PAYABLE,LEASE_LIAB,NONCURRENT_LIAB_1YEAR,NOTE_ACCOUNTS_RECE,"
+                     "NOTE_ACCOUNTS_PAYABLE,ACCOUNTS_PAYABLE")
 # 四类资产负债表：一般企业 G / 银行 B / 保险 I / 证券 S。银行/保险/券商
 # 没有 GBALANCE 数据（只取 G 会静默失败并退化为 BPS×股本，导致归母权益少算永续债等）。
 BAL_REPORTS = (
-    ("RPT_F10_FINANCE_GBALANCE", BAL_COMMON + ",MONETARYFUNDS,CONTRACT_LIAB"),
+    ("RPT_F10_FINANCE_GBALANCE", BAL_COMMON + ",MONETARYFUNDS,CONTRACT_LIAB," + BAL_GENERAL_EXTRA),
     ("RPT_F10_FINANCE_BBALANCE", BAL_COMMON),
     ("RPT_F10_FINANCE_IBALANCE", BAL_COMMON),
     ("RPT_F10_FINANCE_SBALANCE", BAL_COMMON),
@@ -96,9 +99,63 @@ def fetch_balance(code: str, market: str, num_periods: int = 6,
             "monetary_funds": _bal_num(r, "MONETARYFUNDS"),
             "contract_liab": _bal_num(r, "CONTRACT_LIAB"),
             "shares": _bal_num(r, "SHARE_CAPITAL"),
+            "accounts_rece": _bal_num(r, "ACCOUNTS_RECE"),
+            "inventory": _bal_num(r, "INVENTORY"),
+            "fixed_asset": _bal_num(r, "FIXED_ASSET"),
+            "cip": _bal_num(r, "CIP"),
+            "short_loan": _bal_num(r, "SHORT_LOAN"),
+            "long_loan": _bal_num(r, "LONG_LOAN"),
+            "bond_payable": _bal_num(r, "BOND_PAYABLE"),
+            "lease_liab": _bal_num(r, "LEASE_LIAB"),
+            "current_liab_1y": _bal_num(r, "NONCURRENT_LIAB_1YEAR"),
+            "accounts_payable": _bal_num(r, "ACCOUNTS_PAYABLE"),
         }
         if len(out) >= num_periods:
             break
+    return out
+
+
+def fetch_cashflow_detail(code: str, market: str, num_periods: int = 6,
+                          session=None) -> dict[str, dict]:
+    """现金流量表补充：资本开支（购建固定/无形资产支付的现金）、FCF 等。"""
+    s = session or make_session()
+    reports = (
+        ("RPT_F10_FINANCE_GCASHFLOW", "SECUCODE,REPORT_DATE,NETCASH_OPERATE,CONSTRUCT_LONG_ASSET,NETCASH_INVEST,NETCASH_FINANCE"),
+        ("RPT_F10_FINANCE_BCASHFLOW", "SECUCODE,REPORT_DATE,NETCASH_OPERATE"),
+        ("RPT_F10_FINANCE_ICASHFLOW", "SECUCODE,REPORT_DATE,NETCASH_OPERATE"),
+        ("RPT_F10_FINANCE_SCASHFLOW", "SECUCODE,REPORT_DATE,NETCASH_OPERATE"),
+    )
+    rows = []
+    for report, cols in reports:
+        params = {
+            "reportName": report,
+            "columns": cols,
+            "filter": f'(SECUCODE="{secucode(code, market)}")',
+            "pageSize": 80,
+            "pageNumber": 1,
+            "sortColumns": "REPORT_DATE",
+            "sortTypes": "-1",
+        }
+        d = get_json(s, require("finance_api_url"), params=params)
+        rows = ((d or {}).get("result") or {}).get("data") or []
+        if rows:
+            break
+    out: dict[str, dict] = {}
+    for r in rows:
+        p = str(r.get("REPORT_DATE") or "")[:10]
+        if not p or p in out:
+            continue
+        ocf = safe_float(r.get("NETCASH_OPERATE"))
+        capex = safe_float(r.get("CONSTRUCT_LONG_ASSET"))
+        out[p] = {
+            "ocf": round(ocf / 1e8, 4) if ocf is not None else None,
+            "capex": round(capex / 1e8, 4) if capex is not None else None,
+            "fcf": round((ocf - capex) / 1e8, 4) if (ocf is not None and capex is not None) else None,
+            "netcash_invest": round(safe_float(r.get("NETCASH_INVEST")) / 1e8, 4)
+                if safe_float(r.get("NETCASH_INVEST")) is not None else None,
+            "netcash_finance": round(safe_float(r.get("NETCASH_FINANCE")) / 1e8, 4)
+                if safe_float(r.get("NETCASH_FINANCE")) is not None else None,
+        }
     return out
 
 
@@ -133,6 +190,11 @@ def fetch_finance(code: str, market: str, num_periods: int = 6,
     except Exception as e:  # noqa: BLE001
         logger.debug(f"资产负债表获取失败 {code}: {e}")
         bal = {}
+    try:
+        cf_detail = fetch_cashflow_detail(code, market, num_periods, session=s)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"现金流量表明细获取失败 {code}: {e}")
+        cf_detail = {}
     for r in data[:num_periods]:
         p = str(r.get("REPORT_DATE") or "")[:10]
         if not p:
@@ -187,11 +249,26 @@ def fetch_finance(code: str, market: str, num_periods: int = 6,
             "other_equity_tool": b.get("other_equity_tool"),
             "monetary_funds": b.get("monetary_funds"),
             "contract_liab": b.get("contract_liab"),
+            "accounts_rece": b.get("accounts_rece"),
+            "inventory": b.get("inventory"),
+            "fixed_asset": b.get("fixed_asset"),
+            "cip": b.get("cip"),
+            "short_loan": b.get("short_loan"),
+            "long_loan": b.get("long_loan"),
+            "bond_payable": b.get("bond_payable"),
+            "lease_liab": b.get("lease_liab"),
+            "current_liab_1y": b.get("current_liab_1y"),
+            "accounts_payable": b.get("accounts_payable"),
             "source": "public_finance" if not b else "public_balance",
         })
+        cfd = cf_detail.get(p) or {}
         cashflow.append({
             "period": p,
             "ocf": round(ocf / 1e8, 4) if ocf is not None else None,
+            "capex": cfd.get("capex"),
+            "fcf": cfd.get("fcf"),
+            "netcash_invest": cfd.get("netcash_invest"),
+            "netcash_finance": cfd.get("netcash_finance"),
             "source": "public_finance",
         })
 
@@ -217,6 +294,8 @@ def fetch_finance(code: str, market: str, num_periods: int = 6,
             "ocf": round(ocf0 / 1e8, 4) if ocf0 is not None else None,
             "debt_ratio": safe_float(r.get("ZCFZL")),
             "eps": safe_float(r.get("EPSJB")),
+            "capex": (cf_detail.get(p0) or {}).get("capex"),
+            "fcf": (cf_detail.get(p0) or {}).get("fcf"),
             "source": "public_finance",
         })
         if len(annual) >= 10:
@@ -353,3 +432,36 @@ def fetch_forecast(code: str, market: str, limit: int = 6, session=None) -> list
         if len(out) >= limit:
             break
     return out
+
+
+def fetch_peer_summary(code: str, market: str, session=None) -> dict:
+    """同业关键财务摘要（复用现有 F10 主要指标接口，1 次请求）。"""
+    s = session or make_session()
+    params = {
+        "reportName": REPORT,
+        "columns": ("SECUCODE,REPORT_DATE,TOTALOPERATEREVE,PARENTNETPROFIT,"
+                    "TOTALOPERATEREVETZ,PARENTNETPROFITTZ,ROEJQ,XSMLL,ZCFZL"),
+        "filter": f'(SECUCODE="{secucode(code, market)}")',
+        "pageSize": 4,
+        "pageNumber": 1,
+        "sortColumns": "REPORT_DATE",
+        "sortTypes": "-1",
+    }
+    d = get_json(s, require("finance_api_url"), params=params)
+    rows = ((d or {}).get("result") or {}).get("data") or []
+    if not isinstance(rows, list) or not rows:
+        return {}
+    r = rows[0]
+    rev = safe_float(r.get("TOTALOPERATEREVE"))
+    np_ = safe_float(r.get("PARENTNETPROFIT"))
+    return {
+        "period": str(r.get("REPORT_DATE") or "")[:10],
+        "revenue": round(rev / 1e8, 4) if rev is not None else None,
+        "net_profit": round(np_ / 1e8, 4) if np_ is not None else None,
+        "revenue_yoy": safe_float(r.get("TOTALOPERATEREVETZ")),
+        "net_profit_yoy": safe_float(r.get("PARENTNETPROFITTZ")),
+        "roe": safe_float(r.get("ROEJQ")),
+        "gross_margin": safe_float(r.get("XSMLL")),
+        "debt_ratio": safe_float(r.get("ZCFZL")),
+        "source": "public_finance",
+    }

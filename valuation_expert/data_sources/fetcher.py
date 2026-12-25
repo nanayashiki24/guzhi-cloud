@@ -26,7 +26,7 @@ from ..utils import normalize_code, market_of, symbol_of, safe_float
 from .common import make_session
 from .dividend import fetch_dividend
 from .f9 import fetch_segments
-from .finance import fetch_finance, fetch_forecast
+from .finance import fetch_finance, fetch_forecast, fetch_peer_summary
 from .profile import fetch_profile
 from .quote import QuoteClient
 from .valuation_history import fetch_valuation_history, fetch_bond_yield
@@ -120,17 +120,24 @@ class DataFetcher:
 
         def _quote(c: str):
             try:
-                return c, QuoteClient(self.timeout).fetch_quote(c, market_of(c), symbol_of(c))
+                q = QuoteClient(self.timeout).fetch_quote(c, market_of(c), symbol_of(c))
+                if not (q and q.get("price")):
+                    return c, q, {}
+                try:
+                    fin = fetch_peer_summary(c, market_of(c), session=make_session(self.timeout))
+                except Exception:
+                    fin = {}
+                return c, q, fin
             except Exception:
-                return c, {}
+                return c, {}, {}
 
         if not codes:
             return []
-        with ThreadPoolExecutor(max_workers=min(4, len(codes))) as ex:
+        with ThreadPoolExecutor(max_workers=min(5, len(codes))) as ex:
             quoted = list(ex.map(_quote, codes))
 
         results = []
-        for code, q in quoted:
+        for code, q, fin in quoted:
             if not (q and q.get("price")):
                 continue
             _pe, _pb = q.get("pe_ttm"), q.get("pb")
@@ -149,6 +156,7 @@ class DataFetcher:
                 "pb": q.get("pb"),
                 "market_cap": q.get("market_cap"),
                 "source": q.get("source"),
+                "financial": fin or {},
             })
         return results
 
@@ -186,6 +194,23 @@ class DataFetcher:
                 f"市值 {p.get('market_cap', '?')} 亿",
             ]
             lines.append(f"  {p['name']}({p['code']}): " + ", ".join(parts))
+            fin = p.get("financial") or {}
+            if isinstance(fin, dict) and fin:
+                fparts = []
+                if fin.get("period"):
+                    fparts.append(f"报告期 {fin.get('period')}")
+                if fin.get("revenue") is not None:
+                    fparts.append(f"营收 {fin.get('revenue')} 亿")
+                if fin.get("net_profit") is not None:
+                    fparts.append(f"归母净利 {fin.get('net_profit')} 亿")
+                for key, label in (("revenue_yoy", "营收同比"), ("net_profit_yoy", "净利同比"),
+                                   ("roe", "ROE"), ("gross_margin", "毛利率"),
+                                   ("debt_ratio", "资产负债率")):
+                    v = fin.get(key)
+                    if isinstance(v, (int, float)):
+                        fparts.append(f"{label} {v:.1f}%")
+                if fparts:
+                    lines.append("    财务: " + "，".join(fparts))
         return "\n".join(lines)
 
     def validate_core_data(self, data: dict) -> list[str]:
@@ -365,6 +390,11 @@ class DataFetcher:
                     extra += f", 合同负债 {b.get('contract_liab')}"
                 if b.get("other_equity_tool") is not None:
                     extra += f", 其他权益工具 {b.get('other_equity_tool')}"
+                for key, label in (("accounts_rece", "应收账款"), ("inventory", "存货"),
+                                   ("cip", "在建工程"), ("fixed_asset", "固定资产"),
+                                   ("short_loan", "短期借款"), ("long_loan", "长期借款")):
+                    if b.get(key) is not None:
+                        extra += f", {label} {b.get(key)}"
                 lines.append(f"    {b.get('period', '?')}: "
                              f"总资产 {b.get('total_assets', '?')}, "
                              f"归母净资产 {b.get('parent_equity', '?')}, "
@@ -375,7 +405,12 @@ class DataFetcher:
         if cashflow:
             lines.append("  现金流:")
             for c in cashflow:
-                lines.append(f"    {c.get('period', '?')}: 经营现金流 {c.get('ocf', '?')}")
+                extra_cf = ""
+                if c.get("capex") is not None:
+                    extra_cf += f", 资本开支 {c.get('capex')}"
+                if c.get("fcf") is not None:
+                    extra_cf += f", 自由现金流 {c.get('fcf')}"
+                lines.append(f"    {c.get('period', '?')}: 经营现金流 {c.get('ocf', '?')}{extra_cf}")
 
         ttm = f.get("ttm", {})
         if ttm:
@@ -386,13 +421,14 @@ class DataFetcher:
 
         annual = f.get("annual") or []
         if annual:
-            lines.append("  年度历史（近5年，亿元）:")
+            lines.append("  年度历史（近10年，亿元）:")
             for a in annual:
                 lines.append(
                     f"    {str(a.get('period', '?'))[:4]}: 营收 {a.get('revenue', '?')}, "
                     f"归母净利 {a.get('net_profit', '?')}, 扣非 {a.get('deduct_profit', '?')}, "
                     f"毛利率 {a.get('gross_margin', '?')}%, ROE {a.get('roe', '?')}%, "
-                    f"经营现金流 {a.get('ocf', '?')}, 资产负债率 {a.get('debt_ratio', '?')}%")
+                    f"经营现金流 {a.get('ocf', '?')}, 资本开支 {a.get('capex', '?')}, "
+                    f"自由现金流 {a.get('fcf', '?')}, 资产负债率 {a.get('debt_ratio', '?')}%")
 
         quarterly = f.get("quarterly") or []
         if quarterly:

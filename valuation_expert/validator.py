@@ -294,6 +294,9 @@ class Validator:
             for f in req:
                 if row.get(f) is None:
                     result.add_error(f"scenarios.main[{i}].{f} 缺失")
+                elif f in ("bear", "base", "bull") and not isinstance(row.get(f), (int, float)):
+                    result.add_error(
+                        f"scenarios.main[{i}].{f} 必须是数字（亿元），当前为 {type(row.get(f)).__name__}；公式请写进 cross")
 
         for i, row in enumerate(cross):
             if not isinstance(row, dict):
