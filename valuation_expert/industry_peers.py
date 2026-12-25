@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 
 _MAP_CACHE: dict | None = None
@@ -71,6 +72,13 @@ def load_map() -> dict:
             return _MAP_CACHE or {}
         _MAP_CACHE = data
         _MAP_MTIME = mt
+        # 公司名变更可能影响业务特征词；清掉派生缓存（首次加载时这些全局尚未定义）
+        try:
+            _DOC_CACHE.clear()
+            _IDF_CACHE["idf"] = {}
+            _IDF_CACHE["n"] = 0
+        except NameError:
+            pass
         return _MAP_CACHE
     except Exception:
         return _MAP_CACHE or {}
@@ -114,7 +122,26 @@ def load_concepts() -> dict[str, list[str]]:
 
 _BIZ_CACHE: dict | None = None
 _BIZ_MTIME: float = 0.0
-_BIGRAM_CACHE: dict[str, set] = {}
+_DOC_CACHE: dict[str, set] = {}
+_IDF_CACHE: dict = {"idf": {}, "n": 0}
+
+# 主营/公司名中的通用词，不能区分产品差异；不参与相似度计算
+_TOKEN_STOP = {
+    "业务", "工程", "施工", "程施", "有限", "公司", "股份", "集团", "项目", "产品",
+    "销售", "服务", "其他", "国内", "海外", "境内", "境外", "收入", "地区", "区域",
+    "经营", "行业", "市场", "客户", "生产", "研发", "贸易", "投资", "运营", "租赁",
+    "赁业", "制造", "建设", "建造", "设计", "咨询", "测试", "检测", "管理", "开发",
+    "提供", "解决", "方案", "相关", "主要", "核心", "综合", "整体", "分部", "材料",
+    "设备", "系统", "技术", "产品", "销售", "业务", "以及其他", "补充",
+}
+
+# 交易/指数/资金面标签，不是产品特征；过滤后概念信号才不会被“融资融券/深股通”污染
+_GENERIC_CONCEPT_RE = re.compile(
+    r"融资融券|沪股通|深股通|国企改革|央企|中特估|漂亮100|MSCI|标普|富时|重仓|持股|"
+    r"预增|预盈|涨停|连板|低价股|破净|微盘|次新|新股|沪深300|中证500|上证50|"
+    r"深成500|创业成份|科创50|百元股|高送转|股权激励|回购|员工持股|参股|创投|"
+    r"转债标的|融资标的|AH股|B股|GDR|QFI|社保|养老金|同花顺|注册制|昨日|DeepSeek"
+)
 
 
 def load_biz() -> dict[str, list[str]]:
@@ -144,37 +171,102 @@ def load_biz() -> dict[str, list[str]]:
             return _BIZ_CACHE or {}
         _BIZ_CACHE = d
         _BIZ_MTIME = mt
-        _BIGRAM_CACHE.clear()
+        _DOC_CACHE.clear()
+        _IDF_CACHE["idf"] = {}
+        _IDF_CACHE["n"] = 0
         return d
     except Exception:
         return _BIZ_CACHE or {}
 
 
-def _bigrams(items: list[str]) -> set:
-    """中文近似分词：字符二元组集合（跳过「其他业务」这类无信息项）"""
-    out = set()
+def _clean_biz_items(items: list[str]) -> list[str]:
+    """去掉非经营项（其他/净现金/IPO募资/地区交叉等）与括号注释。"""
+    out = []
     for it in items or []:
         t = str(it).strip()
-        if not t or t.startswith("其他") or t in ("合计", "合并抵销"):
+        if not t or any(x in t for x in ("其他", "净现金", "IPO", "募资", "合并",
+                                          "抵销", "总部", "公司层面", "地域交叉")):
             continue
-        # 去掉括号注释与常见后缀噪声
-        t = t.split("（")[0].split("(")[0]
-        for i in range(len(t) - 1):
-            out.add(t[i:i + 2])
+        t = t.split("（")[0].split("(")[0].strip()
+        if not t or t in ("合计", "业务"):
+            continue
+        out.append(t)
     return out
 
 
-def biz_sim(a: str, b: str) -> float:
-    """主营构成 Jaccard 相似度（0~1）"""
-    m = load_biz()
-    if a not in _BIGRAM_CACHE:
-        _BIGRAM_CACHE[a] = _bigrams(m.get(a) or [])
-    if b not in _BIGRAM_CACHE:
-        _BIGRAM_CACHE[b] = _bigrams(m.get(b) or [])
-    A, B = _BIGRAM_CACHE[a], _BIGRAM_CACHE[b]
+def _tokenize_text(text: str) -> set:
+    toks = set()
+    for run in re.findall(r"[\u4e00-\u9fff]+", str(text or "")):
+        for i in range(len(run) - 1):
+            bg = run[i:i + 2]
+            if bg not in _TOKEN_STOP:
+                toks.add(bg)
+    for a in re.findall(r"[A-Za-z0-9]{2,}", str(text or "")):
+        toks.add(a.lower())
+    return toks
+
+
+def _doc_tokens(code: str) -> set:
+    """主营构成 + 公司名的业务特征词（含公司名可捕捉“路桥/交建”等行业短语）。"""
+    if code in _DOC_CACHE:
+        return _DOC_CACHE[code]
+    texts = _clean_biz_items(load_biz().get(code) or [])
+    nm = str((load_map().get(code) or {}).get("name") or "").replace(" ", "").replace("-", "")
+    nm = re.sub(r"[WU]$", "", nm).replace(" ", "")
+    if nm:
+        texts.append(nm)
+    toks: set = set()
+    for t in texts:
+        toks |= _tokenize_text(t)
+    _DOC_CACHE[code] = toks
+    return toks
+
+
+def _idf_map() -> dict:
+    """按全市场主营文档频次计算 IDF；越少见的词（路桥/硅片/晶圆）权重越高。"""
+    if _IDF_CACHE.get("idf"):
+        return _IDF_CACHE["idf"]
+    codes = set(load_biz().keys()) | set(load_map().keys())
+    df: dict[str, int] = {}
+    n = 0
+    for c in codes:
+        ts = _doc_tokens(c)
+        if not ts:
+            continue
+        n += 1
+        for t in ts:
+            df[t] = df.get(t, 0) + 1
+    idf = {t: math.log((n + 1) / (v + 1)) + 1.0 for t, v in df.items()}
+    _IDF_CACHE["idf"] = idf
+    _IDF_CACHE["n"] = n
+    return idf
+
+
+def _text_sims(a: str, b: str) -> tuple[float, float]:
+    """返回 (目标侧加权覆盖率, 对称 Dice)，避免大公司业务项多被 Jaccard 误罚。"""
+    A, B = _doc_tokens(a), _doc_tokens(b)
     if not A or not B:
-        return 0.0
-    return len(A & B) / len(A | B)
+        return 0.0, 0.0
+    inter = A & B
+    if not inter:
+        return 0.0, 0.0
+    idf = _idf_map()
+    num = sum(idf.get(t, 1.0) for t in inter)
+    sa = sum(idf.get(t, 1.0) for t in A)
+    sb = sum(idf.get(t, 1.0) for t in B)
+    cov = num / sa if sa > 0 else 0.0
+    dice = 2.0 * num / (sa + sb) if (sa + sb) > 0 else 0.0
+    return cov, dice
+
+
+def biz_sim(a: str, b: str) -> float:
+    """主营构成的对称相似度（IDF 加权 Dice，0~1）。"""
+    return _text_sims(a, b)[1]
+
+
+def _clean_concepts(code: str) -> set:
+    return {str(x) for x in (load_concepts().get(code) or [])
+            if not _GENERIC_CONCEPT_RE.search(str(x))}
 
 
 def industry_of(code: str) -> str:
@@ -185,84 +277,92 @@ def peers_for(code: str, industry_hint: str = "", limit: int = 5,
               market_cap: float | None = None) -> list[str]:
     """返回同业代码列表（不含自身）
 
-    选样顺序（2026-11-15 起）：
-      1) 通达信**三级行业**（T 码）同组 + 市值相近 —— 产品级可比
-      2) 不足 2 家时退回**一级行业**同组 + 市值相近
-    市值相近度用 |log(市值比)| 排序；过小的（< 目标 10%）不进主样本。
-
-    Args:
-        code: 目标股票代码
-        industry_hint: 映射里没有该股时，用这个一级行业名兜底（raw_data.profile.industry）
-        limit: 返回数量上限
+    选样逻辑（2026-12-25 优化）：
+      1) 候选池：三级行业（T 码）+ 同二级行业内业务高度匹配的公司（覆盖度≥0.12）；
+         解决「立昂微→只选半导体材料、漏掉功率器件」这类三级行业过窄的错位；
+      2) 打分：主营/公司名 IDF 加权相似度（覆盖度 + Dice，区分“路桥/公路/硅片/功率”
+         等行业特征词，弱化“工程/施工/业务”等通用词）+ 概念 Jaccard（过滤融资融券/
+         指数/资金面等噪声标签）+ 市值距离（轻惩罚，避免大市值可比公司被挤掉）；
+      3) 三级行业候选加少量优先级，市值下限按 10%→5%→2%→0 自适应放宽。
     """
     m = load_map()
     if not m:
         return []
     me = m.get(code) or {}
     my_ind = str(me.get("industry") or industry_hint or "").strip()
-    my_t3 = me.get("tdx_l3")
+    my_t3 = str(me.get("tdx_l3") or "").strip()
+    my_l2 = str(me.get("tdx_l2") or "").strip()
     my_mcap = market_cap if isinstance(market_cap, (int, float)) and market_cap > 0 else me.get("mcap")
-    _cmap = load_concepts()
-    _my_concepts = set(_cmap.get(code) or [])
-    _cset = {c: set(v) for c, v in _cmap.items()} if _my_concepts else {}
+    my_concepts = _clean_concepts(code)
 
-    def _pick(key_field: str, key_val: str) -> list[str]:
-        """同组内按「概念重叠 - 0.8×市值距离」排序
-
-        市值下限自适应（2026-11-15）：原来死卡「≥目标市值 10%」，导致超大市值股
-        凑不出同业——贵州茅台（1.8 万亿）只剩五粮液一家、宁德时代只剩 2 家。
-        改为 10% → 5% → 2% → 0 逐级放宽，凑到 limit 家为止。
-        """
-        if not key_val:
-            return []
-        base = []
-        for c, v in m.items():
-            if c == code:
+    candidates = []
+    for c, v in m.items():
+        if c == code:
+            continue
+        v_t3 = str(v.get("tdx_l3") or "").strip()
+        v_l2 = str(v.get("tdx_l2") or "").strip()
+        v_ind = str(v.get("industry") or "").strip()
+        same3 = bool(my_t3) and v_t3 == my_t3
+        same2 = bool(my_l2) and v_l2 == my_l2
+        if my_t3 or my_l2:
+            if not (same3 or same2):
                 continue
-            if str(v.get(key_field) or "").strip() != key_val:
-                continue
-            mc = v.get("mcap")
-            # 行业映射里部分 688/新股没有 mcap/name；不要直接跳过三级行业同组样本，
-            # 用较大距离惩罚放进候选，等 fetch_peers 取实时行情再补齐市值。
-            if not isinstance(mc, (int, float)) or mc <= 0:
-                mc = None
-                dist = 2.5
-            else:
-                dist = (abs(math.log(mc / my_mcap))
-                        if isinstance(my_mcap, (int, float)) and my_mcap > 0 else 0.0)
-            ov = len(_my_concepts & _cset.get(c, set())) if _my_concepts else 0
-            bs = biz_sim(code, c)
-            # 产品级权重最高；概念次之；市值只做微调
-            score = 3.0 * bs + 0.15 * ov - 0.5 * dist
-            base.append((score, dist, mc, c))
-        base.sort(key=lambda x: (-x[0], x[1]))
+        elif not (my_ind and v_ind == my_ind):
+            continue
 
-        if not isinstance(my_mcap, (int, float)) or my_mcap <= 0:
-            return [c for _, _, _, c in base[:limit]]
+        mc = v.get("mcap")
+        has_mc = isinstance(mc, (int, float)) and mc > 0
+        if has_mc:
+            dist = (abs(math.log(mc / my_mcap))
+                    if isinstance(my_mcap, (int, float)) and my_mcap > 0 else 0.0)
+        else:
+            # 行业映射里部分 688/新股缺 mcap/name；先给较保守的距离，等 fetch_peers 补实时行情。
+            # 若连 biz 也缺失，再加缺失信息惩罚，避免“无名小票”凭概念标签挤掉五粮液这类真同业。
+            mc = None
+            dist = 2.5
 
-        for floor in (0.10, 0.05, 0.02, 0.0):
-            picked = [c for _, _, mc, c in base
-                      if mc is None or mc >= my_mcap * floor]
-            if len(picked) >= limit:
-                return picked[:limit]
-        return [c for _, _, _, c in base[:limit]]
+        cov, dice = _text_sims(code, c)
+        has_biz = bool(_doc_tokens(c))
+        # 同二级行业但非三级同组：必须业务覆盖度够高才纳入，避免“同属建筑/半导体”泛化
+        if my_t3 and not same3 and cov < 0.15:
+            continue
 
-    # 1) 通达信**三级行业**（产品级，如 X520201 基建工程）
-    picked = _pick("tdx_l3", my_t3) if my_t3 else []
-    if len(picked) >= 2:
-        return picked
+        ccon = _clean_concepts(c)
+        inter = len(my_concepts & ccon) if my_concepts and ccon else 0
+        union = len(my_concepts | ccon) if (my_concepts or ccon) else 0
+        cj = inter / union if union else 0.0
+        unknown_penalty = 0.0 if (has_mc or has_biz) else 0.4
+        score = (4.0 * cov + 1.5 * dice + 0.15 * cj - 0.15 * dist
+                 + (0.25 if same3 else 0.0) - unknown_penalty)
+        candidates.append((score, dist, mc, c, has_biz))
 
-    # 2) 二级行业（如 X5202 基础建设）——三级同组池内不足时放宽
-    my_l2 = me.get("tdx_l2")
-    mid = _pick("tdx_l2", my_l2) if my_l2 else []
-    merged = picked + [c for c in mid if c not in picked]
-    if len(merged) >= 2:
-        return merged[:limit]
+    if not candidates:
+        return []
+    candidates.sort(key=lambda x: (-x[0], x[1]))
 
-    # 3) 一级行业（如 X52 建筑）兜底
-    fallback = _pick("industry", my_ind)
-    merged = merged + [c for c in fallback if c not in merged]
-    return merged[:limit]
+    if not isinstance(my_mcap, (int, float)) or my_mcap <= 0:
+        return [x[3] for x in candidates[:limit]]
+
+    known = [x for x in candidates if x[2] is not None]
+    missing_biz = [x for x in candidates if x[2] is None and x[4]]
+    missing_unknown = [x for x in candidates if x[2] is None and not x[4]]
+
+    for floor in (0.10, 0.05, 0.02):
+        el = [x for x in known if x[2] >= my_mcap * floor]
+        if len(el) >= limit:
+            picked = el[:limit]
+            # 名称/市值缺失但业务高度匹配的同业（如安迪苏对新华和成）允许替换末位
+            cutoff = picked[-1][0] + 0.25
+            extras = [x for x in missing_biz if x[0] > cutoff]
+            if extras:
+                picked = sorted(picked + extras, key=lambda x: (-x[0], x[1]))[:limit]
+            return [x[3] for x in picked]
+
+    # 最后兜底：已知样本 + 有业务证据的缺失样本；仍不足才补纯概念/无信息样本
+    pool = sorted(known + missing_biz, key=lambda x: (-x[0], x[1]))
+    if len(pool) < limit:
+        pool += sorted(missing_unknown, key=lambda x: (-x[0], x[1]))
+    return [x[3] for x in pool[:limit]]
 
 
 def peer_industry_label(code: str, industry_hint: str = "") -> str:
