@@ -1,6 +1,7 @@
-# 静态 JSON API（只读）
+# 静态 JSON API（内部/本地产物，不公开部署）
 
-站点每次 finalize 时原子生成，随页面同一次部署更新。
+> 安全说明：公网 Cloudflare Pages 站点**不再发布 `/api/*` JSON 文件**，避免外部直接批量抓取。
+> 以下结构仅作为本地/内部生成产物（`output/api/`）的字段说明；如需外部接入，请放到私有鉴权网关后，不要直接上传到公开静态站点。
 
 ## 端点
 
@@ -11,8 +12,7 @@
 | `GET /api/v1/schema.json` | 字段说明与版本 |
 | `GET /api/guzhi.json` | 兼容旧路径，与 `/api/v1/guzhi.json` 内容一致 |
 
-CORS 全开放（`Access-Control-Allow-Origin: *`），无需鉴权；数据为静态文件，可直接
-`fetch`/`curl`/定时抓取。
+公开站点返回的 `/api/*` 不是 JSON（会落到站点 HTML 回退），外部无法直接获取 JSON API。
 
 ## `/api/v1/guzhi.json` 结构
 

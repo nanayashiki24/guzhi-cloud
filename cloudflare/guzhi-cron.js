@@ -61,21 +61,23 @@ async function siteHealth(env) {
   const base = env && env.GUZHI_SITE_BASE;
   if (!base) return;
   try {
-    const r = await fetch(String(base).replace(/\/+$/, "") + "/api/v1/guzhi.json", {
+    // JSON API 不再公开发布；改读站点公开的 scan-index.js（页面本身使用的数据文件）
+    const r = await fetch(String(base).replace(/\/+$/, "") + "/data/scan-index.js", {
       headers: { "User-Agent": "guzhi-cron" },
     });
     if (!r.ok) {
       console.log(`[guzhi-cron] site health: HTTP ${r.status}`);
       if (await hasActiveRun(env, "revalue.yml")) return;
-      await dispatch(env, "revalue.yml", { label: "watchdog-api-error" });
+      await dispatch(env, "revalue.yml", { label: "watchdog-site-error" });
       return;
     }
-    const data = await r.json();
-    // 以数据日期(dataAsOf)判断新鲜度；generatedAt 只是生成时间，daily 更新 1 只也会变新
-    const asOf = String(data.dataAsOf || "").slice(0, 10);
+    const js = await r.text();
+    const m = js.match(/window\.GUZHI_SCAN\.dataAsOf\s*=\s*"([^"]*)"/);
+    const asOf = String((m && m[1]) || "").slice(0, 10);
+    // 以数据日期(dataAsOf)判断新鲜度；builtAt 只是生成时间，daily 更新 1 只也会变新
     const stamped = asOf ? Date.parse(asOf + "T00:00:00+08:00") : NaN;
     const ageDays = Number.isFinite(stamped) ? (Date.now() - stamped) / 86400000 : 999;
-    const count = Number(data.count || 0);
+    const count = (js.match(/"code"\s*:/g) || []).length;
     const staleDays = Number(env.GUZHI_STALE_DAYS || 35);
     const minCount = Number(env.GUZHI_MIN_COUNT || 0);
     const healthy = ageDays <= staleDays && count > 0 && (!minCount || count >= minCount);

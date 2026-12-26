@@ -45,9 +45,14 @@ for (const f of files) {
 
 items.sort((a, b) => (a.code < b.code ? -1 : 1));
 
+const tsVals = items.map(x => String(x.ts || '').slice(0, 10)).filter(Boolean).sort();
+const dataAsOf = tsVals.length ? tsVals[tsVals.length - 1] : '';
+const oldestTs = tsVals.length ? tsVals[0] : '';
 const out =
   'window.GUZHI_SCAN = window.GUZHI_SCAN || {};\n' +
   'window.GUZHI_SCAN.builtAt = "' + new Date().toISOString().slice(0, 19).replace('T', ' ') + '";\n' +
+  'window.GUZHI_SCAN.dataAsOf = "' + dataAsOf + '";\n' +
+  'window.GUZHI_SCAN.oldestDataTimestamp = "' + oldestTs + '";\n' +
   'window.GUZHI_SCAN.items = ' + JSON.stringify(items) + ';\n';
 
 fs.writeFileSync(path.join(dir, 'scan-index.js'), out, 'utf8');

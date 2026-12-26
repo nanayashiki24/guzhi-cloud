@@ -222,9 +222,14 @@ class OutputManager:
 
         # 生成文件
         built_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ts_vals = sorted(str(x.get("ts") or "")[:10] for x in items if str(x.get("ts") or ""))
+        data_as_of = ts_vals[-1] if ts_vals else ""
+        oldest_ts = ts_vals[0] if ts_vals else ""
         content = (
             f'window.GUZHI_SCAN = window.GUZHI_SCAN || {{}};\n'
             f'window.GUZHI_SCAN.builtAt = "{built_at}";\n'
+            f'window.GUZHI_SCAN.dataAsOf = "{data_as_of}";\n'
+            f'window.GUZHI_SCAN.oldestDataTimestamp = "{oldest_ts}";\n'
             f'window.GUZHI_SCAN.items = {json.dumps(items, ensure_ascii=False, indent=2)};\n'
         )
 

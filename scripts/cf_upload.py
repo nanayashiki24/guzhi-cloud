@@ -4,8 +4,8 @@
 用法：python scripts/cf_upload.py --project guzhi-cloud [--force] [--branch main]
 环境变量：CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / CF_PAGES_PROJECT
 
-安全：collect() 使用发布白名单，只上传站点页面、data 和 API 文件；
-runs/、audit_report.json、retry_codes.txt、日志等内部运行文件永不发布。
+安全：collect() 使用发布白名单，只上传站点页面与 data 文件；
+/api/* JSON 接口、runs/、audit_report.json、retry_codes.txt、日志等永不发布到公开站点。
 """
 from __future__ import annotations
 
@@ -31,21 +31,18 @@ UPLOAD_BATCH = 40
 
 _ROOT_ALLOWED = {"index.html", "guzhi.html", "scan.html", "_headers", "favicon.ico"}
 _CODED_JS_RE = re.compile(r"^data/\d{6}\.js$")
-_CODED_API_RE = re.compile(r"^api/v1/stocks/\d{6}\.json$")
-_API_ALLOWED = {
-    "api/guzhi.json",
-    "api/v1/guzhi.json",
-    "api/v1/schema.json",
-}
 
 
 def _allowed_rel(rel: str) -> bool:
-    """发布白名单：只允许静态站点与 API 文件进入 Cloudflare Pages。"""
-    if rel in _ROOT_ALLOWED or rel in _API_ALLOWED:
+    """发布白名单：只允许静态站点页面与 data 文件进入 Cloudflare Pages。
+
+    JSON API（api/*）不再发布到公网；如需外部接入请走私有部署/鉴权网关。
+    """
+    if rel in _ROOT_ALLOWED:
         return True
     if rel in {"data/manifest.js", "data/scan-index.js"}:
         return True
-    return bool(_CODED_JS_RE.match(rel) or _CODED_API_RE.match(rel))
+    return bool(_CODED_JS_RE.match(rel))
 
 
 def load_env() -> tuple[str, str]:

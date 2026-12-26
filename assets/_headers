@@ -1,9 +1,3 @@
-/api/v1/*
-  Access-Control-Allow-Origin: *
-  Access-Control-Allow-Methods: GET, OPTIONS
-  Cache-Control: public, max-age=300, s-maxage=300
-
+# 公开站点不再发布 JSON API（/api/*）；如遇旧路径缓存，禁止缓存并回退页面
 /api/*
-  Access-Control-Allow-Origin: *
-  Access-Control-Allow-Methods: GET, OPTIONS
-  Cache-Control: public, max-age=300
+  Cache-Control: no-store

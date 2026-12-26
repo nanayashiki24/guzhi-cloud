@@ -163,15 +163,12 @@ gh workflow run revalue.yml -f codes="600519,002307" -f label=canary
 ```
 
 
-## API（给其他项目接入）
+## JSON 输出（内部/本地）
 
-- 全量摘要：`/api/v1/guzhi.json`（兼容旧路径 `/api/guzhi.json`）
-- 单只详情：`/api/v1/stocks/{code}.json`
-- Schema：`/api/v1/schema.json`
-- 字段说明与示例：[docs/api.md](docs/api.md)
-- CORS 全开放（`assets/_headers` 注入；`Access-Control-Allow-Origin: *`）
-
-API 与站点在同一次 finalize 里原子生成、一起部署；更新节奏：每月 28 日全量 + 每日补估（含固定池新增、失败重试、过期刷新与基本面数据变化检测）。
+- **公网站点不再发布 `/api/*` JSON**；Cloudflare Pages 只上传页面和 `data/*.js`，外部不能直接获取 JSON API；
+- 本地可用 `scripts/gen_api_json.py` / `finalize_site.py` 生成内部 JSON 到 `output/api/`（已 gitignore，不会被公开部署）；
+- 如确需外部项目接入，请另行部署在鉴权网关/私有服务后；
+- 字段说明见 [docs/api.md](docs/api.md)；更新节奏：每月 28 日全量 + 每日补估（含固定池新增、失败重试、过期刷新与基本面数据变化检测）。
 
 ## 调度（CF Worker cron）
 
@@ -205,7 +202,7 @@ finalize 安全机制：
 - 调度：daily 与 revalue 共享部署并发组；取消的 revalue 不自动部署；daily 大缺口自动分片；计算 diff 前先回填线上 manifest；缓存仅在 finalize 成功后保存。
 - 数据：进入 LLM 前校验价格/财务期数/行业；同业中位数使用标准中位数且排除本股；缺失行情/损坏文件进入重试；F9 主营缺失不得编造。
 - 方法路由：按 `data/seed/methodology.json` 的优先级与关键词驱动；C4 使用真实股息率与多年利润稳定性；C7 优先年度/TTM 口径；C2 增加非金融高负债 ROE>25%/现金流检查；C5 仅使用 stage0 事件或公告事件词（避免“上市公司”误匹配）；C3 补齐 PCB。
-- 质量审计：`audit_data.py` 输出宽度分布、分区分布、时间戳异常、gaps/traps/segments/peers 完整度等质量报告；部署白名单只发布页面/数据/API，`runs/`、`audit_report.json`、`retry_codes.txt` 永不进入公开站点。
+- 质量审计：`audit_data.py` 输出宽度分布、分区分布、时间戳异常、gaps/traps/segments/peers 完整度等质量报告；部署白名单只发布页面/数据文件（不含 `api/`），`runs/`、`audit_report.json`、`retry_codes.txt` 永不进入公开站点。
 
 
 ## 单账号 cg2api 安全模式（2026-12）

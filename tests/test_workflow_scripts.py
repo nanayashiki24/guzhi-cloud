@@ -28,7 +28,8 @@ def test_cf_upload_whitelist(tmp_path, monkeypatch):
         p.write_text("x", encoding="utf-8")
     monkeypatch.setattr(cf, "OUTPUT_DIR", tmp_path)
     rels = {f["rel"] for f in cf.collect()}
-    assert "guzhi.html" in rels and "api/v1/stocks/000001.json" in rels
+    assert "guzhi.html" in rels and "data/000001.js" in rels
+    assert not any(r.startswith("api/") for r in rels)  # JSON API 不再公开发布
     assert "runs/run.json" not in rels
     assert "audit_report.json" not in rels
     assert "retry_codes.txt" not in rels
