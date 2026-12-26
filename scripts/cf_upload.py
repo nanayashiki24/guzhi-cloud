@@ -4,8 +4,9 @@
 用法：python scripts/cf_upload.py --project guzhi-cloud [--force] [--branch main]
 环境变量：CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / CF_PAGES_PROJECT
 
-安全：collect() 使用发布白名单，只上传站点页面与 data 文件；
-/api/* JSON 接口、runs/、audit_report.json、retry_codes.txt、日志等永不发布到公开站点。
+安全：collect() 使用发布白名单，只上传站点页面、data 文件与配置的 JSON API；
+JSON API 通过 GUZHI_API_PREFIX（GitHub Secret / 本地 env）映射到不公开的路径前缀，
+仓库不保存实际前缀；runs/、audit_report.json、retry_codes.txt、日志等永不发布。
 """
 from __future__ import annotations
 
@@ -31,13 +32,26 @@ UPLOAD_BATCH = 40
 
 _ROOT_ALLOWED = {"index.html", "guzhi.html", "scan.html", "_headers", "favicon.ico"}
 _CODED_JS_RE = re.compile(r"^data/\d{6}\.js$")
+_LOCAL_API_RE = re.compile(
+    r"^api/(?:guzhi\.json|v1/(?:guzhi\.json|schema\.json|stocks/\d{6}\.json))$")
+
+
+def _api_prefix() -> str:
+    """JSON API 的公开路径前缀（来自 Secret/env，不在仓库保存实际值）。"""
+    p = os.environ.get("GUZHI_API_PREFIX", "").strip().strip("/")
+    if not p:
+        envf = PROJECT_ROOT / ".env"
+        if envf.exists():
+            for line in envf.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("GUZHI_API_PREFIX="):
+                    p = line.split("=", 1)[1].strip().strip("/")
+                    break
+    return p
 
 
 def _allowed_rel(rel: str) -> bool:
-    """发布白名单：只允许静态站点页面与 data 文件进入 Cloudflare Pages。
-
-    JSON API（api/*）不再发布到公网；如需外部接入请走私有部署/鉴权网关。
-    """
+    """非 API 文件的发布白名单：只允许站点页面与 data 文件进入 Cloudflare Pages。"""
     if rel in _ROOT_ALLOWED:
         return True
     if rel in {"data/manifest.js", "data/scan-index.js"}:
@@ -77,10 +91,18 @@ def collect() -> list[dict]:
     for p in sorted(OUTPUT_DIR.rglob("*")):
         if not p.is_file():
             continue
-        rel = p.relative_to(OUTPUT_DIR).as_posix()
-        if not _allowed_rel(rel):
-            skipped += 1
-            continue
+        raw_rel = p.relative_to(OUTPUT_DIR).as_posix()
+        if raw_rel.startswith("api/"):
+            prefix = _api_prefix()
+            if not prefix or not _LOCAL_API_RE.match(raw_rel):
+                skipped += 1
+                continue
+            rel = prefix + "/" + raw_rel[4:]
+        else:
+            if not _allowed_rel(raw_rel):
+                skipped += 1
+                continue
+            rel = raw_rel
         out.append({
             "path": p,
             "rel": rel,

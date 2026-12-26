@@ -27,9 +27,19 @@ def test_cf_upload_whitelist(tmp_path, monkeypatch):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("x", encoding="utf-8")
     monkeypatch.setattr(cf, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(cf, "PROJECT_ROOT", tmp_path)  # 避免读取本地 ignored .env
+    monkeypatch.delenv("GUZHI_API_PREFIX", raising=False)
+    # 未配置前缀时不上传 API（安全默认）
+    rels_no_api = {f["rel"] for f in cf.collect()}
+    assert "guzhi.html" in rels_no_api and "data/000001.js" in rels_no_api
+    assert not any(r.endswith(".json") for r in rels_no_api)
+    # 配置 Secret 前缀后，API 映射到不公开前缀，而不是固定的 api/
+    monkeypatch.setenv("GUZHI_API_PREFIX", "s3cr3t")
     rels = {f["rel"] for f in cf.collect()}
     assert "guzhi.html" in rels and "data/000001.js" in rels
-    assert not any(r.startswith("api/") for r in rels)  # JSON API 不再公开发布
+    assert "s3cr3t/v1/guzhi.json" in rels
+    assert "s3cr3t/v1/stocks/000001.json" in rels
+    assert not any(r.startswith("api/") for r in rels)
     assert "runs/run.json" not in rels
     assert "audit_report.json" not in rels
     assert "retry_codes.txt" not in rels

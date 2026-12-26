@@ -1,20 +1,23 @@
-# 静态 JSON API（内部/本地产物，不公开部署）
+# 静态 JSON API（公开，但地址前缀不写入仓库）
 
-> 安全说明：公网 Cloudflare Pages 站点**不再发布 `/api/*` JSON 文件**，避免外部直接批量抓取。
-> 以下结构仅作为本地/内部生成产物（`output/api/`）的字段说明；如需外部接入，请放到私有鉴权网关后，不要直接上传到公开静态站点。
+> 安全说明：JSON API 正常公开部署，但实际路径前缀由 `GUZHI_API_PREFIX`（GitHub Secret / 本地 env）控制，
+> 仓库、文档和页面源码里都不保存真实前缀。完整地址只私下提供给需要的调用方；
+> 未配置 `GUZHI_API_PREFIX` 时本地部署会跳过 API 上传。
 
 ## 端点
 
+以下路径中的 `<prefix>` = 私下的 `GUZHI_API_PREFIX`：
+
 | 端点 | 说明 |
 |---|---|
-| `GET /api/v1/guzhi.json` | 全部标的最新估值摘要（`items` 以股票代码为键） |
-| `GET /api/v1/stocks/{code}.json` | 单只标的完整估值详情（与 `guzhi.html?stock=code` 同源） |
-| `GET /api/v1/schema.json` | 字段说明与版本 |
-| `GET /api/guzhi.json` | 兼容旧路径，与 `/api/v1/guzhi.json` 内容一致 |
+| `GET /<prefix>/v1/guzhi.json` | 全部标的最新估值摘要（`items` 以股票代码为键） |
+| `GET /<prefix>/v1/stocks/{code}.json` | 单只标的完整估值详情（与 `guzhi.html?stock=code` 同源） |
+| `GET /<prefix>/v1/schema.json` | 字段说明与版本 |
+| `GET /<prefix>/guzhi.json` | 兼容路径，与 `v1/guzhi.json` 内容一致 |
 
-公开站点返回的 `/api/*` 不是 JSON（会落到站点 HTML 回退），外部无法直接获取 JSON API。
+旧 `/api/*` 路径已停用（不返回 JSON）。公开 API 支持 CORS。
 
-## `/api/v1/guzhi.json` 结构
+## `/<prefix>/v1/guzhi.json` 结构
 
 ```json
 {
@@ -62,7 +65,7 @@
 
 ## 生成一模一样的个股网页
 
-`/api/v1/stocks/{code}.json` 与站点 `data/{code}.js` 中 `window.GUZHI["{code}"]` 的对象**字段完全一致**（是同一份数据去掉 JS 包装后的纯 JSON），因此包含生成 `guzhi.html?stock={code}` 所需的全部内容：
+`/<prefix>/v1/stocks/{code}.json` 与站点 `data/{code}.js` 中 `window.GUZHI["{code}"]` 的对象**字段完全一致**（是同一份数据去掉 JS 包装后的纯 JSON），因此包含生成 `guzhi.html?stock={code}` 所需的全部内容：
 `code/name/market/symbol/dataTimestamp/shares/snapshot/fairRange/buyLine/midPoint/levels/zones/traps/segments/scenarios/peers/marketPricing/premiumDiscount/marketImplied/dataFingerprint/triggers/gaps/footer`。
 
 `dataFingerprint` 是估值时底座基本面数据（最新财务期/主要指标、业绩预告、分红、公司简况/行业）的 16 位指纹；每日 `detect_changes.py` 用它判断是否需要重估，不包含行情、估值历史等高频数据。

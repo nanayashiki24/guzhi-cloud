@@ -1,3 +1,8 @@
-# 公开站点不再发布 JSON API（/api/*）；如遇旧路径缓存，禁止缓存并回退页面
+# 旧 /api/* 路径不再使用，禁止缓存；JSON API 使用独立 Secret 前缀
 /api/*
   Cache-Control: no-store
+
+# 公开 JSON API 支持跨域读取
+/*
+  Access-Control-Allow-Origin: *
+  Access-Control-Allow-Methods: GET, OPTIONS
