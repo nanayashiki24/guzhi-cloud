@@ -11,6 +11,7 @@ import json
 import os
 import re
 import time
+import uuid
 import logging
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -439,7 +440,8 @@ class ValuationEngine:
             logger.debug(f"[{code}] 预校正异常（跳过）: {e}")
         return notes
 
-    def value_single(self, code: str, auto_fix: bool = True, prep: dict | None = None) -> tuple[bool, dict, list[str]]:
+    def value_single(self, code: str, auto_fix: bool = True, prep: dict | None = None,
+                     cache_bust: bool = False) -> tuple[bool, dict, list[str]]:
         """对单只股票执行完整估值
 
         流程:
@@ -573,6 +575,13 @@ class ValuationEngine:
             code, data_context, web_context, peers_context, reference_supplement,
             method_directives=method_directives, company_class=company_class,
         )
+        if cache_bust:
+            # cg2api 有 60s 文本响应缓存；JSON 解析失败后的串行重试必须带唯一标识，
+            # 否则相同 prompt 会立即命中缓存、原样返回坏响应（002845/002916 实测 0.4s 重试失败）。
+            user_prompt += (
+                f"\n\n[重新生成请求 ID: {uuid.uuid4().hex[:12]}；"
+                "请重新独立生成完整、合法、可被 json.loads 直接解析的 JSON，不要截断。]"
+            )
 
         # 2026-11-09 优化：修复轮 2→1。实测返工率仅 5.6%，且失败的多是算术类
         # （已由预校正+确定性矫正接管），第 2 轮 LLM 修复的边际收益很低却要
@@ -968,7 +977,7 @@ class BatchRunner:
                         logger.info(f"[{code}] 串行重试 {retry + 1}/{max_retries}"
                                     f"{'（复用底座数据）' if retry else ''}...")
                         success2, data2, errors2 = self.engine.value_single(
-                            code, prep=(_prep or None))
+                            code, prep=_prep, cache_bust=True)
                         if success2:
                             run["completedCodes"].append(code)
                             if code in run.get("failedCodes", []):
