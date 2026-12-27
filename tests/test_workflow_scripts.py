@@ -132,3 +132,15 @@ def test_daily_diff_merges_changed_codes_and_filters_pool(tmp_path, monkeypatch)
     # 000001 有产出且数据变化 -> 纳入；000002 无产出 -> 作为缺失纳入但不算 changed；
     # 000099 不在固定池 -> 被过滤
     assert "000001" in codes and "000002" in codes and "000099" not in codes
+
+
+def test_workflow_action_pins_are_full_and_consistent():
+    """所有工作流里同名 action 必须固定为同一个 40 位提交号（防止手改工作流时抄错版本号）"""
+    import re
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+    pins = {}
+    for f in sorted(wf.glob("*.yml")):
+        for name, sha in re.findall(r"uses:\s+(actions/[a-z-]+(?:/[a-z-]+)?)@([0-9A-Za-z]+)",
+                                    f.read_text(encoding="utf-8")):
+            assert re.fullmatch(r"[0-9a-f]{40}", sha), (f.name, name, sha)
+            assert pins.setdefault(name, sha) == sha, (f.name, name, sha, pins[name])
