@@ -168,6 +168,7 @@ gh workflow run revalue.yml -f codes="600519,002307" -f label=canary
 
 - JSON API 会随站点部署，但路径前缀由 GitHub Secret `GUZHI_API_PREFIX` 控制，**仓库/文档/页面源码均不出现真实前缀**；完整地址只私下提供给调用方；
 - 未设置 `GUZHI_API_PREFIX` 时部署脚本会跳过 API 上传；
+- `cf_upload.py` 默认拒绝没有任何 `data/*.js` 的空站点部署，防止从空工作目录/空缓存误覆盖线上；仅首次初始化空 Pages 项目时显式加 `--allow-empty`；
 - 端点结构见 [docs/api.md](docs/api.md)；更新节奏：每月 28 日全量 + 每日补估（含固定池新增、失败重试、过期刷新与基本面数据变化检测）。
 
 ## 调度（CF Worker cron）

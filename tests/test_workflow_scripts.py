@@ -45,6 +45,14 @@ def test_cf_upload_whitelist(tmp_path, monkeypatch):
     assert "retry_codes.txt" not in rels
 
 
+def test_cf_upload_refuses_empty_stock_data(tmp_path, monkeypatch):
+    (tmp_path / "guzhi.html").write_text("html", encoding="utf-8")
+    monkeypatch.setattr(cf, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(cf, "PROJECT_ROOT", tmp_path)
+    monkeypatch.delenv("GUZHI_API_PREFIX", raising=False)
+    assert cf.deploy("guzhi-cloud", False) == 1
+
+
 def test_merge_prune_and_retry_filter(tmp_path, monkeypatch):
     monkeypatch.setattr(fs, "load_pool_codes", lambda: {"000001", "600519"})
     out = tmp_path / "out"

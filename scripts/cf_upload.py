@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """纯 Python 的 Cloudflare Pages 直传（云端版：凭据走环境变量/Secrets）
 
-用法：python scripts/cf_upload.py --project guzhi-cloud [--force] [--branch main]
+用法：python scripts/cf_upload.py --project guzhi-cloud [--force] [--branch main] [--allow-empty]
 环境变量：CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / CF_PAGES_PROJECT
 
 安全：collect() 使用发布白名单，只上传站点页面、data 文件与配置的 JSON API；
@@ -171,9 +171,13 @@ def unwrap(r: requests.Response) -> dict:
     return d.get("result") or {}
 
 
-def deploy(project: str, force: bool, branch: str = "") -> int:
-    api_token, account = load_env()
+def deploy(project: str, force: bool, branch: str = "", allow_empty: bool = False) -> int:
     files = collect()
+    stock_files = [f for f in files if _CODED_JS_RE.match(f["rel"])]
+    if not stock_files and not allow_empty:
+        print("拒绝部署：没有可发布的 data/*.js 估值文件；如确需空站点初始化请显式加 --allow-empty")
+        return 1
+    api_token, account = load_env()
     if not files:
         print("没有可发布文件")
         return 1
@@ -238,6 +242,7 @@ def main() -> int:
     parser.add_argument("--project", default=os.environ.get("CF_PAGES_PROJECT", "").strip())
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--branch", default="", help="部署分支（空=production）")
+    parser.add_argument("--allow-empty", action="store_true", help="允许没有 data/*.js 时部署（仅用于首次空项目初始化）")
     parser.add_argument("--list", action="store_true", help="只打印将发布的文件清单（不上传）")
     args = parser.parse_args()
     if args.list:
@@ -247,7 +252,8 @@ def main() -> int:
         return 0
     if not args.project:
         raise SystemExit("❌ 缺 --project 或环境变量 CF_PAGES_PROJECT")
-    return deploy(project=args.project, force=args.force, branch=args.branch)
+    return deploy(project=args.project, force=args.force, branch=args.branch,
+                  allow_empty=args.allow_empty)
 
 
 if __name__ == "__main__":
