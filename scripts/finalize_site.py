@@ -29,7 +29,8 @@ from valuation_expert.config import load_config  # noqa: E402
 from valuation_expert.output_manager import OutputManager  # noqa: E402
 from valuation_expert.utils import atomic_write_text  # noqa: E402
 from scripts.site_state import (fetch_live_manifest, backfill_from_live,  # noqa: E402
-                                parse_stock_js, valid_stock_js)
+                                parse_stock_js, valid_stock_js,
+                                probe_live_manifest)
 
 _CODE_RE = re.compile(r"^\d{6}$")
 
@@ -65,6 +66,14 @@ def merge_artifacts(artifacts_dir: Path, out_dir: Path) -> int:
             except Exception:
                 pass
     return n
+
+
+def _artifact_codes(artifacts_dir: Path) -> set[str]:
+    """分片产物里有效的标的代码集合（data/NNNNNN.js）"""
+    if not artifacts_dir.exists():
+        return set()
+    return {p.stem for p in artifacts_dir.rglob("*.js")
+            if _CODE_RE.match(p.stem) and p.parent.name == "data" and valid_stock_js(p)}
 
 
 def rebuild_manifest(out_dir: Path) -> int:
@@ -231,6 +240,8 @@ def main() -> int:
     ap.add_argument("--live-base", default=os.environ.get("GUZHI_LIVE_BASE", "").strip())
     ap.add_argument("--min-retention", type=float, default=0.95)
     ap.add_argument("--prune-to-pool", action="store_true")
+    ap.add_argument("--only-if-new", action="store_true",
+                    help="仅当分片产物含有线上还没有的标的时才重建部署（定时同步用）")
     args = ap.parse_args()
 
     out_dir = _output_dir()
@@ -242,7 +253,29 @@ def main() -> int:
     logger.info(f"合入产物 {merged} 个")
 
     live_base = args.live_base or (f"https://{args.project}.pages.dev" if args.project else "")
-    live_codes = fetch_live_manifest(live_base) if live_base else None
+    live_ok: bool | None = None   # --only-if-new 时表示线上状态已确认
+    if args.only_if_new:
+        # 定时同步只负责把分片产物里线上还没有的标的补上线；线上已是最新就什么都不做
+        live_ok, live_codes = probe_live_manifest(live_base) if live_base else (False, None)
+        if not live_ok:
+            logger.info("无法确认线上状态，跳过本次同步（不部署）")
+            return 0
+        art = _artifact_codes(artifacts_dir)
+        new = art - set(live_codes)
+        if not new:
+            logger.info("线上已包含全部分片产物，无需发布")
+            return 0
+        logger.info(f"分片产物中 {len(new)} 只线上还没有，继续同步")
+        # 同步模式以"分片产物 + 线上"为准：缓存里不属于分片产物的旧数据先清掉，再从线上回填，
+        # 避免缓存比线上旧时把线上较新的结果盖回去
+        for f in (out_dir / "data").glob("[0-9]" * 6 + ".js"):
+            if f.stem not in art:
+                f.unlink()
+                json_f = out_dir / "api" / "v1" / "stocks" / f"{f.stem}.json"
+                if json_f.exists():
+                    json_f.unlink()
+    else:
+        live_codes = fetch_live_manifest(live_base) if live_base else None
     live_count = len(live_codes) if live_codes is not None else 0
     if live_codes:
         filled, failed = backfill_from_live(live_base, out_dir, live_codes)
@@ -284,15 +317,20 @@ def main() -> int:
             logger.error("--deploy 需要 CLOUDFLARE_API_TOKEN")
             return 1
         expected = live_count
+        confirmed = bool(args.only_if_new and live_ok)
         if args.prune_to_pool:
             pool_codes = load_pool_codes()
             pool_n = len(pool_codes)
             if pool_n > 0:
-                expected = min(live_count, pool_n) if live_count > 0 else pool_n
-            elif live_count <= 0 and not args.force_deploy:
+                if confirmed:
+                    # 同步模式只要求不比线上少；线上确认为空时本次是纯增量
+                    expected = min(live_count, pool_n)
+                else:
+                    expected = min(live_count, pool_n) if live_count > 0 else pool_n
+            elif live_count <= 0 and not confirmed and not args.force_deploy:
                 logger.error("部署保护触发：无法读取线上 manifest 和固定池，已中止部署")
                 return 1
-        if live_count <= 0 and expected <= 0 and not args.force_deploy:
+        if live_count <= 0 and expected <= 0 and not confirmed and not args.force_deploy:
             logger.error("部署保护触发：无法确认线上数量/固定池数量，已中止部署")
             return 1
         if expected > 0 and n_manifest < int(expected * args.min_retention):

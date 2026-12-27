@@ -43,6 +43,7 @@ scripts/
   smoke_sources.py               数据源 + LLM 冒烟
   make_shards.py                 池 → Actions matrix 分片
   finalize_site.py               合并 shard 产物 → manifest/scan-index/guzhi.json → 部署
+  publish_live.py                分片内实时发布：跑成功一只即合并进线上站点并部署
   gen_api_json.py                生成 output/api/guzhi.json
   cf_upload.py                   纯 Python Cloudflare Pages 直传
   audit_data.py                  S1~S6 体检
@@ -53,8 +54,9 @@ cloudflare/
   wrangler.jsonc
 .github/workflows/
   smoke.yml                      数据源冒烟
-  revalue.yml                    全量/指定代码（prepare → matrix shard → finalize+deploy）
-  daily.yml                      每日 diff（缺估自动补）
+  revalue.yml                    全量/指定代码（prepare → matrix shard 实时发布 → finalize+deploy）
+  daily.yml                      每日 diff（缺估自动补，分片内实时发布）
+  finalize.yml                   站点重建/部署；每 2 小时同步旧版全量任务已完成的分片
   sync-ref.yml                   月度参考数据刷新
 ```
 
@@ -170,18 +172,21 @@ gh workflow run revalue.yml -f codes="600519,002307" -f label=canary
 - 未设置 `GUZHI_API_PREFIX` 时部署脚本会跳过 API 上传；
 - `cf_upload.py` 默认拒绝没有任何 `data/*.js` 的空站点部署，防止从空工作目录/空缓存误覆盖线上；仅首次初始化空 Pages 项目时显式加 `--allow-empty`；
 - 端点结构见 [docs/api.md](docs/api.md)；更新节奏：每月 28 日全量 + 每日补估（含固定池新增、失败重试、过期刷新与基本面数据变化检测）。
+- **跑成功一只即发布**：分片任务里的后台进程（`scripts/publish_live.py`）把已成功的标的实时合并进线上站点并部署，JSON API 随之增长，不等整轮跑完；整轮结束的 finalize 仍做一次全量合并部署兜底。
 
 ## 调度（CF Worker cron）
 
-- 每月 28 日 09:00（北京时间）→ `revalue.yml`（prepare 预检 → shard 级 LLM 预检/快速失败 → ~140 只/片，max-parallel 2 → 统一部署锁 finalize）
+- 每月 28 日 09:00（北京时间）→ `revalue.yml`（prepare 预检 → shard 级 LLM 预检/快速失败 → 100 只/片，max-parallel 1，片内逐只实时发布 → 统一部署锁 finalize）
 - 每日 23:30 → `sync-pool.yml`（按参考项目固定池 JSON 同步 `data/seed/pool_week.json`）
-- 每日 23:50 → `daily.yml`（优先重试队列 + 缺估/损坏/过期（默认 35 天）+ 基本面数据指纹变化 diff；超过阈值自动按 60 只/片分片执行）
-- 每日 12:00 → 站点新鲜度看门狗（`api/v1/guzhi.json` 超过 40 天或 count=0 时自动重跑全量）
+- 每日 23:50 → `daily.yml`（优先重试队列 + 缺估/损坏/过期（默认 35 天）+ 基本面数据指纹变化 diff；超过阈值自动按 60 只/片分片执行，片内逐只实时发布）
+- 每日 12:00 → 站点新鲜度看门狗（读 `data/scan-index.js`：`dataAsOf` 超过 35 天或数量低于阈值时自动重跑全量）
 - 每月 10 日 09:10 → `sync-ref.yml`（刷新 `industry_map` 行业映射并提交回 `data/seed/`）
+- 每 2 小时 → `finalize.yml` 定时同步（仅当有旧版工作流的全量任务在跑时，把它已完成的分片补上线；新版工作流的分片自带实时发布，会直接跳过）
 
 finalize 安全机制：
 - 部署前从线上站点回填本地缺失的 `data/*.js`，避免 Actions cache 被清理导致站点缩水
 - 部署保护：合并后数量 < 线上 × 95% 时中止部署（需 `--force-deploy` 才绕过）
+- 实时发布只增不减：线上状态读不到、回填不完整、或发布目录标的数少于线上时，本轮不部署；发布失败不影响估值进程
 - 聚合 `runs/*.json` 写 `output/retry_codes.txt`，daily 自动补跑失败/未完成代码
 - 生成版本化静态 API（见 `docs/api.md`）：`/api/v1/guzhi.json`、`/api/v1/stocks/{code}.json`、`/api/v1/schema.json`
 

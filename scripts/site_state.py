@@ -47,6 +47,38 @@ def fetch_live_manifest(live_base: str) -> list[str] | None:
         return None
 
 
+def probe_live_manifest(live_base: str) -> tuple[bool, list[str]]:
+    """读取线上 manifest 代码表，返回 (ok, codes)。
+
+    ok=False 表示无法确认线上状态（网络/服务异常/manifest 损坏），调用方不得据此部署；
+    codes 为空表示线上尚无数据。fetch_live_manifest 把"线上为空"和"读取失败"都返回 None，
+    增量发布需要区分这两种情况，所以单独提供。
+    """
+    if not live_base:
+        return False, []
+    try:
+        r = _live_session().get(live_base.rstrip("/") + "/data/manifest.js", timeout=20)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"读取线上 manifest 失败: {type(e).__name__}")
+        return False, []
+    if r.status_code == 404:
+        return True, []
+    if r.status_code != 200:
+        logger.warning(f"读取线上 manifest 失败: HTTP {r.status_code}")
+        return False, []
+    m = _MANIFEST_RE.search(r.text)
+    if not m:
+        # Pages 没有 404.html 时会用 index.html 兜底（HTTP 200），等同于线上没有 manifest
+        return True, []
+    try:
+        items = json.loads(m.group(1))
+    except json.JSONDecodeError:
+        logger.warning("线上 manifest 解析失败")
+        return False, []
+    codes = [str(x.get("code")) for x in items if isinstance(x, dict) and x.get("code")]
+    return True, [c for c in codes if _CODE_RE.match(c)]
+
+
 def backfill_from_live(live_base: str, out_dir: Path, live_codes: list[str]) -> tuple[int, int]:
     """把线上已有但本地缺失的 data/{code}.js 拉回本地，防止缓存丢失后站点缩水"""
     data_dir = Path(out_dir) / "data"

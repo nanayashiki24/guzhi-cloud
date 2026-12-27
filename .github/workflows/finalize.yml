@@ -2,16 +2,70 @@ name: finalize
 
 on:
   workflow_dispatch:
+    inputs:
+      merge_run_id:
+        description: "合入指定 revalue 运行已完成的分片（可选；留空=只用缓存+线上重建）"
+        default: ""
+  # 旧版工作流的全量任务（分片内没有实时发布）运行期间，每 2 小时把已完成的分片同步上线。
+  # cron 为 UTC；新版工作流的分片跑成功一只就实时发布，检测到后会直接跳过。
+  schedule:
+    - cron: "30 */2 * * *"
 
 permissions:
   contents: read
+  actions: read   # 读取全量任务状态并下载其已完成的分片产物
 
 concurrency:
   group: guzhi-finalize
   cancel-in-progress: false
 
 jobs:
+  find:
+    if: github.event_name == 'schedule' || inputs.merge_run_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sync: ${{ steps.find.outputs.sync }}
+      run_id: ${{ steps.find.outputs.run_id }}
+    steps:
+      - name: 定位需要同步的全量任务
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          MERGE_RUN_ID: ${{ inputs.merge_run_id }}
+        run: |
+          RID="$MERGE_RUN_ID"
+          if [ -z "$RID" ]; then
+            RID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/revalue.yml/runs?per_page=20" \
+              --jq '[.workflow_runs[]
+                     | select(.status=="in_progress" or .status=="queued" or .status=="waiting")
+                     | select((now - (.run_started_at|fromdateiso8601)) < 8*86400)]
+                    | sort_by(.run_started_at) | last | .id // ""')
+          fi
+          SYNC=no
+          if [ -z "$RID" ]; then
+            echo "没有进行中的全量任务"
+          elif [ "$EVENT" != "schedule" ]; then
+            SYNC=yes
+            echo "合入全量任务 $RID 已完成的分片"
+          else
+            SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RID" --jq '.head_sha')
+            if gh api "repos/$GITHUB_REPOSITORY/contents/scripts/publish_live.py?ref=$SHA" \
+                --jq '.sha' >/dev/null 2>&1; then
+              echo "全量任务 $RID 使用新版工作流，分片内已逐只实时发布，无需同步"
+            else
+              SYNC=yes
+              echo "全量任务 $RID 使用旧版工作流，同步其已完成的分片"
+            fi
+          fi
+          echo "run_id=$RID" >> "$GITHUB_OUTPUT"
+          echo "sync=$SYNC" >> "$GITHUB_OUTPUT"
+
   finalize:
+    needs: find
+    # find 被跳过（手动触发且未指定 merge_run_id）时按原逻辑用缓存 + 线上重建
+    if: always() && (needs.find.result == 'skipped' || needs.find.outputs.sync == 'yes')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     concurrency:
@@ -23,7 +77,16 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: 下载全量任务已完成的分片
+        if: needs.find.outputs.sync == 'yes'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          run-id: ${{ needs.find.outputs.run_id }}
+          github-token: ${{ github.token }}
+          pattern: shard-*
+          path: artifacts
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c729652d2fc39830 # v4
         with:
           path: |
             output/data
@@ -40,8 +103,14 @@ jobs:
           CF_PAGES_PROJECT: ${{ secrets.CF_PAGES_PROJECT }}
           GUZHI_API_PREFIX: ${{ secrets.GUZHI_API_PREFIX }}
         run: |
-          python scripts/finalize_site.py --artifacts /nonexistent --deploy --prune-to-pool --project "${CF_PAGES_PROJECT:-guzhi-cloud}"
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+          ARGS=(--deploy --prune-to-pool --project "${CF_PAGES_PROJECT:-guzhi-cloud}")
+          if [ "${{ needs.find.outputs.sync }}" = "yes" ]; then
+            ARGS+=(--artifacts artifacts --only-if-new)
+          else
+            ARGS+=(--artifacts /nonexistent)
+          fi
+          python scripts/finalize_site.py "${ARGS[@]}"
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c729652d2fc39830 # v4
         if: success()
         with:
           path: |
