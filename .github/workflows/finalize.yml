@@ -37,11 +37,18 @@ jobs:
         run: |
           RID="$MERGE_RUN_ID"
           if [ -z "$RID" ]; then
-            RID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/revalue.yml/runs?per_page=20" \
-              --jq '[.workflow_runs[]
-                     | select(.status=="in_progress" or .status=="queued" or .status=="waiting")
-                     | select((now - (.run_started_at|fromdateiso8601)) < 8*86400)]
-                    | sort_by(.run_started_at) | last | .id // ""')
+            RID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/revalue.yml/runs?per_page=20" | python3 -c '
+              import json, sys
+              from datetime import datetime, timezone
+              now = datetime.now(timezone.utc)
+              # 只认正在跑/排队的；等待并发锁的 pending 不算（否则排在后面的新版小任务会抢走判断）
+              active = ("in_progress", "queued", "waiting")
+              runs = [r for r in json.load(sys.stdin)["workflow_runs"]
+                      if r["status"] in active
+                      and (now - datetime.strptime(r["run_started_at"], "%Y-%m-%dT%H:%M:%SZ")
+                           .replace(tzinfo=timezone.utc)).days < 8]
+              runs.sort(key=lambda r: r["run_started_at"])
+              print(runs[-1]["id"] if runs else "")')
           fi
           SYNC=no
           if [ -z "$RID" ]; then

@@ -24,6 +24,10 @@ def _live_session():
     s = requests.Session()
     s.trust_env = False
     s.headers.update({"User-Agent": "guzhi-finalize/1.0"})
+    # 回填用 12 线程并发；requests 默认连接池只有 10，不加大就会反复丢弃连接、重做 TLS 握手
+    adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=16)
+    s.mount("https://", adapter)
+    s.mount("http://", adapter)
     return s
 
 

@@ -118,22 +118,21 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           GUZHI_API_PREFIX: ${{ secrets.GUZHI_API_PREFIX }}
-        # 估值与后台发布进程并行；发布失败只记日志/警告，不改变估值的退出码
+        # 估值与后台发布进程并行；发布失败只记日志/警告，不改变估值的退出码。
+        # 发布日志直接进任务日志（带 [publish] 标记），可与估值日志一起实时查看
         run: |
           set +e
           SITE="$RUNNER_TEMP/site"; FIN="$RUNNER_TEMP/shard_finished"; DONE="$RUNNER_TEMP/publish_done"
           mkdir -p "$SITE"
           trap 'touch "$FIN"' EXIT
           python scripts/publish_live.py --watch output --site "$SITE" --until-file "$FIN" \
-            --done-file "$DONE" --max-minutes 325 > "$RUNNER_TEMP/publish.log" 2>&1 &
+            --done-file "$DONE" --max-minutes 325 &
           PUB=$!
           python main.py --batch "$SHARD_CODES" --label "$LABEL"
           RC=$?
           touch "$FIN"
           for _ in $(seq 1 150); do [ -f "$DONE" ] && break; sleep 2; done
           kill "$PUB" 2>/dev/null; wait "$PUB" 2>/dev/null
-          echo "===== 后台实时发布日志（末 30 行）====="
-          tail -n 30 "$RUNNER_TEMP/publish.log"
           exit $RC
       - name: 兜底发布（分片末尾跑完的标的）
         if: always()

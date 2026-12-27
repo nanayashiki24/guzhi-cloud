@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -130,11 +131,36 @@ class LivePublisher:
         self.min_gap = min_gap
         self.backfill_budget = backfill_budget
         self.live_codes: list[str] = []
-        self._staged: dict[str, str] = {}   # 已成功发布的 code -> 内容哈希
+        self._child: subprocess.Popen | None = None   # 进行中的部署子进程
+        self._state_file = self.site_dir / ".publish_state.json"
+        self._staged: dict[str, str] = self._load_state()   # 已成功发布的 code -> 内容哈希
         self._om: OutputManager | None = None
         self._templates_ready = False
         self._last_deploy = 0.0
         self.deploys = 0
+
+    def _load_state(self) -> dict[str, str]:
+        """读取同一发布目录里已发布的记录：分片末尾的 --once 兜底据此判断是否还有新增"""
+        try:
+            obj = json.loads(self._state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {str(k): str(v) for k, v in obj.items()} if isinstance(obj, dict) else {}
+
+    def _save_state(self) -> None:
+        tmp = self._state_file.with_name(".publish_state.tmp")
+        tmp.write_text(json.dumps(self._staged), encoding="utf-8")
+        tmp.replace(self._state_file)
+
+    def terminate(self) -> None:
+        """结束进行中的部署子进程（收尾被终止时不留下孤儿部署进程）"""
+        child = self._child
+        if child is not None and child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
 
     def scan_watch(self) -> dict[str, str]:
         """--watch/data 下校验通过的 NNNNNN.js → 内容哈希（产出是原子写入，出现即完整）"""
@@ -216,18 +242,25 @@ class LivePublisher:
             return False
         env = dict(os.environ, GUZHI_OUTPUT_DIR=str(self.site_dir))
         cmd = [sys.executable, str(ROOT / "scripts" / "cf_upload.py"),
-               "--project", self.project, "--force"]
+               "--project", self.project]
+        child = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+        self._child = child
         try:
-            r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               text=True, timeout=900)
+            out, _ = child.communicate(timeout=900)
+            rc = child.returncode
         except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
             logger.error("部署超时")
             return False
-        for line in (r.stdout or "").splitlines():
+        finally:
+            self._child = None
+        for line in (out or "").splitlines():
             if line.startswith("[deploy]") and "个 OK" not in line:
                 logger.info("  " + line)
-        if r.returncode != 0:
-            logger.error(f"部署失败 rc={r.returncode}")
+        if rc != 0:
+            logger.error(f"部署失败 rc={rc}")
             return False
         self.deploys += 1
         self._last_deploy = time.monotonic()
@@ -246,6 +279,7 @@ class LivePublisher:
         if not self._deploy():
             return False
         self._staged.update(pend)
+        self._save_state()
         shown = ", ".join(sorted(pend)[:5]) + ("…" if len(pend) > 5 else "")
         logger.info(f"已发布 {len(pend)} 只（{shown}），线上共 {n} 只，第 {self.deploys} 次发布")
         return True
@@ -285,7 +319,9 @@ class LivePublisher:
 
 
 def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    # finalize_site 导入时已配置过根 logger，这里强制换成带 publish 标记的格式，便于在分片日志里辨认
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [publish][%(levelname)s] %(message)s",
+                        force=True)
     ap = argparse.ArgumentParser()
     ap.add_argument("--watch", required=True, help="估值输出目录（其 data/ 下新出现的 NNNNNN.js 即待发布）")
     ap.add_argument("--site", required=True, help="发布目录（与估值输出分离，避免污染分片产物）")
@@ -311,6 +347,13 @@ def main() -> int:
             print("::warning title=增量发布失败::分片产出未能实时上线（不影响估值；"
                   "运行结束的 finalize 仍会全量部署）")
         return 0 if ok else 1
+
+    def _on_terminate(*_args):
+        pub.terminate()
+        sys.exit(1)   # run() 的 finally 会写 done-file
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, _on_terminate)
     return pub.run(Path(args.until_file) if args.until_file else None,
                    Path(args.done_file) if args.done_file else None, args.max_minutes)
 

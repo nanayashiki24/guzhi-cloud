@@ -1,6 +1,8 @@
 import json
+import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -71,14 +73,21 @@ class FakeLive:
             self.server.server_close()
 
 
-def _fake_deploy(monkeypatch, rc=0):
-    calls = []
-
-    def run(cmd, env=None, **kwargs):
+class _FakeDeployProcess:
+    def __init__(self, calls, cmd, env=None, **kwargs):
         calls.append({"cmd": cmd, "env": dict(env or {})})
-        return SimpleNamespace(returncode=rc, stdout="[deploy] project=guzhi-cloud 3 个文件\n[deploy] ✅ 完成")
+        self.returncode = 0
 
-    monkeypatch.setattr(pl.subprocess, "run", run)
+    def communicate(self, timeout=None):
+        return "[deploy] project=guzhi-cloud 3 个文件\n[deploy] ✅ 完成", None
+
+    def poll(self):
+        return self.returncode
+
+
+def _fake_deploy(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pl.subprocess, "Popen", lambda cmd, **kw: _FakeDeployProcess(calls, cmd, **kw))
     return calls
 
 
@@ -150,7 +159,7 @@ def test_publish_merges_live_and_new_then_deploys(tmp_path, monkeypatch):
         assert len(calls) == 1
         assert calls[0]["env"]["GUZHI_OUTPUT_DIR"] == str(site)
         assert "--project" in calls[0]["cmd"] and "guzhi-cloud" in calls[0]["cmd"]
-        assert "--force" in calls[0]["cmd"]
+        assert "--force" not in calls[0]["cmd"]
 
         # 没有新产出：不部署
         assert pub.publish_once() is True
@@ -162,8 +171,55 @@ def test_publish_merges_live_and_new_then_deploys(tmp_path, monkeypatch):
         assert len(calls) == 2
         assert json.loads((site / "api" / "v1" / "stocks" / "300750.json").read_text(encoding="utf-8"))["snapshot"]["price"] == 20.0
         assert pub.deploys == 2
+
+        # 分片末尾的 --once 兜底是另一个进程：靠发布目录里的状态文件识别"已发布"，不重复部署
+        again = pl.LivePublisher(watch, site, "guzhi-cloud", live.base)
+        assert again.pending() == {}
+        assert again.publish_once() is True
+        assert len(calls) == 2
     finally:
         live.stop()
+
+
+def test_run_loop_publishes_each_new_stock_and_stops_on_until_file(tmp_path, monkeypatch):
+    live = FakeLive(["600519"])
+    live.start()
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "test-token")
+    monkeypatch.setenv("GUZHI_ENDPOINTS_JSON", ENDPOINTS)
+    calls = _fake_deploy(monkeypatch)
+    watch, site = tmp_path / "watch", tmp_path / "site"
+    fin, done = tmp_path / "shard_finished", tmp_path / "publish_done"
+    pub = pl.LivePublisher(watch, site, "guzhi-cloud", live.base, poll=0.05, min_gap=0)
+    result = {}
+    t = threading.Thread(target=lambda: result.update(rc=pub.run(fin, done, max_minutes=1)), daemon=True)
+    t.start()
+    try:
+        time.sleep(0.3)
+        assert calls == []                      # 还没有产出：不部署
+        _write_watch(watch, "000001")
+        for _ in range(200):                    # 跑成功一只 → 很快发布一只
+            if calls:
+                break
+            time.sleep(0.05)
+        assert len(calls) == 1
+        _write_watch(watch, "300750")
+        time.sleep(0.3)
+        assert len(calls) == 2
+        fin.touch()                             # 估值结束：做完当前发布后退出并写 done-file
+        t.join(timeout=30)
+        assert not t.is_alive() and result["rc"] == 0 and done.exists()
+        assert _manifest_codes(site) == ["000001", "300750", "600519"]
+    finally:
+        fin.touch()
+        t.join(timeout=30)
+        live.stop()
+
+
+def test_terminate_stops_running_deploy_child(tmp_path):
+    pub = pl.LivePublisher(tmp_path / "watch", tmp_path / "site", "guzhi-cloud", "http://127.0.0.1:9")
+    pub._child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    pub.terminate()
+    assert pub._child.poll() is not None
 
 
 def test_publish_skips_when_live_unreadable(tmp_path, monkeypatch):
