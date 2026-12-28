@@ -84,6 +84,7 @@ python scripts/smoke_sources.py --llm
 #   finance_api_url: "<finance-api-url>"
 #   dividend_api_url: "<dividend-api-url>"
 #   profile_survey_url: "<profile-api-url>"
+#   ths_profile_base: "<ths-highlight-base>"   # 同花顺看点（公司特点）
 #   f9_host: "<depth-data-host>"
 #   tdx_hosts: ["<tdx-host-1>", "<tdx-host-2>"]
 

@@ -27,6 +27,7 @@ from .common import make_session
 from .dividend import fetch_dividend
 from .f9 import fetch_segments
 from .finance import fetch_finance, fetch_forecast, fetch_peer_summary
+from .highlight import fetch_highlight
 from .profile import fetch_profile
 from .quote import QuoteClient
 from .valuation_history import fetch_valuation_history, fetch_bond_yield
@@ -256,6 +257,7 @@ class DataFetcher:
             "forecast": [],
             "valuation_history": {},
             "macro": {},
+            "highlight": {},
         }
 
         # 六个数据源相互独立：并行拉取（每个任务独立 session，避免 Session 线程安全问题）
@@ -273,14 +275,15 @@ class DataFetcher:
             "forecast": lambda: fetch_forecast(code, market, session=_sess()),
             "valuation_history": lambda: fetch_valuation_history(code, market, _sess()),
             "macro": lambda: fetch_bond_yield(_sess()),
+            "highlight": lambda: fetch_highlight(code, _sess()),
         }
         defaults = {"quote": {}, "profile": {}, "finance": {},
                     "dividend": [], "segments": [], "forecast": [],
-                    "valuation_history": {}, "macro": {}}
+                    "valuation_history": {}, "macro": {}, "highlight": {}}
         fetch_errors: dict = {}
         import time
         deadline = time.time() + 45
-        ex = ThreadPoolExecutor(max_workers=8)
+        ex = ThreadPoolExecutor(max_workers=9)
         try:
             futs = {k: ex.submit(fn) for k, fn in tasks.items()}
             for k, fut in futs.items():
@@ -361,6 +364,22 @@ class DataFetcher:
             lines.append("  (公司简况获取失败)")
         lines.append("")
 
+        # 同花顺看点（公司特点，替代概念列表：概念很多不相关，看点是公司自身的特点）
+        hl = data.get("highlight") or {}
+        if hl:
+            lines.append("【同花顺看点（公司特点，可用于护城河/溢价归因与行业判断）】")
+            if hl.get("describe"):
+                lines.append(f"  看点: {hl.get('describe')}")
+            if hl.get("base_business"):
+                lines.append(f"  主营: {hl.get('base_business')}")
+            if hl.get("industry_l3"):
+                lines.append(f"  申万三级行业: {'、'.join(hl.get('industry_l3') or [])}")
+            if hl.get("concept_top"):
+                lines.append(f"  最相关概念（仅 1 个，作参考不作依据）: {'、'.join(hl.get('concept_top') or [])}")
+            if hl.get("business_nature"):
+                lines.append(f"  公司性质: {hl.get('business_nature')}")
+            lines.append("")
+
         # 财务报表
         lines.append("【财务报表（近期）】")
         income = f.get("income", [])[:4]
@@ -395,7 +414,10 @@ class DataFetcher:
                     extra += f", 其他权益工具 {b.get('other_equity_tool')}"
                 for key, label in (("accounts_rece", "应收账款"), ("inventory", "存货"),
                                    ("cip", "在建工程"), ("fixed_asset", "固定资产"),
-                                   ("short_loan", "短期借款"), ("long_loan", "长期借款")):
+                                   ("short_loan", "短期借款"), ("long_loan", "长期借款"),
+                                   ("bond_payable", "应付债券"), ("lease_liab", "租赁负债"),
+                                   ("current_liab_1y", "一年内到期非流动负债"),
+                                   ("accounts_payable", "应付账款")):
                     if b.get(key) is not None:
                         extra += f", {label} {b.get(key)}"
                 lines.append(f"    {b.get('period', '?')}: "
@@ -475,8 +497,11 @@ class DataFetcher:
                 gm_str = f", 毛利率 {gm_v:.1f}%" if isinstance(gm_v, (int, float)) else ""
                 pct_v = seg.get("revenue_pct")
                 pct_str = f", 占比 {pct_v:.1f}%" if isinstance(pct_v, (int, float)) else ""
+                cost_v, gp_v = seg.get("cost"), seg.get("gross_profit")
+                cost_str = (f", 成本 {cost_v} 亿" if isinstance(cost_v, (int, float)) else "") + \
+                           (f", 毛利额 {gp_v} 亿" if isinstance(gp_v, (int, float)) else "")
                 lines.append(f"    {seg.get('category', '?')} - {seg.get('item', '?')}: "
-                             f"收入 {seg.get('revenue', '?')} 亿{pct_str}{gm_str}")
+                             f"收入 {seg.get('revenue', '?')} 亿{pct_str}{gm_str}{cost_str}")
             if segments[0].get("period"):
                 lines.append(f"    (数据报告期: {segments[0]['period']})")
         else:
@@ -543,4 +568,32 @@ class DataFetcher:
                 lines.append("")
         except Exception:
             pass
+
+        # 市赚率诊断（语料收录口径：PR = PE(TTM)/ROE(TTM)，PR≈1 为合理）
+        try:
+            ttm_np = (f.get("ttm") or {}).get("net_profit")
+            eq = None
+            for b in (f.get("balance") or []):
+                if isinstance(b.get("parent_equity"), (int, float)):
+                    eq = b.get("parent_equity")
+                    break
+            pe = q.get("pe_ttm")
+            if isinstance(ttm_np, (int, float)) and isinstance(eq, (int, float)) and eq > 0:
+                roe_v = round(ttm_np / eq * 100, 2)
+                if isinstance(pe, (int, float)) and pe > 0 and roe_v > 0:
+                    lines.append("【市赚率诊断（语料收录口径，作交叉参考）】")
+                    lines.append(f"  ROE(TTM) = {roe_v}%；PE(TTM) = {pe}；市赚率 PR = PE/ROE = {round(pe / roe_v, 1)}"
+                                 "（PR≈1 为合理，>1 偏高，仅作诊断，不单独作为结论）")
+                    lines.append("")
+        except Exception:
+            pass
+
+        # 数据源缺口（采集失败要显式暴露，不能静默）
+        errs = data.get("_fetch_errors") or {}
+        if errs:
+            lines.append("【数据源缺口】")
+            lines.append("  以下底座数据源本次获取失败：" +
+                         "、".join(f"{k}({v})" for k, v in errs.items()) +
+                         "；相关结论须写入 gaps 并在 verify 中说明验证路径。")
+            lines.append("")
         return "\n".join(lines)

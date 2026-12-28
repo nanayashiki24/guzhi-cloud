@@ -164,6 +164,73 @@ def apply_author_buy_levels(data: dict, company_class: str = "") -> list:
     return notes
 
 
+def compute_valuation_status(data: dict, classification: dict | None = None,
+                             raw_data: dict | None = None) -> dict:
+    """估值可信度状态（2026-12-28 阶段1，对应作者“看不清不碰/全部靠猜”的工程化）。
+
+    - insufficient_anchor：无可靠锚（归母净资产≤0）→ 区间不可用，仅观察
+    - reference_only：有锚但不可靠（利润锚失效；高负债 C2 且 ROE(TTM)<25%（作者口径不碰）；
+      成长终局依赖型 C7 且 PE(TTM)>80 或自由现金流为负）→ 区间仅参考
+    - reliable：其他
+    """
+    cls = (classification or {}).get("company_class") or ""
+    snap = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
+    mi = data.get("marketImplied") if isinstance(data.get("marketImplied"), dict) else {}
+
+    def num(v):
+        return v if isinstance(v, (int, float)) and v == v else None
+
+    eps, pe, np_ttm = num(snap.get("epsTTM")), num(snap.get("peTTM")), num(snap.get("netProfitTTM"))
+    eq = num(snap.get("equityParent"))
+    if eq is None:
+        bps, shares = num(snap.get("bps")), num(data.get("shares"))
+        if bps is not None and shares is not None:
+            eq = bps * shares
+    rev = num(mi.get("ttmRevenue"))
+    reasons_broken = list((classification or {}).get("profit_anchor_reasons") or [])
+    broken = bool((classification or {}).get("profit_anchor_broken"))
+    if not broken:
+        if np_ttm is not None and np_ttm <= 0:
+            broken = True; reasons_broken.append("TTM归母净利≤0")
+        elif eps is not None and 0 < eps < 0.02:
+            broken = True; reasons_broken.append("EPS(TTM)<0.02元")
+        elif pe is not None and pe > 200 and np_ttm is not None and 0 < np_ttm < 1.0:
+            broken = True; reasons_broken.append("PE>200 且净利<1亿")
+        elif np_ttm and rev and 0 < np_ttm / rev < 0.01:
+            broken = True; reasons_broken.append("TTM净利率<1%")
+    level = "reliable"
+    reasons: list[str] = []
+
+    def _lower(lv: str):
+        nonlocal level
+        rank = {"reliable": 0, "reference_only": 1, "insufficient_anchor": 2}
+        if rank[lv] > rank[level]:
+            level = lv
+
+    if broken:
+        _lower("reference_only")
+        reasons.append("利润锚失效（" + "；".join(reasons_broken) + "）：估值按资产/收入锚，仅参考")
+    if eq is not None and eq <= 0:
+        _lower("insufficient_anchor")
+        reasons.append("归母净资产≤0：缺乏资产锚，区间不可用（仅观察）")
+    roe = None
+    if np_ttm is not None and eq is not None and eq > 0:
+        roe = np_ttm / eq * 100
+    if cls == "C2_high_debt" and roe is not None and roe < 25:
+        _lower("reference_only")
+        reasons.append(f"高负债（C2）且 ROE(TTM) {roe:.1f}% < 25%（作者口径：原则上不碰），仅参考")
+    if cls in ("C7_growth_endgame", "C3_capacity_driven"):
+        fcf = None
+        if isinstance(raw_data, dict):
+            cf = (raw_data.get("finance") or {}).get("cashflow") or []
+            if cf and isinstance(cf[0], dict):
+                fcf = cf[0].get("fcf")
+        if (pe is not None and pe > 80) or (isinstance(fcf, (int, float)) and fcf < 0):
+            _lower("reference_only")
+            reasons.append("成长/产能终局依赖（PE(TTM)>80 或自由现金流为负）：区间为情景推演（靠猜），仅参考")
+    return {"level": level, "reasons": reasons}
+
+
 def apply_peer_fields(data: dict, peer_data: list[dict], raw_data: dict) -> list:
     """用底座实取行情确定性对齐 peers.names/pe/pb，避免 LLM 漏列同业或改写数值。
 
@@ -576,6 +643,7 @@ class ValuationEngine:
         # 方法路由：公司分类 + 硬规则指令 + few-shot（雷雨季节方法论，可配置关闭）
         method_directives = ""
         company_class = ""
+        classification: dict = {}
         if getattr(self.config, "method_routing", None) and self.config.method_routing.enabled:
             try:
                 from .method_routing import route
@@ -751,6 +819,32 @@ class ValuationEngine:
                 valuation_data["marketImplied"] = _mi
         except Exception as e:  # noqa: BLE001
             logger.debug(f"[{code}] 现价隐含要求计算失败: {e}")
+        # 市赚率诊断 + 估值可信度状态（2026-12-28 阶段1，程序写入，不依赖模型）
+        try:
+            _snap0 = valuation_data.get("snapshot") or {}
+            _np0 = _snap0.get("netProfitTTM")
+            _eq0 = _snap0.get("equityParent")
+            if _eq0 is None and isinstance(_snap0.get("bps"), (int, float)) \
+                    and isinstance(valuation_data.get("shares"), (int, float)):
+                _eq0 = _snap0.get("bps") * valuation_data.get("shares")
+            _pe0 = _snap0.get("peTTM")
+            if isinstance(_np0, (int, float)) and isinstance(_eq0, (int, float)) and _eq0 > 0:
+                _roe0 = round(_np0 / _eq0 * 100, 2)
+                _pr0 = (round(_pe0 / _roe0, 2)
+                        if isinstance(_pe0, (int, float)) and _pe0 > 0 and _roe0 > 0 else None)
+                valuation_data["earningsPower"] = {
+                    "roeTTM": _roe0, "prRatio": _pr0,
+                    "note": "市赚率 PR=PE(TTM)/ROE(TTM)（语料收录口径：PR≈1 为合理；仅作交叉诊断，不单独作为结论）",
+                }
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[{code}] 市赚率诊断计算失败: {e}")
+        try:
+            _st = compute_valuation_status(valuation_data, classification, raw_data)
+            valuation_data["valuationStatus"] = _st["level"]
+            if _st["reasons"]:
+                valuation_data["valuationStatusReasons"] = _st["reasons"]
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[{code}] 估值可信度状态计算失败: {e}")
         # 2026-11-08 产出层数据缺失保护：行情拿不到时，快照价/市值/PB 会是 0
         # 或空，但模型和前端都不会提示（实测 301392/000061 落盘出现"现价 0"）。
         # 这里不依赖模型是否听话，直接补一条 gaps 记录，并在 snapshot.note 打标，

@@ -92,6 +92,9 @@ def _parse_stock_js(path: Path) -> dict | None:
             "zones": zones,
             "zoneOfPrice": zone_of,
             "dataTimestamp": d.get("dataTimestamp", ""),
+            "valuationStatus": d.get("valuationStatus") or "reliable",
+            "prRatio": (d.get("earningsPower") or {}).get("prRatio")
+            if isinstance(d.get("earningsPower"), dict) else None,
         }
     except Exception:
         return None

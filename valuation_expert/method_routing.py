@@ -195,6 +195,19 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     income = [i for i in _list(finance.get("income")) if isinstance(i, dict)]
     segments = [s for s in _list(raw_data.get("segments")) if isinstance(s, dict)]
     industry = str(profile.get("industry", ""))
+    # 2026-12-28 阶段1：分类行业文本 = 一级行业 + 同花顺看点（申万三级行业、最相关概念）+ 板块。
+    # 一级行业太粗（"电子"匹配不到"半导体"、"农林牧渔"匹配不到"生猪养殖"），
+    # 看点的申万三级行业正是所需（中芯=集成电路制造、牧原=生猪养殖、茅台=白酒）。
+    _hl = _dict(raw_data.get("highlight"))
+    _extra = []
+    for _k in ("industry_l3", "concept_top"):
+        for _v in (_hl.get(_k) or []):
+            if _v:
+                _extra.append(str(_v))
+    for _v in (profile.get("sectors") or []):
+        if _v:
+            _extra.append(str(_v))
+    industry_text = industry + (" " + " ".join(_extra) if _extra else "")
     name = str(raw_data.get("name", ""))
 
     debt_ratio = _safe(balance[0].get("debt_ratio")) if balance else None
@@ -218,7 +231,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     np_yoy, profit_stable = _growth_metrics(income)
     gm_now = _safe(income[0].get("gross_margin")) if income else None
     gms = [_safe(i.get("gross_margin")) for i in income if _safe(i.get("gross_margin")) is not None]
-    is_financial = any(k in industry for k in _financial_keywords)
+    is_financial = any(k in industry_text for k in _financial_keywords)
 
     # 毛利率历史高位：需同时满足波动 >=5pp 且接近区间上沿（2026-12 校准）
     # 仅凭低毛利率（可能是成长股产品结构变化/亏损期）不能判定为周期价格型；
@@ -258,7 +271,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
         "航运", "海运", "养殖", "生猪", "饲养", "有色", "煤炭", "石油", "钢铁",
         "化工", "化纤", "造纸", "玻璃", "水泥", "港口"])
     cap_kw = _kw_from(m, "C3_capacity_driven", [
-        "电池", "锂电", "光伏", "半导体", "元件", "电子化学", "储能", "PCB"])
+        "电池", "锂电", "光伏", "半导体", "集成电路", "晶圆", "元件", "电子化学", "储能", "PCB"])
     debt_thr = _value_from(m, "C2_high_debt", "debt_ratio", 60)
     div_thr = _value_from(m, "C4_dividend_stable", "dividend_yield", 3)
     growth_thr = _value_from(m, "C7_growth_endgame", "net_profit_yoy", 30)
@@ -273,7 +286,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
         if pa["broken"] and cid in ("C2_high_debt", "C6_sotp_mixed", "C7_growth_endgame"):
             return  # 利润锚失效（微利/亏损/极端PE）：禁用利润锚类方法（含债PE/SOTP/成长锚）
         if cid == "C8_bank":
-            if any(k in industry for k in bank_kw):
+            if any(k in industry_text for k in bank_kw):
                 _hit("C8_bank", f'行业「{industry}」属银行金融类')
         elif cid == "C2_high_debt":
             if (debt_ratio is not None and debt_ratio > debt_thr
@@ -283,7 +296,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
                     ev += f"（有息负债占总负债 {ib_ratio:.0%}）"
                 _hit("C2_high_debt", ev)
         elif cid == "C1_cycle_price":
-            if any(k in industry for k in cyc_kw):
+            if any(k in industry_text for k in cyc_kw):
                 _hit("C1_cycle_price", f"行业「{industry}」属周期价格型")
             elif gm_extreme and not growth_like:
                 _hit("C1_cycle_price",
@@ -295,7 +308,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
             elif event_hint:
                 _hit("C5_event_catalyst", "公司公告/业绩预告含事件线索（新品/重组/订单等）")
         elif cid == "C3_capacity_driven":
-            if any(k in industry for k in cap_kw):
+            if any(k in industry_text for k in cap_kw):
                 _hit("C3_capacity_driven", f"行业「{industry}」属产能驱动型")
         elif cid == "C7_growth_endgame":
             if (np_yoy is not None and np_yoy > growth_thr

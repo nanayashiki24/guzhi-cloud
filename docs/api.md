@@ -49,7 +49,9 @@
         "极端定价": [44.0, 9999]
       },
       "zoneOfPrice": "偏贵区",
-      "dataTimestamp": "2026-12-22"
+      "dataTimestamp": "2026-12-22",
+      "valuationStatus": "reliable",
+      "prRatio": 2.3
     }
   }
 }
@@ -58,6 +60,8 @@
 说明：
 - `price` / `marketCap` / `peTTM` / `pb` 是估值时点快照（非实时行情）；实时行情请自行拉取。
 - `zoneOfPrice` 是按快照价落入的档位；按实时价判断时用 `zones` 自行比较。
+- `valuationStatus` 是估值可信度状态（2026-12-28 起）：`reliable`（正常）/ `reference_only`（利润锚失效、高负债低 ROE、或成长/产能终局依赖，区间仅参考）/ `insufficient_anchor`（归母净资产≤0 等无可靠锚，区间不可用）。`reference_only`/`insufficient_anchor` 时调用方不应把区间当目标价、也不应把击球区当买入信号。
+- `prRatio` 是市赚率 PR=PE(TTM)/ROE(TTM)（语料收录口径，PR≈1 为合理，仅作交叉诊断）；`earningsPower` 字段含 `roeTTM/prRatio/note`。
 - `dataTimestamp` 是该股行情/取数日期（不是财报报告期）；`generatedAt` 是本次 API 生成时间（北京时间）。
 - `dataAsOf` 是所有标的中最新的 `dataTimestamp`，`oldestDataTimestamp` 是最旧的；看门狗按 `dataAsOf` 判断新鲜度。
 - 更新节奏：每月 28 日全量重估；每日补估重试/缺失/失败/过期（默认 35 天）队列，并检测基本面数据指纹变化；估值跑成功一只即实时发布到本 API（不等整轮跑完），`generatedAt` 每次部署更新，`count` 在重估期间逐只增长。
@@ -66,7 +70,7 @@
 ## 生成一模一样的个股网页
 
 `/<prefix>/v1/stocks/{code}.json` 与站点 `data/{code}.js` 中 `window.GUZHI["{code}"]` 的对象**字段完全一致**（是同一份数据去掉 JS 包装后的纯 JSON），因此包含生成 `guzhi.html?stock={code}` 所需的全部内容：
-`code/name/market/symbol/dataTimestamp/shares/snapshot/fairRange/buyLine/midPoint/levels/zones/traps/segments/scenarios/peers/marketPricing/premiumDiscount/marketImplied/dataFingerprint/triggers/gaps/footer`。
+`code/name/market/symbol/dataTimestamp/shares/snapshot/fairRange/buyLine/midPoint/levels/zones/traps/segments/scenarios/peers/marketPricing/premiumDiscount/marketImplied/dataFingerprint/triggers/gaps/footer`（2026-12-28 起新增 `valuationStatus/valuationStatusReasons/earningsPower`）。
 
 `dataFingerprint` 是估值时底座基本面数据（最新财务期/主要指标、业绩预告、分红、公司简况/行业）的 16 位指纹；每日 `detect_changes.py` 用它判断是否需要重估，不包含行情、估值历史等高频数据。
 
