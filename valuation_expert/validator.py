@@ -155,6 +155,9 @@ def profit_anchor_errors(obj: dict) -> list[str]:
         broken = True
     if not broken:
         return errs
+    if obj.get("valuationMode") == "terminal_growth":
+        # 赛道成长型微利（寒武纪式终局反推）：不按 PB 清算价约束
+        return errs
     eq = _snap_eq(obj)
     high_cap = fr.get("highCap") if isinstance(fr.get("highCap"), (int, float)) else sc.get("bullCap")
     if not (isinstance(high_cap, (int, float)) and isinstance(eq, (int, float)) and eq > 0):
@@ -653,7 +656,7 @@ class Validator:
         if method_class == "C2_high_debt":
             for e in c2_profit_floor_errors(obj):
                 result.add_error(e)
-        if method_class == "C7_growth_endgame":
+        if method_class == "C7_growth_endgame" and obj.get("valuationMode") != "terminal_growth":
             for e in c7_growth_cap_errors(obj):
                 result.add_error(e)
         for e in forward_profit_errors(obj):

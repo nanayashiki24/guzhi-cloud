@@ -207,6 +207,9 @@ def compute_valuation_status(data: dict, classification: dict | None = None,
         if rank[lv] > rank[level]:
             level = lv
 
+    if data.get("valuationMode") == "terminal_growth":
+        _lower("reference_only")
+        reasons.append("赛道成长型微利/终局依赖（寒武纪式终局反推，靠猜）：区间为概率情景，仅参考")
     if broken:
         _lower("reference_only")
         reasons.append("利润锚失效（" + "；".join(reasons_broken) + "）：估值按资产/收入锚，仅参考")
@@ -646,11 +649,39 @@ class ValuationEngine:
         classification: dict = {}
         if getattr(self.config, "method_routing", None) and self.config.method_routing.enabled:
             try:
-                from .method_routing import route
+                from .method_routing import route, build_directives
                 classification, method_directives = route(raw_data)
-                company_class = classification["company_class"]
-                logger.info(f"[{code}] 方法路由: {classification['class_name']}"
+                logger.info(f"[{code}] 方法路由(规则): {classification['class_name']}"
                             f"（{classification['evidence'][:40]}）")
+                # 2026-12-28 阶段2：LLM 定性路由（行业+同花顺看点+数据底座+规则候选），护栏不符/失败回退规则结果
+                if getattr(self.config.method_routing, "llm_route", True):
+                    try:
+                        from . import llm_router as _lr
+                        _rllm = getattr(self, "_router_llm_client", None)
+                        if _rllm is None:
+                            import dataclasses as _dc
+                            from .llm_client import LLMClient as _LLMClient
+                            try:
+                                _rcfg = _dc.replace(
+                                    self.config.llm, reasoning_effort="low", max_tokens=1500,
+                                    timeout=min(90, int(self.config.llm.timeout or 90)))
+                            except Exception:  # noqa: BLE001
+                                _rcfg = self.config.llm
+                            _rllm = _LLMClient(_rcfg)
+                            self._router_llm_client = _rllm
+                        _llm_cls = _lr.route_by_llm(_rllm, raw_data, classification)
+                        if _llm_cls:
+                            if (_llm_cls.get("company_class") != classification.get("company_class")
+                                    or _llm_cls.get("terminal_growth") != classification.get("terminal_growth")):
+                                logger.info(f"[{code}] LLM路由改判: {classification.get('company_class')} → "
+                                            f"{_llm_cls.get('company_class')}"
+                                            f"{'(终局反推)' if _llm_cls.get('terminal_growth') else ''}"
+                                            f"（{_llm_cls.get('evidence', '')[:60]}）")
+                            classification = _llm_cls
+                            method_directives = build_directives(classification)
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"[{code}] LLM 路由失败（回退规则分类）: {e}")
+                company_class = classification["company_class"]
             except Exception as e:
                 logger.warning(f"[{code}] 方法路由失败（退回通用框架）: {e}")
 
@@ -676,7 +707,12 @@ class ValuationEngine:
         heavy_asset_anchors = {}
         if company_class == "C7_growth_endgame":
             try:
-                if classification.get("capital_intensive"):
+                if classification.get("terminal_growth"):
+                    # 终局反推（寒武纪式，靠猜）：赛道成长型微利，不按 PB 清算、不设成长锚 PE 上限
+                    from .anchors import format_terminal_growth_directive
+                    method_directives = (method_directives or "") + format_terminal_growth_directive(raw_data)
+                    logger.info(f"[{code}] 终局反推（寒武纪式）：不设 PE 上限，bull=空间×份额×净利率×PE 概率折回（靠猜）")
+                elif classification.get("capital_intensive"):
                     from .anchors import compute_heavy_asset_pb_anchors, format_heavy_asset_pb_directive
                     heavy_asset_anchors = compute_heavy_asset_pb_anchors(raw_data)
                     if heavy_asset_anchors:
@@ -740,6 +776,9 @@ class ValuationEngine:
             # 分部加总与 total 精确一致本质是要求模型做算术，必然出错；
             # 修复轮只是让它再算一遍，属纯返工。程序算准则一次通过。
             if valuation_data is not None:
+                if classification.get("terminal_growth"):
+                    # 标记终局反推模式：validator 豁免成长锚 PE 上限与利润锚失效的 PB 下沿，状态固定 reference_only
+                    valuation_data["valuationMode"] = "terminal_growth"
                 if cycle_anchors:
                     try:
                         from .anchors import apply_cycle_pb_anchors

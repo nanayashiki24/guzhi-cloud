@@ -62,6 +62,7 @@
 - `zoneOfPrice` 是按快照价落入的档位；按实时价判断时用 `zones` 自行比较。
 - `valuationStatus` 是估值可信度状态（2026-12-28 起）：`reliable`（正常）/ `reference_only`（利润锚失效、高负债低 ROE、或成长/产能终局依赖，区间仅参考）/ `insufficient_anchor`（归母净资产≤0 等无可靠锚，区间不可用）。`reference_only`/`insufficient_anchor` 时调用方不应把区间当目标价、也不应把击球区当买入信号。
 - `prRatio` 是市赚率 PR=PE(TTM)/ROE(TTM)（语料收录口径，PR≈1 为合理，仅作交叉诊断）；`earningsPower` 字段含 `roeTTM/prRatio/note`。
+- `valuationMode`（可选）= `terminal_growth` 表示“赛道成长型微利/终局依赖”股（寒武纪式终局反推、靠猜），此时区间为概率情景、`valuationStatus` 必为 `reference_only`；未出现该字段为普通估值。
 - `dataTimestamp` 是该股行情/取数日期（不是财报报告期）；`generatedAt` 是本次 API 生成时间（北京时间）。
 - `dataAsOf` 是所有标的中最新的 `dataTimestamp`，`oldestDataTimestamp` 是最旧的；看门狗按 `dataAsOf` 判断新鲜度。
 - 更新节奏：每月 28 日全量重估；每日补估重试/缺失/失败/过期（默认 35 天）队列，并检测基本面数据指纹变化；估值跑成功一只即实时发布到本 API（不等整轮跑完），`generatedAt` 每次部署更新，`count` 在重估期间逐只增长。

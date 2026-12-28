@@ -62,6 +62,7 @@ class ScheduleConfig:
 @dataclass
 class MethodRoutingConfig:
     enabled: bool = True
+    llm_route: bool = True   # 2026-12-28：LLM 定性路由（行业+看点+底座），失败回退规则引擎
 
 
 @dataclass

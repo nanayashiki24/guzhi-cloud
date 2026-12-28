@@ -582,3 +582,24 @@ def apply_growth_anchors(data: dict, anchors: dict) -> list:
             sc[k] = v
         notes.append("程序化成长情景锚已覆盖 caps")
     return notes
+
+
+def format_terminal_growth_directive(raw_data: dict) -> str:
+    """C7 终局反推（寒武纪式，靠猜）指令：赛道成长型微利公司不得按 PB 清算价估值，不受成长锚 PE 上限约束。"""
+    mi = compute_market_implied(raw_data) or {}
+    lines = [
+        "\n\n## 终局反推（寒武纪式，只作概率推演，靠猜）——本股为赛道成长型微利/终局依赖",
+        "- 不得按 PB 清算/破产价定价；不受成长锚 PE 上限约束；base 只能用当前业务可验证的正常化盈利（不把终局故事放进 base）；"
+        "bull 可用 终局空间×合理份额×净利率×PE，按达成概率折回并必须标注“靠猜/概率推演”。",
+    ]
+    if mi.get("available") and mi.get("cases"):
+        cs = "；".join(
+            f"{c.get('pe')}x → 需净利 {c.get('requiredNetProfit')} 亿 / 所需营收 {c.get('requiredRevenue')} 亿（TTM 营收 {c.get('revenueMultiple')} 倍）"
+            for c in mi.get("cases") or [])
+        lines.append(
+            f"- 现价隐含反推（现价 {mi.get('price')} 元、市值 {mi.get('marketCap')} 亿、TTM 净利 {mi.get('ttmNetProfit')} 亿、"
+            f"TTM 营收 {mi.get('ttmRevenue')} 亿、TTM 净利率 {mi.get('ttmNetMargin')}%）：{cs}")
+    lines.append(
+        "- 必须：fairRange 的每个端点都要有情景依据；cross 至少 3 条看多/3 条看空并比较权重；"
+        "列可验证指标（新业务季度收入、订单、扣非转正、毛利率）；不满足的写 gaps。")
+    return "\n".join(lines) + "\n"
