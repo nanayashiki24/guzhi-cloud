@@ -455,13 +455,15 @@ class ValuationEngine:
                         notes.append(f"fairRange caps 对齐 {new_lowcap}~{new_highcap}")
                     elif not str(fr.get("capText") or "").strip():
                         fr["capText"] = f"对应市值 {new_lowcap} ~ {new_highcap} 亿元"
-                if drift and plausible:
+                if plausible and (fr.get("low") != new_low or fr.get("high") != new_high):
+                    # 2026-12-28 全量体检：端点一律以 caps/股本 为准。原实现只在偏差>5% 时
+                    # 才改 low/high，留下 10 只 2~5% 的 high≠highCap/股本 漂移（中粮科技/中国中车等）。
                     fr["low"], fr["high"] = new_low, new_high
                     fr["text"] = str(new_low) + " ~ " + str(new_high) + " 元"
-                    notes.append("fairRange " + str(old_low) + "~" + str(old_high)
-                                 + " -> " + str(new_low) + "~" + str(new_high)
-                                 + "(=cap/股本)")
-                    # 联动 levels/zones（保持单调，避免再触发 R7）
+                    notes.append("fairRange 端点对齐 " + str(old_low) + "~" + str(old_high)
+                                 + " -> " + str(new_low) + "~" + str(new_high) + "(=cap/股本)")
+                if drift and plausible:
+                    # 原区间偏差>5%：重排 levels/zones（随后 apply_author_buy_levels 按作者买点再对齐）
                     lv = data.get("levels")
                     if isinstance(lv, dict):
                         span = new_high - new_low

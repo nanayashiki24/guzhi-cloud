@@ -152,6 +152,39 @@ def _growth_metrics(income: list[dict]) -> tuple[float | None, bool]:
     return latest, stable
 
 
+def profit_anchor_status(raw_data: dict) -> dict:
+    """利润锚是否失效（微利/亏损/极端PE）——2026-12-28 全量体检后新增（拓维信息/北纬科技案例）。
+
+    失效条件（任一）：TTM 归母净利 ≤ 0；PE(TTM) < 0 或 > 200；EPS(TTM) < 0.02 元；TTM 净利率 < 1%。
+    失效时盈利锚（C2 含债PE / C6 SOTP / C7 成长锚）不得作主区间——否则微利股会被乘出 0.03~1 元
+    （002148 北纬科技 TTM 净利 0.0058 亿 → 0.03~0.16 元）。改按 PB / PS / 清算价值交叉。
+    """
+    quote = _dict(raw_data.get("quote"))
+    fin = _dict(raw_data.get("finance"))
+    ttm = _dict(fin.get("ttm"))
+    np_ttm = _safe(ttm.get("net_profit"))
+    rev_ttm = _safe(ttm.get("revenue"))
+    shares = _safe(quote.get("total_shares"))
+    eps = _safe(ttm.get("eps"))
+    if eps is None and np_ttm is not None and shares and shares > 0:
+        eps = np_ttm / shares
+    pe = _safe(quote.get("pe_ttm"))
+    reasons = []
+    if np_ttm is not None and np_ttm <= 0:
+        reasons.append(f"TTM归母净利 {np_ttm} 亿≤0")
+    if eps is not None and 0 < eps < 0.02:
+        reasons.append(f"EPS(TTM) {eps:.3f} 元<0.02")
+    if (np_ttm is not None and np_ttm > 0 and rev_ttm and rev_ttm > 0
+            and np_ttm / rev_ttm * 100 < 1.0):
+        reasons.append(f"TTM净利率 {np_ttm / rev_ttm * 100:.1f}%<1%")
+    # 高 PE 只在利润体量也很小时才判失效（净利<1 亿）；宇树科技/寒武纪类高增长公司
+    # （利润已上亿、PE 数百倍）仍走 C7 终局反推，不在此列
+    if (pe is not None and pe > 200 and np_ttm is not None and 0 < np_ttm < 1.0):
+        reasons.append(f"PE(TTM) {pe:.0f} 倍且 TTM 归母净利仅 {np_ttm} 亿")
+    return {"broken": bool(reasons), "reasons": reasons, "ttm_net_profit": np_ttm,
+            "ttm_revenue": rev_ttm, "pe_ttm": pe, "eps_ttm": eps}
+
+
 def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     """对公司分类。返回 {company_class, class_name, evidence, rules, confidence}"""
     m = methodology or _load_methodology()
@@ -165,6 +198,20 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     name = str(raw_data.get("name", ""))
 
     debt_ratio = _safe(balance[0].get("debt_ratio")) if balance else None
+    # 2026-12-28 全量体检：C2 含债PE 只适用于有息负债为主的公司。贸易/供应链/建筑等
+    # 经营负债（应付账款、合同负债）为主的"高负债"不是偿债风险，把总负债扣进 EV 会把
+    # 盈利公司压到 0.2×PB（厦门国贸 上沿 75 亿 vs 归母净资产 337 亿）。
+    op_liab_dominant = False
+    ib_ratio = None
+    if balance:
+        b0 = balance[0]
+        total_liab = _safe(b0.get("total_liabilities"))
+        ib = sum(_safe(b0.get(k)) or 0.0 for k in
+                 ("short_loan", "long_loan", "bond_payable", "lease_liab", "current_liab_1y"))
+        if total_liab and total_liab > 0:
+            ib_ratio = ib / total_liab
+            op_liab_dominant = ib_ratio < 0.35
+    pa = profit_anchor_status(raw_data)
     price = _safe(quote.get("price"))
     div_yield = _dividend_yield(raw_data, price)
     pe_ttm = _safe(quote.get("pe_ttm"))
@@ -223,13 +270,18 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
                    and pe_ttm is not None and pe_ttm > pe_growth_thr)
 
     def _check(cid: str) -> None:
+        if pa["broken"] and cid in ("C2_high_debt", "C6_sotp_mixed", "C7_growth_endgame"):
+            return  # 利润锚失效（微利/亏损/极端PE）：禁用利润锚类方法（含债PE/SOTP/成长锚）
         if cid == "C8_bank":
             if any(k in industry for k in bank_kw):
                 _hit("C8_bank", f'行业「{industry}」属银行金融类')
         elif cid == "C2_high_debt":
             if (debt_ratio is not None and debt_ratio > debt_thr
-                    and not is_financial and not candidates):
-                _hit("C2_high_debt", f"资产负债率 {debt_ratio:.0f}% > {debt_thr:.0f}%")
+                    and not is_financial and not candidates and not op_liab_dominant):
+                ev = f"资产负债率 {debt_ratio:.0f}% > {debt_thr:.0f}%"
+                if ib_ratio is not None:
+                    ev += f"（有息负债占总负债 {ib_ratio:.0%}）"
+                _hit("C2_high_debt", ev)
         elif cid == "C1_cycle_price":
             if any(k in industry for k in cyc_kw):
                 _hit("C1_cycle_price", f"行业「{industry}」属周期价格型")
@@ -266,27 +318,37 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
         _check(str(cid))
 
     if not candidates:
+        pa_rules = list((m.get("profit_anchor_broken") or {}).get("rules") or []) if pa["broken"] else []
         return {
             "company_class": "C0_general",
-            "class_name": "通用型",
-            "evidence": "未命中特定分类，按通用五步框架与交叉验证估值",
+            "class_name": "利润锚失效（资产/收入锚）" if pa["broken"] else "通用型",
+            "evidence": (f"利润锚失效（{'；'.join(pa['reasons'])}）：禁用含债PE/SOTP/成长锚，改按 PB/PS/清算价值交叉"
+                         if pa["broken"] else "未命中特定分类，按通用五步框架与交叉验证估值"),
             "secondary_classes": [],
             "all_evidence": [],
-            "rules": [],
+            "rules": pa_rules,
             "few_shot_case": "",
             "meta_rules": m.get("meta_rules", []),
+            "profit_anchor_broken": pa["broken"],
+            "profit_anchor_reasons": pa["reasons"],
         }
 
     primary = candidates[0]
+    rules = list(primary["rules"])
+    if pa["broken"]:
+        rules = list((m.get("profit_anchor_broken") or {}).get("rules") or []) + rules
     return {
         "company_class": primary["id"],
         "class_name": primary["name"],
-        "evidence": primary["evidence"],
+        "evidence": primary["evidence"] + (
+            f"；利润锚失效（{'；'.join(pa['reasons'])}），禁用含债PE/SOTP/成长锚" if pa["broken"] else ""),
         "secondary_classes": [c["id"] for c in candidates[1:]],
         "all_evidence": [f"{c['id']}: {c['evidence']}" for c in candidates],
-        "rules": primary["rules"],
+        "rules": rules,
         "few_shot_case": primary["few_shot"],
         "meta_rules": m.get("meta_rules", []),
+        "profit_anchor_broken": pa["broken"],
+        "profit_anchor_reasons": pa["reasons"],
     }
 
 

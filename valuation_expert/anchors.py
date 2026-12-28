@@ -77,6 +77,16 @@ def compute_cycle_pb_anchors(raw_data: dict) -> dict:
         if bear_pb >= base_pb * 0.95:
             bear_pb = max(0.5, base_pb * 0.6)
 
+        # 2026-12-28 全量体检：TTM 亏损时不得用历史中位 PB 作中枢（历史中位多来自高景气年份；
+        # 达安基因亏损 7.4 亿仍按 2.27×PB 给 238 亿上沿 = 3.6×现市值）。亏损公司按破净/危机口径：
+        # base ≤ 1.0×PB，bear ≤ 0.6×base，bull ≤ 1.5×base。
+        loss_floor = False
+        if ttm_np is not None and ttm_np <= 0:
+            loss_floor = True
+            base_pb = min(base_pb, 1.0)
+            bear_pb = max(0.3, min(bear_pb, base_pb * 0.6))
+            bull_pb = max(base_pb * 1.1, min(bull_pb, base_pb * 1.5))
+
         def cap(pb_mul):
             return round(equity * pb_mul, 2)
 
@@ -84,6 +94,7 @@ def compute_cycle_pb_anchors(raw_data: dict) -> dict:
         return {
             "company_class": "C1_cycle_price",
             "cycle_position": cycle_pos,
+            "loss_floor": loss_floor,
             "ttm_net_profit": ttm_np,
             "median_annual_net_profit": round(med_np, 2),
             "pb": {"bear": round(bear_pb, 2), "base": round(base_pb, 2),
@@ -111,6 +122,7 @@ def format_cycle_anchor_directive(a: dict) -> str:
     pos = {"high": "高位（TTM净利明显高于10年中位数）",
            "low": "低位（TTM净利明显低于10年中位数）",
            "mid": "中枢附近"}.get(a.get("cycle_position"), "中枢附近")
+    loss_note = _cycle_loss_note(a)
     return f"""
 
 ## 程序化周期PB锚（C1强制采用，程序已按历史估值与10年利润计算）
@@ -118,8 +130,15 @@ def format_cycle_anchor_directive(a: dict) -> str:
 - 历史PB：中位数 {pb.get('history_median')}、P90 {pb.get('history_p90')}、最低 {pb.get('history_min')}
 - 本股规定情景（不得自行更改倍数）：bearCap={a.get('bearCap')}亿（PB {pb.get('bear')}），baseCap={a.get('baseCap')}亿（PB {pb.get('base')}），bullCap={a.get('bullCap')}亿（PB {pb.get('bull')}）
 - 对应股价：fairLow={a.get('fairLow')}元，基准中枢={a.get('fairMid')}元，fairHigh={a.get('fairHigh')}元
-- scenarios.main 必须使用以上三个市值并拆分；极端 0.3~0.5PB 危机值只写入 cross/traps 作为压力测试，不作为 fairRange 下沿；不要用当前高盈利叠加历史中位PB推高 base。
+- scenarios.main 必须使用以上三个市值并拆分；极端 0.3~0.5PB 危机值只写入 cross/traps 作为压力测试，不作为 fairRange 下沿；不要用当前高盈利叠加历史中位PB推高 base。{loss_note}
 """
+
+
+def _cycle_loss_note(a: dict) -> str:
+    if a.get("loss_floor"):
+        return ("\n- 本股 TTM 亏损：已按破净/危机口径覆盖历史中位 PB（base≤1.0×PB），"
+                "不得用历史高景气期的中位 PB 作为中枢。")
+    return ""
 
 
 def apply_cycle_pb_anchors(data: dict, anchors: dict) -> list:
@@ -322,18 +341,23 @@ def compute_growth_anchors(raw_data: dict, peer_data: list[dict] | None = None) 
         g = max(0.0, min(guard, raw_g if raw_g is not None else 20.0))
         peer_g = _peer_revenue_growth_median(peer_data)
 
+        # 2026-12-28 全量体检：原公式 base PE=40+0.4g、bull PE=70+0.8g 随增速线性放大且无上限，
+        # g=80% 时 bull 市值 ≈ TTM 利润 ×260 倍（石药创新上沿 2562 亿 = 5.5×现市值、PE 182×）。
+        # 按作者口径（成长 20–40 倍、15 倍合理）设上限：bear≤20 / base≤30 / bull≤40；
+        # bull 净利 ≤ base 净利×1.5、bull 市值 ≤ base 市值×1.5 且 ≤ base 净利×40。
         bear_p = p * 0.85
-        bear_pe = 30.0 + 0.2 * g
-        base_g = 10.0 + 0.4 * g
+        bear_pe = min(15.0 + 0.1 * g, 20.0)
+        base_g = min(10.0 + 0.4 * g, 50.0)
         base_p = p * (1.0 + base_g / 100.0)
-        base_pe = 40.0 + 0.4 * g
-        bull_g = 30.0 + 0.8 * g
-        bull_p = p * (1.0 + bull_g / 100.0)
-        bull_pe = 70.0 + 0.8 * g
+        base_pe = min(20.0 + 0.2 * g, 30.0)
+        bull_g = min(30.0 + 0.8 * g, 100.0)
+        bull_p = min(p * (1.0 + bull_g / 100.0), base_p * 1.5)
+        bull_g_eff = round((bull_p / p - 1.0) * 100.0, 2)
+        bull_pe = min(25.0 + 0.3 * g, 40.0)
 
         bear_cap = round(bear_p * bear_pe, 2)
         base_cap = round(base_p * base_pe, 2)
-        bull_cap = round(bull_p * bull_pe, 2)
+        bull_cap = round(min(bull_p * bull_pe, base_cap * 1.5, base_p * 40.0), 2)
         if not (0 < bear_cap < base_cap < bull_cap):
             return {}
         # 作者寒武纪式反向推导：现价市值 ÷ 参考PE → 所需净利 → ÷ TTM 净利率 → 所需营收
@@ -365,7 +389,7 @@ def compute_growth_anchors(raw_data: dict, peer_data: list[dict] | None = None) 
                          "pe": round(bear_pe, 2)},
                 "base": {"net_profit": round(base_p, 4), "profit_growth": round(base_g, 2),
                          "pe": round(base_pe, 2)},
-                "bull": {"net_profit": round(bull_p, 4), "profit_growth": round(bull_g, 2),
+                "bull": {"net_profit": round(bull_p, 4), "profit_growth": bull_g_eff,
                          "pe": round(bull_pe, 2)},
             },
             "shares": round(shares, 4),
@@ -428,7 +452,7 @@ def format_growth_anchor_directive(a: dict) -> str:
 ## 程序化成长情景锚（C7强制采用，程序按公司增长证据与TTM利润计算）
 - 基准盈利：TTM归母净利 {a.get('ttm_net_profit')} 亿元（不用单季利润年化）
 - 增长证据（取中位数，不设统一行业增速上限）：{ev_text} → 采用 {a.get('revenue_growth_capped')}%（仅设 {a.get('growth_guard')}% 低基数异常保护；该保护不是行业增速判断）{peer_line}
-- 情景规则（禁止自行更改）：
+- 情景规则（禁止自行更改；PE 上限按作者口径 bear≤20 / base≤30 / bull≤40，bull 净利与 bull 市值不超过 base 的 1.5 倍）：
   - bear：净利 {b.get('net_profit')} 亿（{b.get('profit_growth')}%）× PE {b.get('pe')} = {a.get('bearCap')} 亿
   - base：净利 {ba.get('net_profit')} 亿（+{ba.get('profit_growth')}%）× PE {ba.get('pe')} = {a.get('baseCap')} 亿
   - bull：净利 {bu.get('net_profit')} 亿（+{bu.get('profit_growth')}%）× PE {bu.get('pe')} = {a.get('bullCap')} 亿

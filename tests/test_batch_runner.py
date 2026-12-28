@@ -275,7 +275,10 @@ def test_growth_anchors_deterministic_and_apply():
     assert "现价反向推导" in directive and "推演/靠猜" in directive
     assert "锚对应估值" in directive
     assert abs(a["scenario"]["base"]["profit_growth"] - 32.28) < 0.03
-    assert abs(a["scenario"]["base"]["pe"] - 62.28) < 0.03
+    # 2026-12-28 上限护栏：base PE ≤30、bull PE ≤40、bullCap ≤ 1.5×baseCap
+    assert a["scenario"]["base"]["pe"] == 30.0 and a["scenario"]["bull"]["pe"] == 40.0
+    assert a["bearCap"] < a["baseCap"] < a["bullCap"] <= round(a["baseCap"] * 1.5, 2) + 0.01
+    assert a["scenario"]["bull"]["net_profit"] <= a["scenario"]["base"]["net_profit"] * 1.5 + 1e-6
     assert a["bearCap"] < a["baseCap"] < a["bullCap"]
     assert a == compute_growth_anchors(raw)
     assert abs(a["fairMid"] - a["baseCap"] / 4.0446434) < 0.02

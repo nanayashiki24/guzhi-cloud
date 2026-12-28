@@ -116,6 +116,134 @@ def c6_pb_floor_errors(obj: dict) -> list[str]:
     return errs
 
 
+def _snap_eq(obj: dict):
+    """归母净资产（亿）：优先 snapshot.equityParent，缺省用 bps×shares"""
+    snap = obj.get("snapshot") if isinstance(obj.get("snapshot"), dict) else {}
+    eq = snap.get("equityParent")
+    if isinstance(eq, (int, float)) and eq == eq:
+        return eq
+    bps, shares = snap.get("bps"), obj.get("shares")
+    if isinstance(bps, (int, float)) and isinstance(shares, (int, float)) and shares > 0:
+        return bps * shares
+    return None
+
+
+def profit_anchor_errors(obj: dict) -> list[str]:
+    """利润锚失效（微利/亏损/极端PE）股票的资产/收入下沿护栏（2026-12-28 全量体检，北纬科技案例）。
+
+    利润锚失效（PE<0 或 >200 / EPS<0.02 元 / TTM 净利≤0 / TTM 净利率<1%）的股票禁用盈利锚后，
+    合理上沿仍不得低于 0.3×归母净资产（作者：破产价 0.1PB 是极端边界，不是合理上沿），
+    不得低于 0.1×TTM 营收；也不得高于 3×归母净资产（微利/亏损按净资产口径封顶）。
+    """
+    errs: list[str] = []
+    snap = obj.get("snapshot") if isinstance(obj.get("snapshot"), dict) else {}
+    sc = obj.get("scenarios") if isinstance(obj.get("scenarios"), dict) else {}
+    fr = obj.get("fairRange") if isinstance(obj.get("fairRange"), dict) else {}
+    mi = obj.get("marketImplied") if isinstance(obj.get("marketImplied"), dict) else {}
+    eps, pe = snap.get("epsTTM"), snap.get("peTTM")
+    np_ttm, rev = snap.get("netProfitTTM"), mi.get("ttmRevenue")
+    broken = False
+    if isinstance(eps, (int, float)) and 0 < eps < 0.02:
+        broken = True
+    if isinstance(np_ttm, (int, float)) and np_ttm <= 0:
+        broken = True
+    if (isinstance(np_ttm, (int, float)) and isinstance(rev, (int, float)) and rev > 0
+            and 0 < np_ttm / rev < 0.01):
+        broken = True
+    if (isinstance(pe, (int, float)) and pe > 200
+            and isinstance(np_ttm, (int, float)) and 0 < np_ttm < 1.0):
+        broken = True
+    if not broken:
+        return errs
+    eq = _snap_eq(obj)
+    high_cap = fr.get("highCap") if isinstance(fr.get("highCap"), (int, float)) else sc.get("bullCap")
+    if not (isinstance(high_cap, (int, float)) and isinstance(eq, (int, float)) and eq > 0):
+        return errs
+    if high_cap < 0.3 * eq * 0.99:
+        errs.append(
+            f"利润锚失效（微利/亏损）：合理上沿 highCap={high_cap:.1f}亿 < 0.3×归母净资产 {0.3 * eq:.1f}亿"
+            f"（PB {high_cap / eq:.2f}，低于作者极端边界）；须按 PB/PS/清算价值交叉定价")
+    if high_cap > 3.0 * eq * 1.01:
+        errs.append(
+            f"利润锚失效（微利/亏损）：合理上沿 highCap={high_cap:.1f}亿 > 3×归母净资产 {3 * eq:.1f}亿"
+            f"（PB {high_cap / eq:.1f}）；微利/亏损公司须按资产/收入锚定价")
+    # 注：不设 PS 下限——低净利率的贸易/供应链收入（净利率 0.1%，厦门国贸营收 3956 亿）
+    # 不构成 PS 锚，0.1×PS 等于 100×PE；PS 仅作净利率≥5% 公司的交叉参考。
+    return errs
+
+
+def c2_profit_floor_errors(obj: dict) -> list[str]:
+    """C2 高负债（TTM 盈利）：含债 PE 不得把盈利公司压成虚构低价——
+    baseCap ≥ 3×TTM 归母净利（海峡创新案例 1.1×TTM）；bullCap ≥ 0.5×归母净资产（厦门国贸案例 0.22×PB）"""
+    errs: list[str] = []
+    snap = obj.get("snapshot") if isinstance(obj.get("snapshot"), dict) else {}
+    sc = obj.get("scenarios") if isinstance(obj.get("scenarios"), dict) else {}
+    fr = obj.get("fairRange") if isinstance(obj.get("fairRange"), dict) else {}
+    eps, ttm = snap.get("epsTTM"), snap.get("netProfitTTM")
+    eq = _snap_eq(obj)
+    bull = sc.get("bullCap") if isinstance(sc.get("bullCap"), (int, float)) else fr.get("highCap")
+    base = sc.get("baseCap")
+    if not (isinstance(eps, (int, float)) and eps > 0):
+        return errs
+    if isinstance(eq, (int, float)) and eq > 0 and isinstance(bull, (int, float)) and 0 < bull < 0.5 * eq * 0.99:
+        errs.append(
+            f"高负债（C2）盈利公司合理上沿 bullCap={bull:.1f}亿 < 0.5×归母净资产 {0.5 * eq:.1f}亿"
+            f"（PB {bull / eq:.2f}）——含债 PE 不得把盈利公司压到半倍净资产以下，须按 PB/净现金口径重算上沿")
+    if isinstance(ttm, (int, float)) and ttm > 0 and isinstance(base, (int, float)) and 0 < base < 3 * ttm * 0.99:
+        errs.append(
+            f"高负债（C2）盈利公司基准市值 baseCap={base:.1f}亿 < 3×TTM归母净利 {3 * ttm:.1f}亿"
+            f"（PE {base / ttm:.1f} 倍）——含债 PE 只作筛查/交叉验证，不得把盈利公司压成 3 倍 PE 以下")
+    return errs
+
+
+def c7_growth_cap_errors(obj: dict) -> list[str]:
+    """C7 成长锚上限：bullCap ≤ 1.5×baseCap；下一年度净利为正时 baseCap ≤ 30×、bullCap ≤ 40×"""
+    errs: list[str] = []
+    snap = obj.get("snapshot") if isinstance(obj.get("snapshot"), dict) else {}
+    sc = obj.get("scenarios") if isinstance(obj.get("scenarios"), dict) else {}
+    base, bull = sc.get("baseCap"), sc.get("bullCap")
+    fwd = snap.get("forwardNetProfit")
+    if not (isinstance(base, (int, float)) and isinstance(bull, (int, float)) and base > 0 and bull > 0):
+        return errs
+    if bull > base * 1.5 * 1.01:
+        errs.append(f"成长（C7）bullCap={bull:.1f}亿 > 1.5×baseCap={base:.1f}亿（乐观情景放大过度）")
+    if isinstance(fwd, (int, float)) and fwd > 0:
+        if base / fwd > 30 * 1.02:
+            errs.append(f"成长（C7）baseCap={base:.1f}亿 = {base / fwd:.1f}×下一年度净利 > 30× 上限")
+        if bull / fwd > 40 * 1.02:
+            errs.append(f"成长（C7）bullCap={bull:.1f}亿 = {bull / fwd:.1f}×下一年度净利 > 40× 上限")
+    return errs
+
+
+_NORM_NOTE_KW = ("正常化", "正常盈利", "正常利润", "扭亏", "修复", "一次性", "低谷", "周期底", "扣非", "减值")
+
+
+def forward_profit_errors(obj: dict) -> list[str]:
+    """下一年度净利与 TTM 净利偏离 >3 倍或 <1/3（或 TTM 亏损而假设转正）时，
+    必须在 snapshot.note / gaps / scenarios 写明正常化或修复依据（洋河 0.62→45 亿案例）。"""
+    errs: list[str] = []
+    snap = obj.get("snapshot") if isinstance(obj.get("snapshot"), dict) else {}
+    ttm, fwd = snap.get("netProfitTTM"), snap.get("forwardNetProfit")
+    if not isinstance(fwd, (int, float)):
+        return errs
+    need = False
+    if isinstance(ttm, (int, float)):
+        if ttm < 0 and fwd > 0:
+            need = True
+        elif ttm > 0 and fwd > 0 and (fwd / ttm > 3 or fwd / ttm < 0.33):
+            need = True
+    if not need:
+        return errs
+    text = json.dumps({k: obj.get(k) for k in ("snapshot", "scenarios", "gaps", "traps")},
+                      ensure_ascii=False)
+    if not any(kw in text for kw in _NORM_NOTE_KW):
+        ratio = (fwd / ttm) if isinstance(ttm, (int, float)) and ttm else float("nan")
+        errs.append(
+            f"下一年度净利 {fwd} 亿与 TTM 归母净利 {ttm} 亿偏离过大（{ratio:.1f}×）或 TTM 亏损转正，"
+            "但未在 snapshot.note / gaps / scenarios 说明正常化依据（对应哪年、为何、是否扣非/一次性）")
+    return errs
+
+
 class Validator:
     """估值数据校验器"""
 
@@ -519,6 +647,17 @@ class Validator:
         if method_class == "C6_sotp_mixed":
             for e in c6_pb_floor_errors(obj):
                 result.add_error(e)
+        # 2026-12-28 全量体检新增：微利/亏损利润锚失效下沿、C2 盈利上沿、C7 成长上限、下一年度利润偏离
+        for e in profit_anchor_errors(obj):
+            result.add_error(e)
+        if method_class == "C2_high_debt":
+            for e in c2_profit_floor_errors(obj):
+                result.add_error(e)
+        if method_class == "C7_growth_endgame":
+            for e in c7_growth_cap_errors(obj):
+                result.add_error(e)
+        for e in forward_profit_errors(obj):
+            result.add_error(e)
 
     def _check_peers(self, obj: dict, result: ValidationResult):
         """同业可比公司质量硬约束"""
