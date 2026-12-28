@@ -79,6 +79,43 @@ class ValidationResult:
         return f"[{status}] {self.code} {self.name or ''} {errs}"
 
 
+def c6_pb_floor_errors(obj: dict) -> list[str]:
+    """C6 平台混合（SOTP）的 PB 交叉锚护栏（2026-12-28，002261 拓维信息案例）。
+
+    SOTP 把微利分部的假设利润乘低倍数，容易得出远低于净资产、甚至低于历史 PB 最低分位的
+    区间（002261：bear 0.22×PB、区间 0.22~0.95×PB，而 8 年历史 PB 最低 0.98×、PB 1× = 2.07 元），
+    违反提示词“多路径差异>30% 须中性/加权折中，不得只取最低一条路径当主区间”。
+    对 TTM 盈利且归母净资产为正的公司：
+      - 悲观情景 bearCap 不得低于 0.5×归母净资产（低于此等同清算假设）
+      - 合理区间上沿 bullCap 不得低于 0.8×归母净资产（区间整体低于净资产须先经交叉锚折中）
+    亏损公司（epsTTM<=0）走困境/净资产折扣与危机情景，不适用本护栏。
+    """
+    errs: list[str] = []
+    sc = obj.get("scenarios") if isinstance(obj.get("scenarios"), dict) else {}
+    snap = obj.get("snapshot") if isinstance(obj.get("snapshot"), dict) else {}
+    shares = obj.get("shares")
+    bps, eps = snap.get("bps"), snap.get("epsTTM")
+    if not (isinstance(shares, (int, float)) and shares > 0
+            and isinstance(bps, (int, float)) and bps > 0
+            and isinstance(eps, (int, float)) and eps > 0):
+        return errs
+    equity = bps * shares
+    bear, base, bull = sc.get("bearCap"), sc.get("baseCap"), sc.get("bullCap")
+    # 1% 容差：避免 0.5×PB 边界因两位小数四舍五入（如 13.05 vs 13.052）被误报
+    if isinstance(bear, (int, float)) and 0 < bear < 0.5 * equity * 0.99:
+        errs.append(
+            f"SOTP 悲观情景 bearCap={bear:.1f}亿 < 0.5×归母净资产 {0.5 * equity:.1f}亿"
+            f"（PB {bear / equity:.2f}，等同清算假设）；须与 PB×净资产交叉锚中性/加权折中后再定 fairRange")
+    if isinstance(bull, (int, float)) and 0 < bull < 0.8 * equity * 0.99:
+        errs.append(
+            f"SOTP 合理区间上沿 bullCap={bull:.1f}亿 < 0.8×归母净资产 {0.8 * equity:.1f}亿"
+            f"（区间整体低于净资产，PB 交叉路径被忽略）；须按多路径中性/加权折中定价")
+    if (isinstance(base, (int, float)) and isinstance(bear, (int, float))
+            and base < bear):
+        errs.append(f"baseCap={base} 低于 bearCap={bear}（情景排序错误）")
+    return errs
+
+
 class Validator:
     """估值数据校验器"""
 
@@ -479,6 +516,9 @@ class Validator:
                 result.add_error(
                     "周期价格型公司（C1）主锚不得为PE（利润是价格函数无意义），"
                     "第一验证路径应为 PB×历史分位 或 单箱/头均经济性")
+        if method_class == "C6_sotp_mixed":
+            for e in c6_pb_floor_errors(obj):
+                result.add_error(e)
 
     def _check_peers(self, obj: dict, result: ValidationResult):
         """同业可比公司质量硬约束"""

@@ -285,6 +285,13 @@
           "rule": "低毛利通道业务（毛利率<5%）不得用PE估值",
           "evidence": "中铝营销1420亿收入1.8%毛利；作者'营销板块不创造价值'",
           "win_rate": "✅"
+        },
+        {
+          "id": "R6_4",
+          "priority": "强制",
+          "rule": "SOTP 必须用 PB×归母净资产等交叉锚校准区间：TTM 盈利且归母净资产为正时，bearCap ≥ 0.5×归母净资产、bullCap ≥ 0.8×归母净资产；SOTP 与交叉锚差异>30% 时 fairRange 按多路径中性/加权折中，不得把 SOTP 最低路径直接当区间",
+          "evidence": "002261 拓维信息：SOTP 给 0.45~2.49 元(0.22~0.95×PB)，低于 8 年历史 PB 最低 0.98× 与 PB 交叉锚 1×PB=2.07 元；提示词已有'差异>30% 中性折中'规则但模型未执行",
+          "win_rate": "实证修正"
         }
       ],
       "few_shot_case": "jichuan_changchun_2023"
@@ -496,7 +503,7 @@
     "C6_sotp_mixed"
   ],
   "priority_note": "C8>C2>C1 前置：银行金融类行业词判定最客观；高负债次之；周期价格型再次。C2>C1 前置：高负债判定最客观（数字阈值）且胜率最高；C6 兜底（任何公司都可用SOTP验证）",
-  "methodology_version": "1.10-author-reverse-2026-12",
+  "methodology_version": "1.11-sotp-cross-anchor-2026-12",
   "changelog": [
     {
       "version": "1.1-corpus-2026-12",
@@ -547,6 +554,11 @@
       "version": "1.10-author-reverse-2026-12",
       "date": "2026-12-25",
       "note": "按原始语料寒武纪案例补充C7反向推导纪律（市值÷PE→所需净利→÷净利率→所需营收；2-3年概率评估、标注靠猜、多空理由权重）；成长锚指令加入现价隐含反推与锚对应TTM PE/PS"
+    },
+    {
+      "version": "1.11-sotp-cross-anchor-2026-12",
+      "date": "2026-12-28",
+      "note": "C6 SOTP 增加 PB 交叉锚硬校验（validator.c6_pb_floor_errors）：盈利公司 bearCap≥0.5×归母净资产、bullCap≥0.8×归母净资产；提示词补充 SOTP 交叉折中规则（002261 拓维信息案例：区间跌破历史 PB 最低分位）"
     }
   ]
 }
