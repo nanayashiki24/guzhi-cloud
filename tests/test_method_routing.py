@@ -38,7 +38,12 @@ def test_c1_cycle_industry():
 
 def test_c3_capacity_pcb():
     d = _base(industry="PCB", pe=30, debt=40)
+    # 2026-12-28：C3 需产能扩张证据（在建工程/固定资产≥20%）
+    d["finance"]["balance"] = [{"debt_ratio": 40, "cip": 20.0, "fixed_asset": 50.0}]
     assert classify(d)["company_class"] == "C3_capacity_driven"
+    # 没有产能扩张证据 → 不判 C3
+    d2 = _base(industry="PCB", pe=30, debt=40)
+    assert classify(d2)["company_class"] != "C3_capacity_driven"
 
 
 def test_c7_growth_endgame():

@@ -60,6 +60,51 @@ def test_consumer_brand_high_margin_not_cycle():
     assert classify(raw)["company_class"] != "C1_cycle_price"
 
 
+def test_capex_expansion_gate_for_c3():
+    from valuation_expert.method_routing import capex_expansion_evidence, classify as cls
+    # 在建工程/固定资产 ≥20% → 有扩张证据
+    raw = _raw("电池", {"highlight": {"industry_l3": ["锂电池"]}})
+    raw["finance"]["balance"] = [{"debt_ratio": 30, "total_liabilities": 100.0, "cip": 12.0, "fixed_asset": 50.0}]
+    ok, ev = capex_expansion_evidence(raw)
+    assert ok and "在建工程/固定资产" in ev
+    assert cls(raw)["company_class"] == "C3_capacity_driven"
+    # 无扩张证据（cip 很小、无同比数据）→ C3 不触发
+    raw2 = _raw("电池", {"highlight": {"industry_l3": ["锂电池"]}})
+    raw2["finance"]["balance"] = [{"debt_ratio": 30, "total_liabilities": 100.0, "cip": 1.0, "fixed_asset": 50.0}]
+    ok2, ev2 = capex_expansion_evidence(raw2)
+    assert ok2 is False and ev2 == ""
+    assert cls(raw2)["company_class"] != "C3_capacity_driven"
+    # 在建工程同比 ≥20%（同年同期对比）→ 有证据
+    raw3 = _raw("光伏设备", {"highlight": {"industry_l3": ["光伏设备"]}})
+    raw3["finance"]["balance"] = [
+        {"period": "2026-09-30", "debt_ratio": 30, "total_liabilities": 100.0, "cip": 15.0, "fixed_asset": 200.0},
+        {"period": "2025-09-30", "debt_ratio": 30, "total_liabilities": 100.0, "cip": 10.0, "fixed_asset": 190.0},
+    ]
+    ok3, ev3 = capex_expansion_evidence(raw3)
+    assert ok3 and "在建工程同比" in ev3
+
+
+def test_capacity_expanding_battery_not_hijacked_to_c1_by_margin_high():
+    """鹏辉能源（作者 C3 案例）：毛利率从 12.5% 回升到 19.7% 创近6期新高 + 在建工程/固定资产 20%+ → C3 而非 C1"""
+    raw = _raw("电力设备", {"highlight": {"industry_l3": ["锂电池"]}})
+    raw["finance"]["income"] = [
+        {"period": "2026-09-30", "net_profit": 5.0, "net_profit_yoy": 100.0, "revenue": 20.0, "gross_margin": 19.7},
+        {"period": "2026-06-30", "net_profit": 4.0, "net_profit_yoy": 80.0, "revenue": 18.0, "gross_margin": 19.6},
+        {"period": "2026-03-31", "net_profit": 3.0, "net_profit_yoy": 60.0, "revenue": 16.0, "gross_margin": 19.6},
+        {"period": "2025-12-31", "net_profit": 2.0, "net_profit_yoy": 20.0, "revenue": 14.0, "gross_margin": 12.5},
+    ]
+    raw["quote"]["pe_ttm"] = 13.0
+    raw["finance"]["balance"] = [{"debt_ratio": 40, "total_liabilities": 100.0, "cip": 13.0, "fixed_asset": 64.0}]
+    c = classify(raw)
+    assert c["company_class"] == "C3_capacity_driven", c
+    # 同样的毛利率高位但没有产能扩张证据 → 仍可按毛利极值判 C1
+    raw2 = _raw("电力设备", {"highlight": {"industry_l3": ["锂电池"]}})
+    raw2["finance"]["income"] = raw["finance"]["income"]
+    raw2["quote"]["pe_ttm"] = 13.0
+    raw2["finance"]["balance"] = [{"debt_ratio": 40, "total_liabilities": 100.0, "cip": 1.0, "fixed_asset": 64.0}]
+    assert classify(raw2)["company_class"] == "C1_cycle_price"
+
+
 def test_heavy_asset_pb_anchor_for_smic():
     from valuation_expert.anchors import compute_heavy_asset_pb_anchors, format_heavy_asset_pb_directive
     raw = {"valuation_history": {"period_start": "2018", "period_end": "2026", "trading_days": 2181,

@@ -185,6 +185,45 @@ def profit_anchor_status(raw_data: dict) -> dict:
             "ttm_revenue": rev_ttm, "pe_ttm": pe, "eps_ttm": eps}
 
 
+def capex_expansion_evidence(raw_data: dict) -> tuple[bool, str]:
+    """C3 产能扩张期证据（capex_growth_hint，2026-12-28 补：文档要求且处于产能扩张期，原代码未校验）。
+
+    任一成立 → 产能扩张期：在建工程同比 ≥ 20%；资本开支同比（最新累计同期） ≥ 20%；
+    在建工程/固定资产 ≥ 20%。数据缺失 → 无证据（C3 不触发，交给后续分类）。
+    """
+    fin = _dict(raw_data.get("finance"))
+    balance = [b for b in _list(fin.get("balance")) if isinstance(b, dict)]
+    cf = [c for c in _list(fin.get("cashflow")) if isinstance(c, dict)]
+
+    def _yoy(rows: list, field: str):
+        if not rows:
+            return None
+        p = str(rows[0].get("period") or "")[:10]
+        v0 = _safe(rows[0].get(field))
+        if not p or v0 is None or v0 <= 0:
+            return None
+        py = str(int(p[:4]) - 1) + p[4:]
+        prev = next((r for r in rows if str(r.get("period") or "")[:10] == py), None)
+        v1 = _safe(prev.get(field)) if prev else None
+        if v1 is None or v1 <= 0:
+            return None
+        return (v0 / v1 - 1) * 100
+
+    ev = []
+    cip_yoy = _yoy(balance, "cip")
+    if cip_yoy is not None and cip_yoy >= 20:
+        ev.append(f"在建工程同比 {cip_yoy:.0f}%")
+    capex_yoy = _yoy(cf, "capex")
+    if capex_yoy is not None and capex_yoy >= 20:
+        ev.append(f"资本开支同比 {capex_yoy:.0f}%")
+    if balance:
+        b0 = balance[0]
+        cip, fa = _safe(b0.get("cip")), _safe(b0.get("fixed_asset"))
+        if cip and fa and fa > 0 and cip / fa >= 0.20:
+            ev.append(f"在建工程/固定资产 {cip / fa:.0%}")
+    return (True, "；".join(ev)) if ev else (False, "")
+
+
 def is_capital_intensive(raw_data: dict) -> bool:
     """资本密集型硬科技/重资产判定（R7_6：晶圆制造、半导体、面板、重资产制造）。
 
@@ -311,6 +350,11 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     growth_like = (np_yoy is not None and np_yoy > growth_thr
                    and pe_ttm is not None and pe_ttm > pe_growth_thr)
 
+    # 2026-12-28：产能驱动候选（行业命中 C3 且确有产能扩张证据）不应被“毛利率历史高位”劫持为 C1 周期股
+    # ——作者 C3 案例（鹏辉能源）正是毛利率从 12.5% 回升到 19.7% 的产能驱动/价格弹性标的。
+    _c3_expanding = (any(k in industry_text for k in cap_kw)
+                     and capex_expansion_evidence(raw_data)[0])
+
     def _check(cid: str) -> None:
         if pa["broken"] and cid in ("C2_high_debt", "C6_sotp_mixed", "C7_growth_endgame"):
             return  # 利润锚失效（微利/亏损/极端PE）：禁用利润锚类方法（含债PE/SOTP/成长锚）
@@ -327,7 +371,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
         elif cid == "C1_cycle_price":
             if any(k in industry_text for k in cyc_kw):
                 _hit("C1_cycle_price", f"行业「{industry}」属周期价格型")
-            elif gm_extreme and not growth_like:
+            elif gm_extreme and not growth_like and not _c3_expanding:
                 _hit("C1_cycle_price",
                      f"毛利率 {gm_now:.1f}% 处历史高位（近{len(gms)}期 min={min(gms):.1f}/max={max(gms):.1f}）")
         elif cid == "C5_event_catalyst":
@@ -338,7 +382,9 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
                 _hit("C5_event_catalyst", "公司公告/业绩预告含事件线索（新品/重组/订单等）")
         elif cid == "C3_capacity_driven":
             if any(k in industry_text for k in cap_kw):
-                _hit("C3_capacity_driven", f"行业「{industry}」属产能驱动型")
+                _exp_ok, _exp_ev = capex_expansion_evidence(raw_data)
+                if _exp_ok:
+                    _hit("C3_capacity_driven", f"行业「{industry}」属产能驱动型；{_exp_ev}")
         elif cid == "C7_growth_endgame":
             if (np_yoy is not None and np_yoy > growth_thr
                     and pe_ttm is not None and pe_ttm > pe_growth_thr):
