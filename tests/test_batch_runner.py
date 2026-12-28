@@ -156,6 +156,37 @@ def test_author_buy_levels_discount():
     assert d2["levels"]["buyZone"] == 9.0
 
 
+def test_author_buy_levels_syncs_price_refs_in_zone_text():
+    """数字对齐后，LLM 按旧 mid/buy 写的分区文本里的价格引用要同步，非价格数字不动"""
+    from valuation_expert.batch_runner import apply_author_buy_levels
+    d = {
+        "shares": 12.617, "scenarios": {"baseCap": 14.9},
+        "fairRange": {"low": 0.45, "high": 2.49},
+        "levels": {"fairLow": 0.45, "fairHigh": 2.49, "buyZone": 1.13,
+                   "watchLine": 1.26, "midPoint": 1.26},
+        "midPoint": 1.26, "buyLine": {"zone": 1.13, "watch": 1.26},
+        "zones": [
+            {"min": 0, "max": 1.13, "label": "击球区",
+             "conclusion": "若股价处于1.13元及以下，净利1.26亿元需验证"},
+            {"min": 1.13, "max": 1.26, "label": "偏低区",
+             "conclusion": "1.13至1.26元处于基准合理价下方，约1.26倍PB"},
+            {"min": 1.26, "max": 2.49, "label": "偏贵区",
+             "conclusion": "1.26至2.49元仍处于本次估值合理区间"},
+            {"min": 2.49, "max": 9999, "label": "极端定价",
+             "conclusion": "高于2.49元进入极端定价区"},
+        ],
+        "marketPricing": "1.26元以下属于折价区",
+    }
+    apply_author_buy_levels(d, "C6_sotp_mixed")
+    assert d["midPoint"] == 1.18 and d["levels"]["buyZone"] == 1.06
+    z = d["zones"]
+    assert "1.06元及以下" in z[0]["conclusion"] and "净利1.26亿元" in z[0]["conclusion"]
+    assert "1.06至1.18元" in z[1]["conclusion"] and "约1.26倍PB" in z[1]["conclusion"]
+    assert "1.18至2.49元" in z[2]["conclusion"]
+    assert "高于2.49元" in z[3]["conclusion"]
+    assert "1.18元以下" in d["marketPricing"]
+
+
 def test_apply_peer_fields_uses_full_real_peer_list():
     from valuation_expert.batch_runner import apply_peer_fields
     data = {"name": "宇树科技-W", "peers": {"names": ["宇树科技-W", "埃斯顿", "江苏北人"],

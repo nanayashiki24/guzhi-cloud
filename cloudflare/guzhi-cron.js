@@ -162,7 +162,7 @@ export default {
     if (bjHour % 2 === 0 && bjMin >= 35 && bjMin < 45) {
       if (await hasActiveRun(env, "revalue.yml")) {
         if (!(await hasRecentRun(env, "finalize.yml", 100))) {
-          await dispatch(env, "finalize.yml", {});
+          await dispatch(env, "finalize.yml", { auto: "1" });
         }
       }
       return;

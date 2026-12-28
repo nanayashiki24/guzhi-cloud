@@ -6,8 +6,10 @@ on:
       merge_run_id:
         description: "合入指定 revalue 运行已完成的分片（可选；留空=只用缓存+线上重建）"
         default: ""
-  # 旧版工作流的全量任务（分片内没有实时发布）运行期间，每 2 小时把已完成的分片同步上线。
-  # cron 为 UTC；新版工作流的分片跑成功一只就实时发布，检测到后会直接跳过。
+      auto:
+        description: "由 Worker cron 自动触发：自动定位进行中的全量任务（扫描 cron 不可靠，用这个当闹钟）"
+        default: ""
+  # GitHub 自带 schedule 实测会漏触发，只做备份；主力是 Worker cron 每 2 小时 dispatch 本工作流（auto=1）
   schedule:
     - cron: "30 */2 * * *"
 
@@ -21,7 +23,7 @@ concurrency:
 
 jobs:
   find:
-    if: github.event_name == 'schedule' || inputs.merge_run_id != ''
+    if: github.event_name == 'schedule' || inputs.auto != '' || inputs.merge_run_id != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -53,7 +55,7 @@ jobs:
           SYNC=no
           if [ -z "$RID" ]; then
             echo "没有进行中的全量任务"
-          elif [ "$EVENT" != "schedule" ]; then
+          elif [ -n "$MERGE_RUN_ID" ]; then
             SYNC=yes
             echo "合入全量任务 $RID 已完成的分片"
           else

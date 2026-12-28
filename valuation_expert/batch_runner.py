@@ -67,11 +67,35 @@ def author_buy_discount(company_class: str = "") -> float:
     return 0.7 if str(company_class or "") in _AUTHOR_HIGH_UNCERTAINTY else 0.9
 
 
+_PRICE_REF_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)(?![\d.])")
+
+
+def _replace_price_refs(text, mapping: dict) -> str:
+    """把自由文本里的旧价格引用（如「1.26元」「1.26至2.49元」）换成对齐后的新价格；
+    只动价格语境（后接 元/至/到/~，或前接 至/到/~/≤/<），不碰「1.26亿元」「1.26倍」等其它数字"""
+    if not isinstance(text, str) or not text or not mapping:
+        return text
+
+    def _sub(m):
+        raw = m.group(1)
+        if raw not in mapping:
+            return m.group(0)
+        tail = text[m.end():m.end() + 2]
+        head = text[max(0, m.start() - 2):m.start()]
+        if re.match(r"\s*(元|至|到|~|～|-)", tail) or re.search(r"(至|到|~|～|≤|<)\s*$", head):
+            return mapping[raw]
+        return m.group(0)
+
+    return _PRICE_REF_RE.sub(_sub, text)
+
+
 def apply_author_buy_levels(data: dict, company_class: str = "") -> list:
     """按作者买点体系对齐 levels/buyLine/zones。
 
     - midPoint = watchLine = 基准情景合理价 baseCap / shares
     - buyZone = midPoint × 0.7（高不确定）或 × 0.9（稳定/中枢型），且不低于 fairLow
+    数字对齐后同步自由文本里的旧价格引用（LLM 按自己给的 mid/buy 写的分区结论，
+    如「1.13元及以下」「1.26至2.49元」；不改会出现文字写 1.26、分区边界却是 1.18 的分裂）。
     """
     notes = []
     try:
@@ -86,6 +110,8 @@ def apply_author_buy_levels(data: dict, company_class: str = "") -> list:
                 and isinstance(base_cap, (int, float)) and base_cap > 0
                 and lo > 0 and hi >= lo):
             return notes
+        old_vals = (lv.get("buyZone"), lv.get("watchLine"),
+                    lv.get("midPoint") if isinstance(lv.get("midPoint"), (int, float)) else data.get("midPoint"))
         mid = round(base_cap / shares, 2)
         if mid < lo - 0.01 or mid > hi + 0.01:
             return notes
@@ -102,7 +128,6 @@ def apply_author_buy_levels(data: dict, company_class: str = "") -> list:
         if not isinstance(bl, dict):
             bl = {}
             data["buyLine"] = bl
-        old = (lv.get("buyZone"), lv.get("watchLine"), lv.get("midPoint"))
         bl["zone"], bl["watch"] = buy, watch
         bl["text"] = ("≤ " + str(buy) + " 元")[:24]
         bl["watchText"] = ("≤ " + str(watch) + " 元进入偏低区")[:40]
@@ -112,6 +137,27 @@ def apply_author_buy_levels(data: dict, company_class: str = "") -> list:
             for z, (mn, mx) in zip(zones, bounds):
                 if isinstance(z, dict):
                     z["min"], z["max"] = mn, mx
+        # 数字对齐后同步自由文本里的旧价格引用
+        mapping = {}
+        for o, n in zip(old_vals, (buy, watch, mid)):
+            if isinstance(o, (int, float)) and abs(o - n) >= 0.005:
+                for key in {f"{o:g}", f"{o:.2f}"}:
+                    mapping[key] = f"{n:g}"
+        if mapping:
+            for z in zones or []:
+                if isinstance(z, dict):
+                    for k in ("conclusion", "weighing"):
+                        z[k] = _replace_price_refs(z.get(k), mapping)
+            bl["zoneNote"] = _replace_price_refs(bl.get("zoneNote"), mapping)
+            for k in ("marketPricing", "conclusion", "oneLine"):
+                if isinstance(data.get(k), str):
+                    data[k] = _replace_price_refs(data[k], mapping)
+            pd = data.get("premiumDiscount")
+            if isinstance(pd, dict):
+                for k, v in pd.items():
+                    pd[k] = _replace_price_refs(v, mapping)
+            notes.append("分区文本价格引用同步: "
+                         + ", ".join(f"{a}->{b}" for a, b in list(mapping.items())[:4]))
         notes.append(f"作者买点对齐({company_class or 'C0'}): mid/watch={mid}, buy={buy}(×{disc})")
     except Exception as e:  # noqa: BLE001
         logger.debug(f"作者买点对齐异常: {e}")
