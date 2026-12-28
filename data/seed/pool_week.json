@@ -1,11 +1,11 @@
 {
- "generated_at": "2026-12-27T20:39:36",
+ "generated_at": "2026-12-28T20:11:31",
  "source": "reference_pool",
  "schema": "pool_codes.v1",
- "trade_date": "2026-12-25",
- "pool_generated_at": "2026-12-27T20:34:26",
+ "trade_date": "2026-12-28",
+ "pool_generated_at": "2026-12-28T20:08:07",
  "asset_policy": "four_tier_long_730_A",
- "count": 1578,
+ "count": 1576,
  "stocks": [
   {
    "code": "000001",
@@ -362,12 +362,6 @@
    "safety_score": 90.0
   },
   {
-   "code": "000553",
-   "name": "安道麦A",
-   "market_cap_yi": 93.43,
-   "safety_score": 84.0
-  },
-  {
    "code": "000554",
    "name": "泰山石油",
    "market_cap_yi": 25.07,
@@ -396,6 +390,10 @@
    "name": "威孚高科",
    "market_cap_yi": 159.81,
    "safety_score": 100.0
+  },
+  {
+   "code": "000591",
+   "name": "太阳能"
   },
   {
    "code": "000596",
@@ -1084,6 +1082,10 @@
    "name": "元创股份",
    "market_cap_yi": 23.52,
    "safety_score": 100.0
+  },
+  {
+   "code": "001332",
+   "name": "锡装股份"
   },
   {
    "code": "001337",
@@ -2730,6 +2732,10 @@
    "safety_score": 100.0
   },
   {
+   "code": "002927",
+   "name": "泰永长征"
+  },
+  {
    "code": "002933",
    "name": "新兴装备"
   },
@@ -3680,6 +3686,10 @@
    "safety_score": 94.0
   },
   {
+   "code": "300546",
+   "name": "雄帝科技"
+  },
+  {
    "code": "300548",
    "name": "长芯博创",
    "market_cap_yi": 301.03,
@@ -3724,10 +3734,6 @@
    "name": "星源材质",
    "market_cap_yi": 143.62,
    "safety_score": 85.0
-  },
-  {
-   "code": "300570",
-   "name": "太辰光"
   },
   {
    "code": "300573",
@@ -4232,6 +4238,10 @@
    "safety_score": 85.0
   },
   {
+   "code": "300960",
+   "name": "通业科技"
+  },
+  {
    "code": "300963",
    "name": "中洲特材",
    "market_cap_yi": 35.41,
@@ -4292,10 +4302,6 @@
    "name": "宏昌科技",
    "market_cap_yi": 38.62,
    "safety_score": 95.0
-  },
-  {
-   "code": "301010",
-   "name": "晶雪节能"
   },
   {
    "code": "301020",
@@ -4754,6 +4760,10 @@
    "name": "浙江华远",
    "market_cap_yi": 43.0,
    "safety_score": 95.0
+  },
+  {
+   "code": "301560",
+   "name": "众捷股份"
   },
   {
    "code": "301568",
@@ -5395,7 +5405,7 @@
   },
   {
    "code": "600278",
-   "name": "东方创业",
+   "name": "XD东方创",
    "market_cap_yi": 48.28,
    "safety_score": 100.0
   },
@@ -5862,12 +5872,6 @@
    "name": "中天科技",
    "market_cap_yi": 716.72,
    "safety_score": 92.0
-  },
-  {
-   "code": "600526",
-   "name": "菲达环保",
-   "market_cap_yi": 35.45,
-   "safety_score": 100.0
   },
   {
    "code": "600528",
@@ -6396,10 +6400,6 @@
    "safety_score": 93.0
   },
   {
-   "code": "600797",
-   "name": "浙大网新"
-  },
-  {
    "code": "600801",
    "name": "华新建材",
    "market_cap_yi": 565.49,
@@ -6646,12 +6646,6 @@
    "safety_score": 92.0
   },
   {
-   "code": "600917",
-   "name": "重庆燃气",
-   "market_cap_yi": 65.88,
-   "safety_score": 90.0
-  },
-  {
    "code": "600919",
    "name": "江苏银行",
    "market_cap_yi": 2512.3,
@@ -6686,12 +6680,6 @@
    "name": "新天绿能",
    "market_cap_yi": 267.77,
    "safety_score": 88.0
-  },
-  {
-   "code": "600960",
-   "name": "渤海汽车",
-   "market_cap_yi": 61.41,
-   "safety_score": 90.0
   },
   {
    "code": "600961",
@@ -7131,7 +7119,7 @@
   },
   {
    "code": "601339",
-   "name": "XD百隆东",
+   "name": "百隆东方",
    "market_cap_yi": 99.12,
    "safety_score": 100.0
   },
@@ -7353,7 +7341,7 @@
   },
   {
    "code": "601800",
-   "name": "XD中国交",
+   "name": "中国交建",
    "market_cap_yi": 936.21,
    "safety_score": 90.0
   },
@@ -7774,10 +7762,6 @@
    "name": "神驰机电"
   },
   {
-   "code": "603110",
-   "name": "东方材料"
-  },
-  {
    "code": "603119",
    "name": "浙江荣泰",
    "market_cap_yi": 227.78,
@@ -8175,7 +8159,7 @@
   },
   {
    "code": "603408",
-   "name": "XD建霖家"
+   "name": "建霖家居"
   },
   {
    "code": "603444",
@@ -8721,7 +8705,7 @@
   },
   {
    "code": "605016",
-   "name": "XD百龙创",
+   "name": "百龙创园",
    "market_cap_yi": 73.12,
    "safety_score": 100.0
   },
