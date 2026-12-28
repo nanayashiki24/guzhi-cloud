@@ -668,17 +668,30 @@ class ValuationEngine:
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"[{code}] 周期PB锚计算失败: {e}")
 
-        # C7 成长/终局：程序化成长情景锚（TTM 利润 + 封顶收入增速），消除情景漂移
+        # C7 成长/终局：分两条——
+        #   普通成长：程序化 PE 成长情景锚（TTM 利润 + 封顶收入增速）；
+        #   资本密集型（R7_6：晶圆制造/半导体/面板/重资产，capex/营收≥25% 或 固定+在建/总资产≥35%）：
+        #   PE 在高投入期失真（中芯 PE 110、FCF<0），改用 PB 历史分位锚（P10/中位/P90），并要求交叉验证。
         growth_anchors = {}
+        heavy_asset_anchors = {}
         if company_class == "C7_growth_endgame":
             try:
-                from .anchors import compute_growth_anchors, format_growth_anchor_directive
-                growth_anchors = compute_growth_anchors(raw_data, peer_data=peer_data)
-                if growth_anchors:
-                    method_directives = (method_directives or "") + format_growth_anchor_directive(growth_anchors)
-                    logger.info(f"[{code}] 程序化成长锚: cap {growth_anchors['bearCap']}/"
-                                f"{growth_anchors['baseCap']}/{growth_anchors['bullCap']} "
-                                f"(收入增速封顶 {growth_anchors['revenue_growth_capped']}%)")
+                if classification.get("capital_intensive"):
+                    from .anchors import compute_heavy_asset_pb_anchors, format_heavy_asset_pb_directive
+                    heavy_asset_anchors = compute_heavy_asset_pb_anchors(raw_data)
+                    if heavy_asset_anchors:
+                        method_directives = (method_directives or "") + format_heavy_asset_pb_directive(heavy_asset_anchors)
+                        logger.info(f"[{code}] 资本密集型重资产PB锚: PB {heavy_asset_anchors['pb']['bear']}/"
+                                    f"{heavy_asset_anchors['pb']['base']}/{heavy_asset_anchors['pb']['bull']} "
+                                    f"caps {heavy_asset_anchors['bearCap']}/{heavy_asset_anchors['baseCap']}/{heavy_asset_anchors['bullCap']}")
+                else:
+                    from .anchors import compute_growth_anchors, format_growth_anchor_directive
+                    growth_anchors = compute_growth_anchors(raw_data, peer_data=peer_data)
+                    if growth_anchors:
+                        method_directives = (method_directives or "") + format_growth_anchor_directive(growth_anchors)
+                        logger.info(f"[{code}] 程序化成长锚: cap {growth_anchors['bearCap']}/"
+                                    f"{growth_anchors['baseCap']}/{growth_anchors['bullCap']} "
+                                    f"(收入增速封顶 {growth_anchors['revenue_growth_capped']}%)")
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"[{code}] 成长锚计算失败: {e}")
 
@@ -743,6 +756,14 @@ class ValuationEngine:
                             logger.info(f"[{code}] 成长锚校准: {_gnotes[0]}")
                     except Exception as e:  # noqa: BLE001
                         logger.debug(f"[{code}] 成长锚写入失败: {e}")
+                if heavy_asset_anchors:
+                    try:
+                        from .anchors import apply_cycle_pb_anchors
+                        _hnotes = apply_cycle_pb_anchors(valuation_data, heavy_asset_anchors, label="重资产")
+                        if _hnotes:
+                            logger.info(f"[{code}] 重资产PB锚校准: {_hnotes[0]}")
+                    except Exception as e:  # noqa: BLE001
+                        logger.debug(f"[{code}] 重资产PB锚写入失败: {e}")
                 _autofix = self._prevalidate_fix(valuation_data, code)
                 if _autofix:
                     logger.info(f"[{code}] 预校正: " + "; ".join(_autofix[:3]))

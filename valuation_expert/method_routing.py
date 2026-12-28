@@ -185,6 +185,29 @@ def profit_anchor_status(raw_data: dict) -> dict:
             "ttm_revenue": rev_ttm, "pe_ttm": pe, "eps_ttm": eps}
 
 
+def is_capital_intensive(raw_data: dict) -> bool:
+    """资本密集型硬科技/重资产判定（R7_6：晶圆制造、半导体、面板、重资产制造）。
+
+    重资产高投入期 PE 会失真（如中芯国际 PE 110、FCF<0、ROE 4.9%），R7_6 要求 PE 不得作唯一主锚，
+    改用 PB 历史分位 / 正常化盈利 / PS / 重置成本交叉。判定：capex/营收 ≥ 25%，或 (固定资产+在建)/总资产 ≥ 35%。
+    """
+    fin = _dict(raw_data.get("finance"))
+    ttm = _dict(fin.get("ttm"))
+    cf = _list(fin.get("cashflow"))
+    rev = _safe(ttm.get("revenue"))
+    capex = _safe(cf[0].get("capex")) if cf and isinstance(cf[0], dict) else None
+    if rev and rev > 0 and capex is not None and capex / rev >= 0.25:
+        return True
+    balance = _list(fin.get("balance"))
+    if balance and isinstance(balance[0], dict):
+        b = balance[0]
+        ta = _safe(b.get("total_assets"))
+        fa = (_safe(b.get("fixed_asset")) or 0) + (_safe(b.get("cip")) or 0)
+        if ta and ta > 0 and fa / ta >= 0.35:
+            return True
+    return False
+
+
 def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     """对公司分类。返回 {company_class, class_name, evidence, rules, confidence}"""
     m = methodology or _load_methodology()
@@ -236,8 +259,12 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     # 毛利率历史高位：需同时满足波动 >=5pp 且接近区间上沿（2026-12 校准）
     # 仅凭低毛利率（可能是成长股产品结构变化/亏损期）不能判定为周期价格型；
     # 周期价格型的主锚是价格周期，毛利率处于历史高位才是典型“周期高位”特征。
+    # 2026-12-28：消费/品牌（白酒、食品饮料、超级品牌）毛利率长期高位是品牌力不是价格周期
+    # ——实测五粮液毛利率 79.9%（range 5.7pp 创高）被误判为 C1 周期股。
+    _consumer_brand = any(k in industry_text for k in (
+        "白酒", "食品", "饮料", "调味", "乳品", "啤酒", "保健", "化妆品", "超级品牌"))
     gm_extreme = False
-    if gms and gm_now is not None and len(gms) >= 4:
+    if gms and gm_now is not None and len(gms) >= 4 and not _consumer_brand:
         gm_range = max(gms) - min(gms)
         gm_extreme = gm_range >= 5.0 and gm_now >= max(gms) * 0.98
 
@@ -270,8 +297,10 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     cyc_kw = _kw_from(m, "C1_cycle_price", [
         "航运", "海运", "养殖", "生猪", "饲养", "有色", "煤炭", "石油", "钢铁",
         "化工", "化纤", "造纸", "玻璃", "水泥", "港口"])
+    # 2026-12-28：半导体/集成电路/晶圆制造 不属于 C3 产能驱动（C3 五因子需要产能×单价×利用率数据，
+    # 底座没有只能编 "收入等价产能指数"）；按作者 R7_6/c7 参考文档归 C7 资本密集型（重资产 PB 锚）。
     cap_kw = _kw_from(m, "C3_capacity_driven", [
-        "电池", "锂电", "光伏", "半导体", "集成电路", "晶圆", "元件", "电子化学", "储能", "PCB"])
+        "电池", "锂电", "光伏", "元件", "电子化学", "储能", "PCB"])
     debt_thr = _value_from(m, "C2_high_debt", "debt_ratio", 60)
     div_thr = _value_from(m, "C4_dividend_stable", "dividend_yield", 3)
     growth_thr = _value_from(m, "C7_growth_endgame", "net_profit_yoy", 30)
@@ -344,6 +373,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
             "meta_rules": m.get("meta_rules", []),
             "profit_anchor_broken": pa["broken"],
             "profit_anchor_reasons": pa["reasons"],
+            "capital_intensive": is_capital_intensive(raw_data),
         }
 
     primary = candidates[0]
@@ -362,6 +392,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
         "meta_rules": m.get("meta_rules", []),
         "profit_anchor_broken": pa["broken"],
         "profit_anchor_reasons": pa["reasons"],
+        "capital_intensive": is_capital_intensive(raw_data),
     }
 
 

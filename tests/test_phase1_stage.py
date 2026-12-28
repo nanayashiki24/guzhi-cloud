@@ -31,14 +31,47 @@ def _raw(industry="电子", extra=None):
     return r
 
 
-def test_highlight_industry_l3_routes_ic_foundry_to_c3():
-    # 中芯国际：一级行业只有"电子"，靠看点的申万三级"集成电路制造"命中 C3 产能驱动
+def test_ic_foundry_routes_to_c7_capital_intensive_not_c3():
+    # 中芯国际：一级行业只有"电子"，看点的申万三级"集成电路制造"不能命中 C3（C3 五因子无数据）；
+    # 按 R7_6/c7 参考文档 → C7 成长终局 + capital_intensive=True（重资产 PB 锚）
     raw = _raw("电子", {"highlight": {"industry_l3": ["集成电路制造"],
                                    "concept_top": ["国家大基金持股"], "describe": "全球前二纯晶圆代工"}})
+    raw["quote"]["pe_ttm"] = 110.0
+    raw["finance"]["income"][0]["net_profit_yoy"] = 91.6
+    raw["finance"]["income"][0]["net_profit"] = 73.1
+    raw["finance"]["ttm"] = {"net_profit": 85.37, "revenue": 784.3, "eps": 1.0}
+    raw["finance"]["cashflow"] = [{"period": "2026-09-30", "capex": 291.4, "fcf": -5.2}]
     c = classify(raw)
-    assert c["company_class"] == "C3_capacity_driven"
-    # 没有看点时只靠"电子"匹配不到（保持原行为）
+    assert c["company_class"] == "C7_growth_endgame"
+    assert c["capital_intensive"] is True
+    # 普通半导体行业词也已被移出 C3（没有看点的电子股也不会走 C3）
     assert classify(_raw("电子"))["company_class"] != "C3_capacity_driven"
+
+
+def test_consumer_brand_high_margin_not_cycle():
+    # 五粮液：毛利率 79.9%（历史区间 5.7pp 创高）不应判为 C1 周期股（品牌力≠价格周期）
+    raw = _raw("食品饮料", {"highlight": {"industry_l3": ["白酒"], "concept_top": ["超级品牌"]}})
+    raw["finance"]["income"] = [
+        {"period": "2026-09-30", "net_profit": 5.0, "net_profit_yoy": 5.0, "revenue": 20.0, "gross_margin": 79.9},
+        {"period": "2026-06-30", "net_profit": 5.0, "net_profit_yoy": 5.0, "revenue": 20.0, "gross_margin": 80.3},
+        {"period": "2026-03-31", "net_profit": 5.0, "net_profit_yoy": 5.0, "revenue": 20.0, "gross_margin": 81.4},
+        {"period": "2025-12-31", "net_profit": 5.0, "net_profit_yoy": 5.0, "revenue": 20.0, "gross_margin": 75.7},
+    ]
+    assert classify(raw)["company_class"] != "C1_cycle_price"
+
+
+def test_heavy_asset_pb_anchor_for_smic():
+    from valuation_expert.anchors import compute_heavy_asset_pb_anchors, format_heavy_asset_pb_directive
+    raw = {"valuation_history": {"period_start": "2018", "period_end": "2026", "trading_days": 2181,
+                                 "pb_mrq": {"p10": 2.51, "median": 4.32, "p90": 6.52, "min": 2.2}},
+           "finance": {"balance": [{"parent_equity": 1728.7883}]},
+           "quote": {"total_shares": 85.62518537}}
+    a = compute_heavy_asset_pb_anchors(raw)
+    assert a["pb"] == {"bear": 2.51, "base": 4.32, "bull": 6.52,
+                       "history_median": 4.32, "history_p90": 6.52, "history_p10": 2.51}
+    assert abs(a["fairLow"] - 50.7) < 0.1 and abs(a["fairMid"] - 87.2) < 0.1 and abs(a["fairHigh"] - 131.7) < 0.2
+    txt = format_heavy_asset_pb_directive(a)
+    assert "重资产 PB 锚" in txt and "R7_6" in txt and "不得编造" in txt
 
 
 def test_highlight_industry_l3_routes_hog_farming_to_c1():

@@ -141,8 +141,8 @@ def _cycle_loss_note(a: dict) -> str:
     return ""
 
 
-def apply_cycle_pb_anchors(data: dict, anchors: dict) -> list:
-    """将程序化 C1 PB 锚写入 LLM 输出；按比例缩放 main 各分部，保持加总自洽。"""
+def apply_cycle_pb_anchors(data: dict, anchors: dict, label: str = "周期") -> list:
+    """将程序化 PB 锚（C1 周期 / C7 资本密集型）写入 LLM 输出；按比例缩放 main 各分部，保持加总自洽。"""
     notes = []
     if not anchors or not isinstance(data, dict):
         return notes
@@ -151,6 +151,7 @@ def apply_cycle_pb_anchors(data: dict, anchors: dict) -> list:
         return notes
     new_caps = {"bearCap": anchors["bearCap"], "baseCap": anchors["baseCap"],
                 "bullCap": anchors["bullCap"]}
+    tag = f"程序化{label}PB锚"
     rows = sc.get("main")
     # 仅当 main 全部为数字行时才能安全按比例缩放；否则交给 validator 修复
     if isinstance(rows, list) and rows:
@@ -179,21 +180,80 @@ def apply_cycle_pb_anchors(data: dict, anchors: dict) -> list:
                 total_row[row_key] = new_val
         for k, v in new_caps.items():
             sc[k] = v
-        sc["anchor_note"] = (f"程序化周期PB锚：{anchors.get('period')}；"
+        _pos = f"；周期位置={anchors.get('cycle_position')}" if anchors.get("cycle_position") else ""
+        sc["anchor_note"] = (f"{tag}：{anchors.get('period')}；"
                              f"PB bear/base/bull={anchors['pb']['bear']}/"
-                             f"{anchors['pb']['base']}/{anchors['pb']['bull']}；"
-                             f"周期位置={anchors.get('cycle_position')}")
+                             f"{anchors['pb']['base']}/{anchors['pb']['bull']}{_pos}")
         note = sc.get("note")
         if isinstance(note, str):
-            add = f"；程序化周期PB锚：bear/base/bull PB={anchors['pb']['bear']}/{anchors['pb']['base']}/{anchors['pb']['bull']}（由历史PB分位与10年利润中枢计算）"
-            if "程序化周期PB锚" not in note:
+            add = (f"；{tag}：bear/base/bull PB={anchors['pb']['bear']}/{anchors['pb']['base']}/"
+                   f"{anchors['pb']['bull']}（由历史PB分位计算）")
+            if tag not in note:
                 sc["note"] = note + add
         notes.append(sc["anchor_note"])
     else:
         for k, v in new_caps.items():
             sc[k] = v
-        notes.append("程序化周期PB锚已覆盖 caps")
+        notes.append(f"{tag}已覆盖 caps")
     return notes
+
+
+def compute_heavy_asset_pb_anchors(raw_data: dict) -> dict:
+    """C7 资本密集型（R7_6：晶圆制造/半导体/面板/重资产）程序化 PB 历史分位锚。
+
+    高投入期 PE 会失真（中芯国际 PE 110、FCF<0、ROE 4.9%），R7_6 要求 PE 不得作唯一主锚；
+    按 PB 历史分位（P10 / 中位 / P90）给情景骨架，并要求与正常化盈利/PS/重置成本交叉验证。
+    """
+    try:
+        vh = raw_data.get("valuation_history") or {}
+        pb = vh.get("pb_mrq") or {}
+        p10, med, p90 = _f(pb.get("p10")), _f(pb.get("median")), _f(pb.get("p90"))
+        if not (p10 and med and p90 and 0 < p10 < med < p90):
+            return {}
+        fin = raw_data.get("finance") or {}
+        balance = fin.get("balance") or []
+        equity = None
+        if balance and isinstance(balance[0], dict):
+            equity = _f(balance[0].get("parent_equity"))
+        quote = raw_data.get("quote") or {}
+        shares = _f(quote.get("total_shares"))
+        if not equity or equity <= 0 or not shares or shares <= 0:
+            return {}
+
+        def cap(pb_mul):
+            return round(equity * pb_mul, 2)
+
+        return {
+            "kind": "heavy_asset_pb",
+            "pb": {"bear": round(p10, 2), "base": round(med, 2), "bull": round(p90, 2),
+                   "history_median": round(med, 2), "history_p90": round(p90, 2),
+                   "history_p10": round(p10, 2)},
+            "equity_parent": round(equity, 2),
+            "shares": round(shares, 4),
+            "bearCap": cap(p10), "baseCap": cap(med), "bullCap": cap(p90),
+            "fairLow": round(cap(p10) / shares, 2),
+            "fairMid": round(cap(med) / shares, 2),
+            "fairHigh": round(cap(p90) / shares, 2),
+            "period": f"{vh.get('period_start', '?')}~{vh.get('period_end', '?')}",
+            "trading_days": vh.get("trading_days"),
+        }
+    except Exception:
+        return {}
+
+
+def format_heavy_asset_pb_directive(a: dict) -> str:
+    if not a:
+        return ""
+    pb = a.get("pb") or {}
+    return f"""
+
+## 程序化重资产 PB 锚（C7 资本密集型 R7_6 强制采用）
+- 原因：本股资本开支/营收高或固定资产占比高（重资产硬科技），高投入期 PE 会失真（自由现金流常为负、ROE 偏低），R7_6 要求 PE 不得作唯一主锚 → 改用 PB×归母净资产 的历史分位（{a.get('period')}，{a.get('trading_days')} 个交易日）
+- 历史 PB：P10 {pb.get('history_p10')} / 中位 {pb.get('history_median')} / P90 {pb.get('history_p90')}
+- 本股规定情景（不得自行更改）：bearCap={a.get('bearCap')}亿（PB {pb.get('bear')}），baseCap={a.get('baseCap')}亿（PB {pb.get('base')}），bullCap={a.get('bullCap')}亿（PB {pb.get('bull')}）
+- 对应股价：fairLow={a.get('fairLow')} 元，基准中枢={a.get('fairMid')} 元，fairHigh={a.get('fairHigh')} 元
+- scenarios.main 必须使用以上三个市值并拆分；同时必须在 cross 用 正常化盈利×PE、PS、EV/EBITDA 或重置成本交叉验证；数据底座没有的产能/ASP/利用率/折旧等数字不得编造（写 gaps），不得把产能故事或当前低 ROE 的永久化当作 base。
+"""
 
 
 def _growth_evidence(raw_data: dict) -> list[dict]:
