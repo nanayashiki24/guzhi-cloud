@@ -181,7 +181,7 @@ gh workflow run revalue.yml -f codes="600519,002307" -f label=canary
 - 每日 23:50 → `daily.yml`（优先重试队列 + 缺估/损坏/过期（默认 35 天）+ 基本面数据指纹变化 diff；超过阈值自动按 60 只/片分片执行，片内逐只实时发布）
 - 每日 12:00 → 站点新鲜度看门狗（读 `data/scan-index.js`：`dataAsOf` 超过 35 天或数量低于阈值时自动重跑全量）
 - 每月 10 日 09:10 → `sync-ref.yml`（刷新 `industry_map` 行业映射并提交回 `data/seed/`）
-- 每 2 小时 → `finalize.yml` 定时同步（仅当有旧版工作流的全量任务在跑时，把它已完成的分片补上线；新版工作流的分片自带实时发布，会直接跳过）
+- 每 2 小时（偶数点 35 分起，由 Worker cron 触发；GitHub schedule 只做备份）→ `finalize.yml` 定时同步（仅当有旧版工作流的全量任务在跑时，把它已完成的分片补上线；新版工作流的分片自带实时发布，会直接跳过）
 
 finalize 安全机制：
 - 部署前从线上站点回填本地缺失的 `data/*.js`，避免 Actions cache 被清理导致站点缩水

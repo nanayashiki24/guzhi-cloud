@@ -154,6 +154,20 @@ export default {
       return;
     }
 
+    // 全量任务进行中：偶数点 35~44 分触发 finalize 定时同步已完成分片。
+    // GitHub 自带 schedule 实测不可靠（有漏触发），这里用每 5 分钟都跑的 Worker 当闹钟；
+    // finalize 自己判断新旧工作流：新版分片内已逐只实时发布，会直接跳过，不会重复部署。
+    const bjHour = Math.floor(bj.minutes / 60);
+    const bjMin = bj.minutes % 60;
+    if (bjHour % 2 === 0 && bjMin >= 35 && bjMin < 45) {
+      if (await hasActiveRun(env, "revalue.yml")) {
+        if (!(await hasRecentRun(env, "finalize.yml", 100))) {
+          await dispatch(env, "finalize.yml", {});
+        }
+      }
+      return;
+    }
+
     if (hit("12:00", bj.minutes)) {
       await siteHealth(env);
     }
