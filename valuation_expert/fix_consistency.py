@@ -36,8 +36,12 @@ def load(path: Path):
     return d, raw[:start]
 
 
-def fix(d: dict) -> tuple[bool, list[str]]:
-    """原地修复，返回 (是否修改, 修了什么)"""
+def fix(d: dict, company_class: str | None = None) -> tuple[bool, list[str]]:
+    """原地修复，返回 (是否修改, 修了什么)。
+
+    company_class 用于判断是否高不确定性分类（作者买点折扣 0.7 / 其余 0.9）；
+    batch_runner 以 fix(valuation_data, company_class) 调用，不传时按 0.9 处理。
+    """
     changed = []
     shares = num(d.get("shares"))
     sc = d.get("scenarios", {})
@@ -74,7 +78,8 @@ def fix(d: dict) -> tuple[bool, list[str]]:
 
     # 作者买点体系：midPoint/watchLine=baseCap/股本；buyZone=mid×0.7/0.9（不低于fairLow）
     base_cap = num(sc.get("baseCap"))
-    use_author = (isinstance(base_cap, (int, float)) and base_cap > 0)
+    use_author = (isinstance(base_cap, (int, float)) and base_cap > 0
+                  and isinstance(shares, (int, float)) and shares > 0)
     if use_author:
         base_px = round(base_cap / shares, 2)
         if lo - 0.01 <= base_px <= hi + 0.01:

@@ -88,7 +88,8 @@ def main() -> int:
                         except Exception as me:  # noqa: BLE001
                             last_err = me
                             if _attempt < max(1, args.llm_attempts) - 1:
-                                time.sleep(3)
+                                # 退避重试：网关偶发 30s 级连接超时时，给后面几次尝试留出恢复时间
+                                time.sleep(3 * (_attempt + 1))
                     if last_err is None:
                         break
                 except Exception as me:  # noqa: BLE001

@@ -84,14 +84,14 @@ jobs:
       - run: pip install -r requirements.txt
       - name: shard 预检（LLM 最小请求）
         id: preflight
-        timeout-minutes: 2
+        timeout-minutes: 4
         env:
           GUZHI_ENDPOINTS_JSON: ${{ secrets.GUZHI_ENDPOINTS_JSON }}
           GUZHI_LLM_BASE_URL: ${{ secrets.GUZHI_LLM_BASE_URL }}
           GUZHI_LLM_API_KEY: ${{ secrets.GUZHI_LLM_API_KEY }}
           GUZHI_LLM_MODEL: ${{ secrets.GUZHI_LLM_MODEL }}
           GUZHI_LLM_FALLBACK_MODELS: ${{ secrets.GUZHI_LLM_FALLBACK_MODELS }}
-        run: python scripts/preflight.py --llm-only --llm-timeout 15 --llm-attempts 2
+        run: python scripts/preflight.py --llm-only --llm-timeout 20 --llm-attempts 3
       - name: 预检失败写入重试标记
         if: failure() && steps.preflight.outcome == 'failure'
         env:
