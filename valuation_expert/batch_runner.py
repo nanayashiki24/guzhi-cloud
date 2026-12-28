@@ -725,7 +725,14 @@ class ValuationEngine:
                         if _search_ctx:
                             logger.info(f"[{code}] 联网搜索补充完成（{len(_search_ctx)} 字符）")
                     except Exception as _se:  # noqa: BLE001
-                        logger.warning(f"[{code}] 联网搜索补充失败（跳过，按无搜索继续）: {_se}")
+                        try:
+                            from .redact import redact_text as _redact_text
+                            _semsg = _redact_text(
+                                str(_se),
+                                extra_secrets=(self.config.llm.base_url, self.config.llm.api_key))[:240]
+                        except Exception:  # noqa: BLE001
+                            _semsg = "search supplement failed"
+                        logger.warning(f"[{code}] 联网搜索补充失败（跳过，按无搜索继续）: {_semsg}")
 
         # C1 周期价格型：程序化 PB 锚（历史估值分位 + 10年利润中枢），减少 LLM 情景漂移
         cycle_anchors = {}

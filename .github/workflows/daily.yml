@@ -62,7 +62,7 @@ jobs:
       - name: 生成重估分片
         id: gen
         env:
-          SHARD_SIZE: "60"
+          SHARD_SIZE: "45"
         run: |
           if [ "${{ steps.diff.outputs.has }}" = "yes" ]; then
             M=$(python scripts/make_shards.py --codes-file "$GITHUB_WORKSPACE/diff_codes.txt" --size "$SHARD_SIZE")

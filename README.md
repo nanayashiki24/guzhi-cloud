@@ -181,7 +181,7 @@ gh workflow run revalue.yml -f codes="600519,002307" -f label=canary
 
 ## 调度（CF Worker cron）
 
-- 每月 28 日 09:00（北京时间）→ `revalue.yml`（prepare 预检 → shard 级 LLM 预检/快速失败 → 100 只/片，max-parallel 1，片内逐只实时发布 → 统一部署锁 finalize）
+- 每月 28 日 09:00（北京时间）→ `revalue.yml`（prepare 预检 → shard 级 LLM 预检/快速失败 → 默认 50 只/片（开启联网搜索后约 4 分钟/只），max-parallel 1，片内逐只实时发布 → 统一部署锁 finalize）
 - 每日 23:30 → `sync-pool.yml`（按参考项目固定池 JSON 同步 `data/seed/pool_week.json`）
 - 每日 23:50 → `daily.yml`（优先重试队列 + 缺估/损坏/过期（默认 35 天）+ 基本面数据指纹变化 diff；超过阈值自动按 60 只/片分片执行，片内逐只实时发布）
 - 每日 12:00 → 站点新鲜度看门狗（读 `data/scan-index.js`：`dataAsOf` 超过 35 天或数量低于阈值时自动重跑全量）
@@ -204,6 +204,7 @@ finalize 安全机制：
     --exclude-dir=.git --exclude-dir=output --exclude-dir=data --exclude=config.local.yaml
   ```
 - 工作流只通过 `${{ secrets.X }}` 注入环境变量，不打印密钥；日志过滤器会脱敏 URL/Key
+- 联网搜索补充复用 LLM 网关 Secrets（`GUZHI_LLM_BASE_URL` / `GUZHI_LLM_API_KEY`，模型可用 `GUZHI_SEARCH_MODEL` 覆盖），**不新增/不硬编码任何搜索端点或 Key**；搜索失败日志同样经 `redact_text` 脱敏 URL/主机名/Key
 - 公开仓建议开启：main 分支保护、Actions 第三方 action 固定 SHA、Actions fork PR 需审批、Secret scanning、最小权限 Token
 
 
