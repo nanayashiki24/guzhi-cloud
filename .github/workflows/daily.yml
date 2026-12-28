@@ -133,6 +133,7 @@ jobs:
           GUZHI_LLM_FALLBACK_MODELS: ${{ secrets.GUZHI_LLM_FALLBACK_MODELS }}
           GUZHI_LLM_MIN_INTERVAL: "3"
           GUZHI_LLM_MAX_CONCURRENCY: "1"
+          GUZHI_SEARCH_SUPPLEMENT: "1"
           GUZHI_SHARD_BUDGET_MIN: "225"
           GUZHI_SHARD_BUDGET_RESERVE_MIN: "10"
           SHARD_CODES: ${{ matrix.codes }}

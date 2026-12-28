@@ -36,3 +36,12 @@ def test_build_search_query_contains_company_and_catalyst():
     assert "昇腾 950DT" in q
     assert "近 6 个月" in q or "最近 6 个月" in q
     assert "标签" in q
+
+
+def test_config_env_enables_search_supplement(tmp_path, monkeypatch):
+    from valuation_expert.config import load_config
+    monkeypatch.setenv("GUZHI_SEARCH_SUPPLEMENT", "1")
+    cfg = load_config(project_root=tmp_path)
+    assert cfg.search_supplement is True and cfg.search_model == "research"
+    monkeypatch.setenv("GUZHI_SEARCH_SUPPLEMENT", "0")
+    assert load_config(project_root=tmp_path).search_supplement is False

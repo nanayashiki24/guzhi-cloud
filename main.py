@@ -253,7 +253,7 @@ def main():
     parser.add_argument("--output-dir", help="输出目录")
     parser.add_argument("--catalyst-file", help="催化事实文件（JSON {code: text} 或纯文本），注入终局反推情景法")
     parser.add_argument("--search-supplement", action="store_true",
-                        help="终局反推/微利股用 research 模型联网搜索近期公开信息（无 catalyst-file 时）")
+                        help="所有个股用 research 模型联网搜索近期公开信息（无 catalyst-file 时）")
 
     # 其他命令
     parser.add_argument("--list", action="store_true", help="列出现有估值")

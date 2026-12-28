@@ -88,7 +88,7 @@ class AppConfig:
     method_routing: MethodRoutingConfig = field(default_factory=MethodRoutingConfig)
     # 外部催化事实（catalyst_notes）：{code: text} 或 {"_default": text}；由 --catalyst-file / 配置 / 环境变量注入
     catalyst_notes: Optional[dict] = None
-    # 联网搜索补充（research 模型，仅终局反推/微利股；显式 catalyst_notes 优先）
+    # 联网搜索补充（research 模型，所有个股；显式 catalyst_notes 优先）
     search_supplement: bool = False
     search_model: str = "research"
     project_root: Path = None
@@ -164,6 +164,14 @@ def load_config(project_root: Optional[Path] = None) -> AppConfig:
             config.llm.max_concurrency = max(0, int(env_mc))
         except ValueError:
             pass
+    env_ss = os.environ.get("GUZHI_SEARCH_SUPPLEMENT", "").strip().lower()
+    if env_ss in ("1", "true", "yes", "on"):
+        config.search_supplement = True
+    elif env_ss in ("0", "false", "no", "off"):
+        config.search_supplement = False
+    env_sm = os.environ.get("GUZHI_SEARCH_MODEL", "").strip()
+    if env_sm:
+        config.search_model = env_sm
 
     return config
 

@@ -33,6 +33,10 @@ output:
 method_routing:
   enabled: true
 
+# 联网搜索补充（research 模型联网检索公开信息；显式 catalyst_notes 优先）
+# 云端用环境变量 GUZHI_SEARCH_SUPPLEMENT=1 开启（见工作流），本地可用 --search-supplement
+search_supplement: false
+
 batch:
   wave_size: 1
   max_retries: 1

@@ -598,6 +598,7 @@ class ValuationEngine:
         """
         code = normalize_code(code)
         errors = []
+        _search_ctx = ""
 
         # 2026-11-09 优化：本轮重试时复用底座数据，跳过 Step 1~3。
         # 实测 LLM 网关抖动导致的重试若从 Step 1 重跑，每只要多花 20-60s
@@ -657,6 +658,7 @@ class ValuationEngine:
                     "raw_data": raw_data,
                     "data_context": data_context,
                     "web_context": web_context,
+                    "search_context": _search_ctx,
                     "peers_context": peers_context,
                     "peer_data": peer_data,
                     "name": name,
@@ -708,6 +710,23 @@ class ValuationEngine:
             except Exception as e:
                 logger.warning(f"[{code}] 方法路由失败（退回通用框架）: {e}")
 
+        # 联网搜索补充（2026-12-29）：search_supplement 开启时对所有个股生效（不再仅终局股）；
+        # 显式 catalyst_notes 优先（有则不再搜索，省额度）；结果注入 web_context（非终局）或
+        # 作为终局反推·利润量级情景法的催化输入（终局）。
+        if getattr(self.config, "search_supplement", False):
+            if not _catalyst_notes_for(self.config, code):
+                if _use_prep:
+                    _search_ctx = str(prep.get("search_context") or "").strip()
+                if not _search_ctx:
+                    try:
+                        from .search_supplement import search_stock_context
+                        logger.info(f"[{code}] 联网搜索补充（{getattr(self.config, 'search_model', 'research')} 模型）...")
+                        _search_ctx = search_stock_context(self.config, raw_data)
+                        if _search_ctx:
+                            logger.info(f"[{code}] 联网搜索补充完成（{len(_search_ctx)} 字符）")
+                    except Exception as _se:  # noqa: BLE001
+                        logger.warning(f"[{code}] 联网搜索补充失败（跳过，按无搜索继续）: {_se}")
+
         # C1 周期价格型：程序化 PB 锚（历史估值分位 + 10年利润中枢），减少 LLM 情景漂移
         cycle_anchors = {}
         if company_class == "C1_cycle_price":
@@ -733,16 +752,7 @@ class ValuationEngine:
                 if classification.get("terminal_growth"):
                     # 终局反推（寒武纪式，靠猜）：赛道成长型微利，不按 PB 清算、不设成长锚 PE 上限
                     from .anchors import format_terminal_growth_directive
-                    _catalyst = _catalyst_notes_for(self.config, code)
-                    if not _catalyst and getattr(self.config, "search_supplement", False):
-                        try:
-                            from .search_supplement import search_stock_context
-                            logger.info(f"[{code}] 联网搜索补充（{getattr(self.config, 'search_model', 'research')} 模型）...")
-                            _catalyst = search_stock_context(self.config, raw_data)
-                            if _catalyst:
-                                logger.info(f"[{code}] 联网搜索补充完成（{len(_catalyst)} 字符）")
-                        except Exception as _se:  # noqa: BLE001
-                            logger.warning(f"[{code}] 联网搜索补充失败（跳过，按无催化模式）: {_se}")
+                    _catalyst = _catalyst_notes_for(self.config, code) or _search_ctx
                     method_directives = (method_directives or "") + format_terminal_growth_directive(raw_data, _catalyst)
                     if _catalyst:
                         _src = "catalyst_notes" if _catalyst_notes_for(self.config, code) else "联网搜索补充"
@@ -772,6 +782,16 @@ class ValuationEngine:
         reference_supplement = load_reference_supplement(data_context)
         if reference_supplement:
             logger.info(f"[{code}] 已加载方法论补充指引 ({len(reference_supplement)} 字符)")
+
+        # 非终局股：把联网搜索补充放进 web_context（终局股已由情景法指令携带，避免重复）
+        _is_terminal = (company_class == "C7_growth_endgame" and bool(classification.get("terminal_growth")))
+        if _search_ctx and not _is_terminal:
+            _sname = getattr(self.config, "search_model", "research")
+            web_context = (
+                f"【联网搜索补充（{_sname} 模型联网检索，公开信息，非底座数据）】\n"
+                f"⚠️ 以下为联网检索线索：引用时须核对日期与出处，传闻/推测须标注“靠猜/公开事实代理”并写入 gaps。\n"
+                f"{_search_ctx}"
+            )
 
         user_prompt = build_analysis_user_prompt(
             code, data_context, web_context, peers_context, reference_supplement,
@@ -893,6 +913,7 @@ class ValuationEngine:
                     "raw_data": raw_data,
                     "data_context": data_context,
                     "web_context": web_context,
+                    "search_context": _search_ctx,
                     "peers_context": peers_context,
                     "peer_data": peer_data,
                     "name": name,
@@ -993,6 +1014,7 @@ class ValuationEngine:
                 "raw_data": raw_data,
                 "data_context": data_context,
                 "web_context": web_context,
+                "search_context": _search_ctx,
                 "peers_context": peers_context,
                 "peer_data": peer_data,
                 "name": name,

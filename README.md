@@ -92,9 +92,9 @@ python scripts/smoke_sources.py --llm
 python main.py 600519
 python main.py --batch examples.txt --label local-test
 
-# 3b) 终局反推·利润量级情景法（可选，仅终局/微利股）
-python main.py 002261 --catalyst-file /path/to/catalyst.json   # JSON {code: 催化事实} 或纯文本
-python main.py 002261 --search-supplement                       # 无 catalyst-file 时用 research 模型联网检索补充
+# 3b) 联网搜索补充（可选，所有个股；终局/微利股自动转为催化情景法）
+python main.py 002261 --catalyst-file /path/to/catalyst.json   # JSON {code: 催化事实} 或纯文本（优先，不再搜索）
+python main.py 002261 --search-supplement                       # 用 research 模型联网检索近期公开信息（云端：GUZHI_SEARCH_SUPPLEMENT=1）
 
 # 4) 本地预览
 python main.py --serve --port 8081
