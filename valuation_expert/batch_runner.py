@@ -164,6 +164,29 @@ def apply_author_buy_levels(data: dict, company_class: str = "") -> list:
     return notes
 
 
+def _catalyst_notes_for(config, code: str) -> str:
+    """外部催化事实（catalyst_notes）：用户/其他项目提供的产业催化信息（如“昇腾 950DT 性价比 vs B200”）。
+
+    来源优先级：config.catalyst_notes[code]（main.py --catalyst-file 注入）→ 环境变量 GUZHI_CATALYST_NOTES（JSON）。
+    键 "_default" 表示纯文本（应用于本次请求的股票）。
+    """
+    notes = getattr(config, "catalyst_notes", None)
+    if not isinstance(notes, dict) or not notes:
+        raw = os.environ.get("GUZHI_CATALYST_NOTES", "").strip()
+        notes = {}
+        if raw:
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict):
+                    notes = {str(k).zfill(6) if str(k) != "_default" else "_default": str(v)
+                             for k, v in obj.items()}
+            except Exception:  # noqa: BLE001
+                notes = {"_default": raw}
+    if not isinstance(notes, dict):
+        return ""
+    return str(notes.get(code) or notes.get("_default") or "").strip()
+
+
 def compute_valuation_status(data: dict, classification: dict | None = None,
                              raw_data: dict | None = None) -> dict:
     """估值可信度状态（2026-12-28 阶段1，对应作者“看不清不碰/全部靠猜”的工程化）。
@@ -710,8 +733,22 @@ class ValuationEngine:
                 if classification.get("terminal_growth"):
                     # 终局反推（寒武纪式，靠猜）：赛道成长型微利，不按 PB 清算、不设成长锚 PE 上限
                     from .anchors import format_terminal_growth_directive
-                    method_directives = (method_directives or "") + format_terminal_growth_directive(raw_data)
-                    logger.info(f"[{code}] 终局反推（寒武纪式）：不设 PE 上限，bull=空间×份额×净利率×PE 概率折回（靠猜）")
+                    _catalyst = _catalyst_notes_for(self.config, code)
+                    if not _catalyst and getattr(self.config, "search_supplement", False):
+                        try:
+                            from .search_supplement import search_stock_context
+                            logger.info(f"[{code}] 联网搜索补充（{getattr(self.config, 'search_model', 'research')} 模型）...")
+                            _catalyst = search_stock_context(self.config, raw_data)
+                            if _catalyst:
+                                logger.info(f"[{code}] 联网搜索补充完成（{len(_catalyst)} 字符）")
+                        except Exception as _se:  # noqa: BLE001
+                            logger.warning(f"[{code}] 联网搜索补充失败（跳过，按无催化模式）: {_se}")
+                    method_directives = (method_directives or "") + format_terminal_growth_directive(raw_data, _catalyst)
+                    if _catalyst:
+                        _src = "catalyst_notes" if _catalyst_notes_for(self.config, code) else "联网搜索补充"
+                        logger.info(f"[{code}] 终局反推（寒武纪式）：已注入 {_src}（利润量级情景法）")
+                    else:
+                        logger.info(f"[{code}] 终局反推（寒武纪式）：不设 PE 上限，bull=空间×份额×净利率×PE 概率折回（靠猜）")
                 elif classification.get("capital_intensive"):
                     from .anchors import compute_heavy_asset_pb_anchors, format_heavy_asset_pb_directive
                     heavy_asset_anchors = compute_heavy_asset_pb_anchors(raw_data)

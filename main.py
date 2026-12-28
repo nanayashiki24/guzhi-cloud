@@ -251,6 +251,9 @@ def main():
 
     # 输出参数覆盖
     parser.add_argument("--output-dir", help="输出目录")
+    parser.add_argument("--catalyst-file", help="催化事实文件（JSON {code: text} 或纯文本），注入终局反推情景法")
+    parser.add_argument("--search-supplement", action="store_true",
+                        help="终局反推/微利股用 research 模型联网搜索近期公开信息（无 catalyst-file 时）")
 
     # 其他命令
     parser.add_argument("--list", action="store_true", help="列出现有估值")
@@ -283,6 +286,22 @@ def main():
         config.llm.max_tokens = args.max_tokens
     if args.output_dir:
         config.output.dir = args.output_dir
+    if args.catalyst_file:
+        from valuation_expert.utils import normalize_code as _norm_code
+        raw_text = Path(args.catalyst_file).read_text(encoding="utf-8").strip()
+        try:
+            obj = json.loads(raw_text)
+        except Exception:
+            obj = None
+        if isinstance(obj, dict):
+            config.catalyst_notes = {
+                (str(k) if str(k) == "_default" else _norm_code(str(k))): str(v)
+                for k, v in obj.items()
+            }
+        elif raw_text:
+            config.catalyst_notes = {"_default": raw_text}
+    if args.search_supplement:
+        config.search_supplement = True
 
     # 处理 batch 文件
     if args.batch:

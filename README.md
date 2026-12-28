@@ -92,6 +92,10 @@ python scripts/smoke_sources.py --llm
 python main.py 600519
 python main.py --batch examples.txt --label local-test
 
+# 3b) 终局反推·利润量级情景法（可选，仅终局/微利股）
+python main.py 002261 --catalyst-file /path/to/catalyst.json   # JSON {code: 催化事实} 或纯文本
+python main.py 002261 --search-supplement                       # 无 catalyst-file 时用 research 模型联网检索补充
+
 # 4) 本地预览
 python main.py --serve --port 8081
 # → http://localhost:8081/index.html

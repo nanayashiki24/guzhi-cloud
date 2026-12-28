@@ -86,6 +86,11 @@ class AppConfig:
     data: DataConfig = field(default_factory=DataConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     method_routing: MethodRoutingConfig = field(default_factory=MethodRoutingConfig)
+    # 外部催化事实（catalyst_notes）：{code: text} 或 {"_default": text}；由 --catalyst-file / 配置 / 环境变量注入
+    catalyst_notes: Optional[dict] = None
+    # 联网搜索补充（research 模型，仅终局反推/微利股；显式 catalyst_notes 优先）
+    search_supplement: bool = False
+    search_model: str = "research"
     project_root: Path = None
 
     def resolve_output_dir(self) -> Path:
@@ -189,3 +194,9 @@ def _apply_dict(config: AppConfig, data: dict):
         for k, v in data["data"].items():
             if hasattr(config.data, k):
                 setattr(config.data, k, v)
+    if "catalyst_notes" in data and isinstance(data["catalyst_notes"], dict):
+        config.catalyst_notes = {str(k): str(v) for k, v in data["catalyst_notes"].items()}
+    if "search_supplement" in data:
+        config.search_supplement = bool(data["search_supplement"])
+    if data.get("search_model"):
+        config.search_model = str(data["search_model"])
