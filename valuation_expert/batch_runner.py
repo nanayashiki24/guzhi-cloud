@@ -946,7 +946,7 @@ class ValuationEngine:
             logger.info(f"[{code}] Step 5: 质量校验...")
             # 带分类重建校验器（触发 C1/C2 等专属数值规则）
             validator = Validator(method_class=company_class or None)
-            result = validator.validate_json(valuation_data, code)
+            result = validator.validate_json(valuation_data, code, raw_data=raw_data, recipe=_recipe)
 
             if result.ok:
                 logger.info(f"[{code}] 校验通过 ✓")

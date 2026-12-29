@@ -254,7 +254,8 @@ class Validator:
         """method_class: 方法路由分类（C1-C7），触发分类专属数值校验"""
         self._method_class = method_class
 
-    def validate_json(self, obj: dict, code: str) -> ValidationResult:
+    def validate_json(self, obj: dict, code: str, raw_data: dict | None = None,
+                      recipe=None) -> ValidationResult:
         """校验从 LLM 返回的 JSON 对象
 
         执行完整的四重校验（不含文件语法检查，因为此时是内存对象）。
@@ -356,7 +357,30 @@ class Validator:
         # 12. 数值一致性（方法论路由规则，2026-08-22 新增）
         self._check_numeric_consistency(obj, result, getattr(self, "_method_class", None))
 
+        # 13. Recipe 一致性（2026-12-29 重构）：确定性 Recipe 的 caps 是权威锚，LLM 不得改回旧值
+        self._check_recipe_consistency(obj, result, recipe)
+
         return result
+
+    @staticmethod
+    def _check_recipe_consistency(obj: dict, result: ValidationResult, recipe) -> None:
+        try:
+            caps = getattr(recipe, "scenario_caps", None) if recipe is not None else None
+            if not isinstance(caps, dict):
+                return
+            sc = obj.get("scenarios") if isinstance(obj.get("scenarios"), dict) else {}
+            for key in ("bearCap", "baseCap", "bullCap"):
+                want = caps.get(key)
+                got = sc.get(key)
+                if isinstance(want, (int, float)) and want > 0:
+                    if not isinstance(got, (int, float)):
+                        result.add_error(f"scenarios.{key} 缺失（Recipe 要求 {want:.2f}）")
+                    elif abs(got - want) / max(abs(want), 1.0) > 0.02:
+                        result.add_error(
+                            f"scenarios.{key}={got} 与确定性 Recipe caps={want:.2f} 不一致"
+                            "（Recipe 为权威锚，LLM 不得改回）")
+        except Exception:
+            pass
 
     def validate_js_file(self, file_path: str, code: str) -> ValidationResult:
         """校验 data/{code}.js 文件
@@ -388,8 +412,12 @@ class Validator:
         if obj.get("name"):
             result.name = obj["name"]
 
-        # 执行结构校验
-        struct_result = self.validate_json(obj, code)
+        # 执行结构校验（复用持久化的 companyClass 触发分类专属规则）
+        try:
+            vc = Validator(method_class=obj.get("companyClass") or self._method_class)
+        except Exception:
+            vc = self
+        struct_result = vc.validate_json(obj, code)
         result.errors.extend(struct_result.errors)
         result.warnings.extend(struct_result.warnings)
         result.ok = result.ok and struct_result.ok
