@@ -1,11 +1,11 @@
 {
- "generated_at": "2026-12-28T20:11:31",
+ "generated_at": "2026-12-29T17:40:36",
  "source": "reference_pool",
  "schema": "pool_codes.v1",
- "trade_date": "2026-12-28",
- "pool_generated_at": "2026-12-28T20:08:07",
+ "trade_date": "2026-12-29",
+ "pool_generated_at": "2026-12-29T17:36:45",
  "asset_policy": "four_tier_long_730_A",
- "count": 1576,
+ "count": 1580,
  "stocks": [
   {
    "code": "000001",
@@ -390,10 +390,6 @@
    "name": "威孚高科",
    "market_cap_yi": 159.81,
    "safety_score": 100.0
-  },
-  {
-   "code": "000591",
-   "name": "太阳能"
   },
   {
    "code": "000596",
@@ -3312,6 +3308,10 @@
    "safety_score": 98.0
   },
   {
+   "code": "300310",
+   "name": "宜通世纪"
+  },
+  {
    "code": "300316",
    "name": "晶盛机电",
    "market_cap_yi": 370.34,
@@ -3832,6 +3832,10 @@
    "name": "晶瑞电材",
    "market_cap_yi": 103.09,
    "safety_score": 100.0
+  },
+  {
+   "code": "300659",
+   "name": "中孚信息"
   },
   {
    "code": "300661",
@@ -4588,6 +4592,10 @@
    "safety_score": 98.0
   },
   {
+   "code": "301255",
+   "name": "通力科技"
+  },
+  {
    "code": "301256",
    "name": "华融化学",
    "market_cap_yi": 50.5,
@@ -4632,6 +4640,10 @@
    "name": "富乐德",
    "market_cap_yi": 181.09,
    "safety_score": 100.0
+  },
+  {
+   "code": "301301",
+   "name": "川宁生物"
   },
   {
    "code": "301308",
@@ -4754,6 +4766,10 @@
    "name": "中机认检",
    "market_cap_yi": 44.65,
    "safety_score": 92.0
+  },
+  {
+   "code": "301526",
+   "name": "国际复材"
   },
   {
    "code": "301535",
@@ -5405,7 +5421,7 @@
   },
   {
    "code": "600278",
-   "name": "XD东方创",
+   "name": "东方创业",
    "market_cap_yi": 48.28,
    "safety_score": 100.0
   },
@@ -5520,6 +5536,10 @@
    "name": "航天动力",
    "market_cap_yi": 85.58,
    "safety_score": 84.0
+  },
+  {
+   "code": "600345",
+   "name": "长江通信"
   },
   {
    "code": "600346",
@@ -6260,12 +6280,6 @@
    "safety_score": 77.0
   },
   {
-   "code": "600724",
-   "name": "宁波富达",
-   "market_cap_yi": 57.81,
-   "safety_score": 95.0
-  },
-  {
    "code": "600731",
    "name": "湖南海利",
    "market_cap_yi": 26.31,
@@ -6406,6 +6420,10 @@
    "safety_score": 100.0
   },
   {
+   "code": "600802",
+   "name": "福建水泥"
+  },
+  {
    "code": "600803",
    "name": "新奥股份",
    "market_cap_yi": 676.3,
@@ -6416,12 +6434,6 @@
    "name": "山西汾酒",
    "market_cap_yi": 1608.64,
    "safety_score": 95.0
-  },
-  {
-   "code": "600812",
-   "name": "华北制药",
-   "market_cap_yi": 71.89,
-   "safety_score": 85.0
   },
   {
    "code": "600814",
@@ -6656,12 +6668,6 @@
    "name": "杭州银行",
    "market_cap_yi": 1294.67,
    "safety_score": 100.0
-  },
-  {
-   "code": "600930",
-   "name": "华电新能",
-   "market_cap_yi": 1631.03,
-   "safety_score": 95.0
   },
   {
    "code": "600938",
@@ -7564,6 +7570,10 @@
    "name": "人民网",
    "market_cap_yi": 155.9,
    "safety_score": 95.0
+  },
+  {
+   "code": "603004",
+   "name": "鼎龙科技"
   },
   {
    "code": "603005",
