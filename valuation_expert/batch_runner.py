@@ -89,7 +89,7 @@ def _replace_price_refs(text, mapping: dict) -> str:
     return _PRICE_REF_RE.sub(_sub, text)
 
 
-def apply_author_buy_levels(data: dict, company_class: str = "") -> list:
+def apply_author_buy_levels(data: dict, company_class: str = "", buy_discount: float | None = None) -> list:
     """按作者买点体系对齐 levels/buyLine/zones。
 
     - midPoint = watchLine = 基准情景合理价 baseCap / shares
@@ -116,7 +116,7 @@ def apply_author_buy_levels(data: dict, company_class: str = "") -> list:
         if mid < lo - 0.01 or mid > hi + 0.01:
             return notes
         mid = min(max(mid, lo), hi)
-        disc = author_buy_discount(company_class)
+        disc = float(buy_discount) if buy_discount is not None else author_buy_discount(company_class)
         buy = round(mid * disc, 2)
         buy = min(max(buy, lo), mid)
         watch = mid
@@ -935,7 +935,9 @@ class ValuationEngine:
                 _autofix = self._prevalidate_fix(valuation_data, code, preserve_caps=_preserve_caps)
                 if _autofix:
                     logger.info(f"[{code}] 预校正: " + "; ".join(_autofix[:3]))
-                _author_fix = apply_author_buy_levels(valuation_data, company_class)
+                _author_fix = apply_author_buy_levels(
+                    valuation_data, company_class,
+                    buy_discount=(_recipe.buy_discount if _recipe is not None else None))
                 if _author_fix:
                     logger.info(f"[{code}] 买点纪律: " + "; ".join(_author_fix[:2]))
                 _peer_fix = apply_peer_fields(valuation_data, peer_data, raw_data)

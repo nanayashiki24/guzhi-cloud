@@ -239,6 +239,24 @@ def build_evidence_plan(profile, classification: Optional[dict] = None,
             questions.append(SearchQuestion(field=q[0], question=q[1], priority=q[2]))
             seen.add(q[0])
 
+    # 2026-12-29：高负债/地产开发股即使走 ASSET_FLOOR/C0，也要补查有息负债/合同负债/受限资金
+    # （作者万科案例：EV/净负债清偿年数是高负债地产的核心 lens，不能因利润锚失效而丢失）
+    d = getattr(profile, "derived", {}) if profile is not None else {}
+    if isinstance(d, dict):
+        debt_ratio = d.get("debt_ratio")
+        ib_eff = d.get("interest_bearing_ratio_eff")
+        is_dev = bool(d.get("is_developer"))
+        if (isinstance(debt_ratio, (int, float)) and debt_ratio > 60
+                and ((isinstance(ib_eff, (int, float)) and ib_eff >= 0.35) or is_dev)):
+            for f_id, q_txt, prio in (
+                ("op.debt_structure", "有息负债结构、到期分布、受限资金", "normal"),
+                ("op.restricted_cash", "货币资金与受限资金", "normal"),
+                ("op.contract_liab", "合同负债金额与构成", "normal"),
+            ):
+                if f_id not in seen:
+                    questions.append(SearchQuestion(field=f_id, question=q_txt, priority=prio))
+                    seen.add(f_id)
+
     for field_id, question, prio, derive, unit, proxy in raw_qs:
         if field_id in seen:
             continue

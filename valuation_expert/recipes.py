@@ -302,9 +302,74 @@ def _general_recipe(profile, playbook_id: str, class_id: str, raw_data: dict, ev
         if mi.get("available"):
             rec.kpis["market_implied"] = mi.get("cases")
         rec.formula_steps.insert(0, "作者反推：市值÷参考/同业PE→所需净利→÷TTM净利率→所需营收")
+    # 高负债 overlay：即便利润锚失效走资产地板/通用，也保留作者万科式 EV/净负债 lens
+    try:
+        debt_ratio = _f(d.get("debt_ratio"))
+        ib_eff = _f(d.get("interest_bearing_ratio_eff"))
+        is_dev = bool(d.get("is_developer"))
+        if debt_ratio is not None and debt_ratio > 60 and ((ib_eff is not None and ib_eff >= 0.35) or is_dev):
+            mcap0 = _f(d.get("market_cap"))
+            tl0 = _f(d.get("total_liabilities"))
+            cash0 = _f(d.get("monetary_funds")) or 0.0
+            cl0 = _f(d.get("contract_liab")) or 0.0
+            np0 = _f(d.get("ttm_net_profit"))
+            ib0 = _f(d.get("interest_bearing_debt"))
+            if mcap0 and tl0 is not None:
+                ev0 = mcap0 + tl0 - cash0 - cl0
+                rec.kpis["ev_total"] = round(ev0, 2)
+                if np0 and np0 > 0:
+                    rec.kpis["true_pe_total"] = round(ev0 / np0, 2)
+                    rec.kpis["repay_years_total"] = round(max(0.0, tl0 - cash0 - cl0) / np0, 2)
+                if ib0 is not None and np0 and np0 > 0:
+                    rec.kpis["true_pe_interest_bearing"] = round((mcap0 + ib0 - cash0) / np0, 2)
+                rec.formula_steps.append(
+                    f"高负债交叉（作者万科口径）：(市值{mcap0:.1f}+总负债{tl0:.1f}−现金{cash0:.1f}−合同负债{cl0:.1f})="
+                    f"{ev0:.1f}亿 EV；净利润{np0}亿→EV/净利={rec.kpis.get('true_pe_total', '不适用')}、"
+                    f"负债消化年数={rec.kpis.get('repay_years_total', '不适用')}")
+    except Exception:
+        pass
+
     if playbook_id == "ASSET_FLOOR":
         rec.formula_steps.insert(0, "资产底：归母净资产×(0.5-1.0)或库存归零折扣；危机0.1-0.3PB仅参考")
         rec.buy_discount = 0.9
+        # 2026-12-29 实测修正（九阳股份）：微利/利润塌缩但账面高PB的消费品牌，不能机械给 0.3~0.8PB
+        # 导致合理市值低于账上净现金（九阳高沿 25.8 亿 < 净现金约 28.5 亿）。
+        # 规则：破净股（当前PB<1）沿用 0.3/0.5/0.7PB 资产底；非破净股用历史PB低位（p10/中位）并设净现金地板。
+        eq = _f(d.get("parent_equity"))
+        if eq and eq > 0:
+            mcap = _f(d.get("market_cap"))
+            net_cash = max(0.0, (_f(d.get("monetary_funds")) or 0.0) - (_f(d.get("interest_bearing_debt")) or 0.0))
+            current_pb = (mcap / eq) if (mcap and mcap > 0) else None
+            pbh = d.get("pb_history") or {}
+            p10, med, p90 = _f(pbh.get("p10")), _f(pbh.get("median")), _f(pbh.get("p90"))
+            if current_pb is not None and current_pb < 1.0:
+                bear_pb, base_pb, bull_pb = 0.3, 0.5, 0.7
+            else:
+                p10 = p10 if (p10 and p10 > 0) else 1.0
+                med = med if (med and med > 0) else max(p10, 1.5)
+                p90 = p90 if (p90 and p90 > 0) else max(med * 1.5, 2.5)
+                bear_pb = max(0.5, min(p10 * 0.8, 1.5))
+                base_pb = max(1.0, min(p10, 2.0))
+                bull_pb = max(base_pb + 0.3, min(max(p90, med), 3.0))
+            bear_cap = max(eq * bear_pb, net_cash)
+            base_cap = max(eq * base_pb, net_cash, bear_cap)
+            bull_cap = max(eq * bull_pb, base_cap)
+            # 校验 profit_anchor_errors 要求：合理上沿不得高于 3×归母净资产
+            cap3 = eq * 3.0
+            bear_cap, base_cap, bull_cap = (min(x, cap3) for x in (bear_cap, base_cap, bull_cap))
+            if bear_cap < base_cap < bull_cap:
+                rec.scenario_caps = {
+                    "bearCap": round(bear_cap, 2), "baseCap": round(base_cap, 2), "bullCap": round(bull_cap, 2),
+                    "anchor_note": (f"资产地板锚：PB {round(bear_cap/eq,2)}/{round(base_cap/eq,2)}/{round(bull_cap/eq,2)}"
+                                    f"×归母净资产{eq:.2f}亿；净现金地板 {round(net_cash,2)}亿"),
+                }
+                rec.formula_steps.insert(0, f"资产地板：归母净资产{eq:.2f}亿×PB {round(bear_cap/eq,2)}/"
+                                              f"{round(base_cap/eq,2)}/{round(bull_cap/eq,2)}="
+                                              f"{round(bear_cap,2)}/{round(base_cap,2)}/{round(bull_cap,2)}亿"
+                                              + (f"；净现金{net_cash:.2f}亿为下限" if net_cash > 0 else ""))
+        if d.get("profit_anchor_broken"):
+            rec.status = "reference_only"
+            rec.gaps.append("利润锚失效：资产地板/清算口径仅作参考，不代表持续经营价值")
     if playbook_id == "EVENT_TARGET":
         rec.formula_steps.insert(0, "事件满兑现市值×0.7=买点；证伪信号提前定义")
     if playbook_id == "SOTP":
@@ -314,6 +379,9 @@ def _general_recipe(profile, playbook_id: str, class_id: str, raw_data: dict, ev
     if class_id == "C0_general" and _f(d.get("parent_equity")) is not None and _f(d.get("parent_equity")) <= 0:
         rec.status = "insufficient_anchor"
         rec.gaps.append("归母净资产≤0：缺乏资产锚")
+    elif d.get("profit_anchor_broken") and rec.status == "reliable":
+        rec.status = "reference_only"
+        rec.gaps.append("利润锚失效：利润/PE锚不可靠，区间仅参考")
     rec.gaps = _dedupe_gaps(rec.gaps, getattr(profile, "gaps", []) if profile is not None else [])
     return rec
 
