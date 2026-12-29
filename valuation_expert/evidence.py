@@ -116,6 +116,8 @@ _PB_QUESTIONS: dict[str, list[tuple[str, str, str, str, str, bool]]] = {
     "ASSET_FLOOR": [
         ("op.asset_quality", "净资产、受限资金、存货/应收/固定资产质量与减值", "critical", "", "亿元", False),
         ("op.orders", "资产处置/清算/重组进展", "normal", "", "", False),
+        ("op.sales_trend", "近3年营收/归母净利/扣非趋势、分产品销量/ASP、渠道库存", "normal", "", "亿元", False),
+        ("op.brand_recovery", "品牌/新品/渠道改革/盈利修复证据或证伪信号", "normal", "", "", True),
     ],
     "GENERAL": [
         ("op.volume", "近1-2年销量/产量/订单/产能", "normal", "", "", False),
@@ -386,6 +388,15 @@ def extract_evidence(text: str, plan: SearchPlan) -> tuple[list[EvidenceItem], l
             period="", source_title=src, quality=_guess_quality(rest), formula=formula,
             raw_quote=line[:300], confidence=0.8 if _guess_quality(rest) == "official" else 0.55,
         ))
+    # 2026-12-29：按字段去重（official>derived=estimate>media>rumor；同质量取首条），上限 14 条，
+    # 防止 research 同一大段重复行被匹配成同一字段 20+ 条噪声。
+    rank = {"official": 5, "derived": 4, "estimate": 3, "media": 2, "rumor": 1, "unknown": 0}
+    best: dict[str, EvidenceItem] = {}
+    for it in items:
+        cur = best.get(it.field)
+        if cur is None or (rank.get(it.quality, 0), it.confidence) > (rank.get(cur.quality, 0), cur.confidence):
+            best[it.field] = it
+    items = list(best.values())[:14]
     # 对 critical 字段未出现的记录 unanswered
     got = {it.field for it in items}
     for q in plan.questions:
