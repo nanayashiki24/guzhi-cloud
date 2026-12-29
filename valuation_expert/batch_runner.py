@@ -719,9 +719,12 @@ class ValuationEngine:
                     _search_ctx = str(prep.get("search_context") or "").strip()
                 if not _search_ctx:
                     try:
-                        from .search_supplement import search_stock_context
-                        logger.info(f"[{code}] 联网搜索补充（{getattr(self.config, 'search_model', 'research')} 模型）...")
-                        _search_ctx = search_stock_context(self.config, raw_data)
+                        from .search_supplement import build_search_plan, search_stock_context
+                        _plan = build_search_plan(raw_data, classification or None)
+                        logger.info(f"[{code}] 联网搜索补充（{getattr(self.config, 'search_model', 'research')} 模型；"
+                                    f"方案 {_plan['spec_key']}；底座缺口 {_plan['base_gaps'] or '无'}）...")
+                        _search_ctx = search_stock_context(
+                            self.config, raw_data, classification=classification or None)
                         if _search_ctx:
                             logger.info(f"[{code}] 联网搜索补充完成（{len(_search_ctx)} 字符）")
                     except Exception as _se:  # noqa: BLE001

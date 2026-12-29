@@ -45,3 +45,17 @@ def test_config_env_enables_search_supplement(tmp_path, monkeypatch):
     assert cfg.search_supplement is True and cfg.search_model == "research"
     monkeypatch.setenv("GUZHI_SEARCH_SUPPLEMENT", "0")
     assert load_config(project_root=tmp_path).search_supplement is False
+
+
+def test_search_plan_is_class_specific():
+    from valuation_expert.search_supplement import build_search_plan
+    raw = {"code": "603629", "name": "利通电子", "profile": {"industry": "电子"},
+           "highlight": {"base_business": "算力及相关服务"}, "finance": {"annual": [], "balance": [{}]}}
+    plan = build_search_plan(raw, {"company_class": "C3_capacity_driven"})
+    assert plan["spec_key"] == "C3_capacity_driven"
+    assert "单P" in plan["fields"] and "P数" in plan["derive"]
+    assert "近3年年度财务" in plan["base_gaps"]
+    plan_t = build_search_plan(raw, {"company_class": "C7_growth_endgame", "terminal_growth": True})
+    assert plan_t["spec_key"] == "terminal_growth" and "TAM" in plan_t["fields"]
+    q = build_search_query(raw, classification={"company_class": "C3_capacity_driven"})
+    assert "C3_capacity_driven" in q and "推算/代理" in q and "算力规模" in q

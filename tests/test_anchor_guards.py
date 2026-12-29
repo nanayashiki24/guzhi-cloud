@@ -185,3 +185,30 @@ def test_prevalidate_aligns_small_fairrange_drift():
     fr = data["fairRange"]
     assert fr["low"] == 6.0 and fr["high"] == 25.0
     assert any("端点对齐" in n for n in notes)
+
+
+def test_cycle_loss_normalized_profit_anchor():
+    """2026-12-29 作者案例（牧原）：TTM 亏损但有近年正盈利 → 中周期正常化盈利锚，不再只给 1×PB 清算价。"""
+    vh = {"pb_mrq": {"median": 5.01, "p90": 11.34, "min": 2.17}, "period_start": "2018", "period_end": "2026"}
+    raw = {
+        "valuation_history": vh,
+        "finance": {
+            "balance": [{"parent_equity": 775.18}],
+            "ttm": {"net_profit": -86.11},
+            "annual": [{"net_profit": x} for x in (154.87, 178.81, -42.63, 132.66, 69.04, 274.51)],
+        },
+        "quote": {"total_shares": 57.73},
+    }
+    a = compute_cycle_pb_anchors(raw)
+    assert a["loss_floor"] is True and a.get("profit_anchor")
+    pa = a["profit_anchor"]
+    assert abs(pa["normalized_net_profit"] - 155.45) < 0.1
+    assert a["baseCap"] == pa["baseCap"] and a["baseCap"] > 775.18   # 高于 1×PB 清算价
+    assert abs(a["fairMid"] - a["baseCap"] / 57.73) < 0.05
+    assert a["pb"]["base"] <= 3.0
+    # 无正盈利年份（新五丰类）仍回退 PB 破净锚
+    raw2 = {"valuation_history": vh, "finance": {"balance": [{"parent_equity": 8.36}],
+            "ttm": {"net_profit": -21.68}, "annual": [{"net_profit": x} for x in (-8.76, 0.39, -12.03, -0.78, 2.83, 0.63, 1.97)]},
+            "quote": {"total_shares": 12.5}}
+    b = compute_cycle_pb_anchors(raw2)
+    assert b["loss_floor"] is True and not b.get("profit_anchor") and b["pb"]["base"] <= 1.0
