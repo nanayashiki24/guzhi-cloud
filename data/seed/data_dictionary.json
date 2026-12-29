@@ -1,0 +1,80 @@
+{
+  "schema_version": "data_dictionary.v1",
+  "description": "估值底座 raw_data 字段字典（与 DataFetcher.fetch_all 实际输出一致）",
+  "top_level": {
+    "code": {"type": "string", "unit": "6位代码", "source": "normalize_code", "required": true},
+    "market": {"type": "string", "source": "market_of", "required": true},
+    "symbol": {"type": "string", "source": "symbol_of", "required": true},
+    "name": {"type": "string", "source": "quote/profile", "required": true},
+    "quote": {
+      "type": "object",
+      "source": "data_sources/quote.py",
+      "required": true,
+      "fields": {
+        "price": {"unit": "元", "desc": "最新价"},
+        "name": {"unit": "文本"},
+        "market_cap": {"unit": "亿元"},
+        "total_shares": {"unit": "亿股"},
+        "float_shares": {"unit": "亿股"},
+        "pe_ttm": {"unit": "倍"},
+        "pb": {"unit": "倍"},
+        "eps": {"unit": "元"},
+        "bps": {"unit": "元"},
+        "high52": {"unit": "元"},
+        "low52": {"unit": "元"},
+        "change_pct": {"unit": "%"},
+        "dividend_yield": {"unit": "%", "optional": true},
+        "source": {"unit": "文本"}
+      }
+    },
+    "profile": {
+      "type": "object",
+      "source": "data_sources/profile.py",
+      "fields": {
+        "name": {"unit": "文本"},
+        "industry": {"unit": "文本", "required": true, "desc": "一级行业"},
+        "main_business": {"unit": "文本"},
+        "listing_date": {"unit": "日期"},
+        "sectors": {"unit": "文本数组", "desc": "板块/行业标签"},
+        "industry_csrc": {"unit": "文本"}
+      }
+    },
+    "finance": {
+      "type": "object",
+      "source": "data_sources/finance.py",
+      "fields": {
+        "income": {"type": "array", "fields": ["period", "revenue", "net_profit", "deduct_profit", "gross_margin", "eps", "roe", "net_profit_yoy", "revenue_yoy", "source"], "unit": "亿元/%", "desc": "近6期累计利润表"},
+        "balance": {"type": "array", "fields": ["period", "parent_equity", "minority_equity", "total_assets", "total_liabilities", "debt_ratio", "monetary_funds", "contract_liab", "other_equity_tool", "accounts_rece", "inventory", "fixed_asset", "cip", "short_loan", "long_loan", "bond_payable", "lease_liab", "current_liab_1y", "accounts_payable"], "unit": "亿元/%"},
+        "cashflow": {"type": "array", "fields": ["period", "ocf", "capex", "fcf", "netcash_invest", "netcash_finance"], "unit": "亿元"},
+        "ttm": {"type": "object", "fields": ["period", "eps", "net_profit", "revenue", "ocf"], "unit": "亿元/元", "desc": "程序推算 TTM"},
+        "annual": {"type": "array", "fields": ["period", "revenue", "net_profit", "deduct_profit", "gross_margin", "roe", "ocf", "debt_ratio", "eps", "capex", "fcf", "source"], "unit": "亿元/%", "desc": "近10个完整年度"},
+        "quarterly": {"type": "array", "fields": ["period", "revenue", "net_profit", "revenue_yoy", "net_profit_yoy"], "unit": "亿元/%", "desc": "单季运行率"}
+      }
+    },
+    "dividend": {"type": "array", "fields": ["date", "cash_div_per_10", "stock_div_per_10", "progress", "ex_date", "plan", "source"], "source": "data_sources/dividend.py", "desc": "分红历史（每10股派息元）"},
+    "segments": {"type": "array", "fields": ["category", "item", "revenue", "cost", "gross_profit", "gross_margin", "revenue_pct", "period"], "source": "data_sources/f9.py", "desc": "主营构成（分部数据，优先最近一期含成本/毛利率）"},
+    "forecast": {"type": "array", "fields": ["notice_date", "report_date", "type", "finance", "amount_lower", "amount_upper", "yoy_lower", "yoy_upper", "content"], "source": "data_sources/finance.py", "desc": "业绩预告/公司指引（非卖方一致预期）"},
+    "valuation_history": {"type": "object", "source": "data_sources/valuation_history.py", "fields": ["period_start", "period_end", "trading_days", "span_days", "short_history", "note", "pe_ttm", "pb_mrq", "ps_ttm"], "desc": "历史估值分位（PE/PB/PS 的 current/median/p10/p90/min/max/percentile）"},
+    "macro": {"type": "object", "source": "data_sources/valuation_history.py", "fields": ["yield_10y", "date", "source"], "desc": "中国10年期国债收益率（%）"},
+    "highlight": {"type": "object", "source": "data_sources/highlight.py", "requires": "endpoints.ths_profile_base", "fields": ["describe", "base_business", "business_nature", "tags", "industry_l3", "concept_top"], "desc": "同花顺看点（公司特点）"},
+    "peers": {"type": "array", "source": "batch_runner Step2 + data_sources/fetcher.py fetch_peers", "fields": ["code", "name", "price", "pe_ttm", "pb", "market_cap", "financial"], "desc": "独立获取的同业行情/财务，不在 fetch_all raw_data 内"},
+    "_fetch_errors": {"type": "array", "desc": "数据源抓取失败记录（注意：部分模块异常被吞，可能为空但数据实际缺失）"},
+    "news": {"type": "array", "desc": "已删除：云端底座不产出；method_routing 中相关读取为死代码"},
+    "stage0_events": {"type": "array", "desc": "已删除：云端底座不产出；method_routing 中相关读取为死代码"}
+  },
+  "missing_operating_inputs": [
+    "出栏量/销量/产量/交付量",
+    "产品价格/ASP/单P价格/头均市值/吨价",
+    "单位成本/完全成本/利用率",
+    "产能/算力P数/机柜/在建产能/投产时点",
+    "订单/客户/市场份额/渗透率/TAM",
+    "有息负债到期结构/受限资金",
+    "分部净利润/分部资产/现金流",
+    "行业供需/库存/商品价格"
+  ],
+  "notes": [
+    "finance.balance 对银行/保险/证券只取 BAL_COMMON，不含一般企业有息负债明细",
+    "quote 主源不保证 dividend_yield；需由 dividend.ex_date + cash_div_per_10 计算",
+    "完整字段口径以 valuation_expert/data_sources 各模块 docstring 为准"
+  ]
+}

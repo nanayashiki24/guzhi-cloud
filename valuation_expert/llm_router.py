@@ -63,44 +63,27 @@ def _industry_text(raw_data: dict) -> str:
 
 
 def _guard(choice: str, raw: dict, terminal: bool) -> tuple[bool, str]:
-    """硬性护栏：与客观数据冲突的 LLM 分类直接否决（返回 False）。"""
-    text = _industry_text(raw)
-    quote = raw.get("quote") or {}
-    fin = raw.get("finance") or {}
-    balance = [b for b in (fin.get("balance") or []) if isinstance(b, dict)]
-    b0 = balance[0] if balance else {}
-    debt = b0.get("debt_ratio")
-    is_fin = any(k in text for k in ("银行", "保险", "证券", "信托", "期货", "多元金融"))
-    if choice == "C8_bank":
-        return ("银行" in text), "C8 需银行行业"
-    if choice == "C2_high_debt":
-        if is_fin:
-            return False, "金融类不走 C2"
-        if not isinstance(debt, (int, float)) or debt <= 60:
-            return False, f"负债率 {debt} ≤60%"
-        tl = b0.get("total_liabilities")
-        ib = sum((b0.get(k) or 0) for k in ("short_loan", "long_loan", "bond_payable", "lease_liab", "current_liab_1y"))
-        if isinstance(tl, (int, float)) and tl > 0 and ib / tl < 0.35:
-            return False, f"有息负债占比 {ib / tl:.0%} <35%（经营负债为主，不走含债PE）"
+    """硬性护栏：复用 method_routing.guard_class，规则引擎与 LLM 路由同一套客观条件。
+
+    额外允许：terminal_growth 且 choice=C7 时，利润锚失效（微利/亏损）也可通过——
+    对应作者寒武纪/拓维的“赛道成长型微利终局反推”。
+    """
+    ok, why = mr.guard_class(choice, raw)
+    if ok:
         return True, ""
-    if choice == "C3_capacity_driven":
-        cap_kw = ("电池", "锂电", "光伏", "元件", "电子化学", "储能", "PCB", "算力", "IT服务")
-        if not any(k in text for k in cap_kw):
-            return False, "行业非产能驱动"
-        ok, _ev = mr.capex_expansion_evidence(raw)
-        return ok, "无产能扩张证据（在建工程/资本开支未显著扩张）"
-    if choice == "C1_cycle_price":
-        cyc_kw = ("航运", "海运", "养殖", "生猪", "饲养", "有色金属", "煤炭开采", "石油开采",
-                  "钢铁", "化工", "化纤", "造纸", "玻璃", "水泥", "航运港口")
-        if any(k in text for k in cyc_kw):
+    if terminal and choice == "C7_growth_endgame":
+        pa = mr.profit_anchor_status(raw)
+        if pa.get("broken"):
             return True, ""
-        inc = [i for i in (fin.get("income") or []) if isinstance(i, dict)]
-        gms = [i.get("gross_margin") for i in inc if isinstance(i.get("gross_margin"), (int, float))]
-        consumer = any(k in text for k in ("白酒", "食品", "饮料", "调味", "乳品", "啤酒", "保健", "化妆品", "超级品牌"))
-        if len(gms) >= 4 and not consumer and max(gms) - min(gms) >= 5.0 and gms[0] >= max(gms) * 0.98:
+        # 高 PE 战略稀缺成长：由 guard_class C7 的 terminal_ok 分支覆盖；这里兜底
+        text = _industry_text(raw)
+        strategic = any(k in text for k in (
+            "AI芯片", "AI 芯片", "智能芯片", "算力", "半导体", "先进封装", "晶圆", "创新药", "国产替代", "芯片"))
+        quote = raw.get("quote") or {}
+        pe = quote.get("pe_ttm")
+        if strategic and isinstance(pe, (int, float)) and pe > 80:
             return True, ""
-        return False, "非周期行业且毛利率非历史极值"
-    return True, ""
+    return False, why
 
 
 def _fmt(v):
@@ -142,7 +125,7 @@ def _build_user_prompt(raw: dict, rule_cls: dict, pa: dict) -> str:
     return "\n".join(lines)
 
 
-def route_by_llm(llm, raw_data: dict, rule_cls: dict | None = None) -> dict | None:
+def route_by_llm(llm, raw_data: dict, rule_cls: dict | None = None, profile=None) -> dict | None:
     """LLM 定性路由。返回 classification dict（与 method_routing.classify 同结构 + terminal_growth/routing_source），
     失败或被护栏否决返回 None（调用方回退规则结果）。"""
     try:
@@ -156,7 +139,7 @@ def route_by_llm(llm, raw_data: dict, rule_cls: dict | None = None) -> dict | No
         if choice not in VALID_CLASSES:
             logger.info(f"LLM 路由返回非法分类: {choice!r}")
             return None
-        terminal = bool(out.get("terminal_growth"))
+        terminal = str(out.get("terminal_growth")).strip().lower() in ("1", "true", "yes", "on")
         rationale = str(out.get("rationale") or "").strip()[:160]
         ok, why = _guard(choice, raw_data, terminal)
         if not ok:
@@ -179,6 +162,18 @@ def route_by_llm(llm, raw_data: dict, rule_cls: dict | None = None) -> dict | No
         if terminal:
             rules = list((m.get("terminal_growth") or {}).get("rules") or []) + rules
         sec = [str(s) for s in (out.get("secondary_classes") or []) if str(s) in VALID_CLASSES and str(s) != choice][:2]
+        try:
+            from .playbooks import playbook_for_class, select_playbook
+            _tmp = {
+                "company_class": choice, "terminal_growth": terminal,
+                "capital_intensive": bool(rule_cls.get("capital_intensive")),
+            }
+            playbook = select_playbook(profile, _tmp) if profile is not None else (
+                "GROWTH_TERMINAL" if terminal else
+                ("CAPITAL_INTENSIVE_PB" if (choice == "C7_growth_endgame" and rule_cls.get("capital_intensive"))
+                 else playbook_for_class(choice)))
+        except Exception:
+            playbook = "GENERAL"
         return {
             "company_class": choice,
             "class_name": ("终局反推型（赛道成长微利）" if terminal else cls_def.get("name", choice)),
@@ -192,6 +187,7 @@ def route_by_llm(llm, raw_data: dict, rule_cls: dict | None = None) -> dict | No
             "profit_anchor_reasons": list(pa.get("reasons") or []),
             "capital_intensive": bool(rule_cls.get("capital_intensive")),
             "terminal_growth": terminal,
+            "playbook": playbook,
             "routing_source": "llm",
         }
     except Exception as e:  # noqa: BLE001

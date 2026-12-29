@@ -107,3 +107,15 @@
   - 605358 立昂微 → 中晶科技（硅片+功率芯片）、扬杰科技、捷捷微电、上海贝岭、新洁能（不再只有材料股）；
   - 600519 贵州茅台 → 五粮液、山西汾酒、泸州老窖、洋河股份、古井贡酒；
   - 688981 中芯国际仍为华虹宏力/晶合集成/灿芯股份/芯联集成/赛微电子；新增 `tests/test_industry_peers.py` 4 个回归测试，pytest 50 passed。
+
+
+## 2026-12-29：作者案例驱动重构（Phase 0-3 落地）
+
+- 新增 `valuation_expert/data_profile.py`：**StockProfile**（底座事实/派生指标/覆盖度/缺口）与 `docs/data_dictionary.md`、`data/seed/data_dictionary.json` 字段字典，统一底座字段口径。
+- 新增 `valuation_expert/playbooks.py` + `data/seed/playbooks.json`：**Playbook 注册表**（CYCLE_UNIT/CYCLE_PROFIT/CYCLE_PB/DIVIDEND_BOND/CAPACITY_UNIT/HIGH_DEBT/EVENT_TARGET/SOTP/GROWTH_ANCHOR/GROWTH_TERMINAL/CAPITAL_INTENSIVE_PB/BANK_PB/REVERSE_PE/ASSET_FLOOR/GENERAL），集中维护触发条件、required_inputs、公式/情景规则、买点折扣、校验规则与作者案例引用；`method_routing`/`llm_router` 输出增加 `playbook`，规则引擎可自主识别战略稀缺成长终局（不再只依赖 LLM 路由）。
+- 新增 `valuation_expert/evidence.py`：**SearchPlan/EvidenceItem/EvidenceBundle** 结构化证据服务（按 Playbook + 个股缺口定向问题、来源/质量分级、推算/代理标注、24h 缓存、短响应重试、结构化证据表渲染）；`search_supplement.py` 改为兼容包装。
+- 新增 `valuation_expert/recipes.py`：**确定性 ValuationRecipe**（C1 周期正常化/PB、C4 分红÷国债+100bp 压力与利润PE上限、C7 成长/重资产/终局、C2 含债 PE 指标、C3 五因子/单P 提示等）；`batch_runner` 接入 Recipe caps 并修复 `_prevalidate_fix` 用 LLM 旧 fairRange 覆盖程序锚的问题；`fairRange/levels/zones/buyLine` 由 Recipe 统一校准。
+- 修复：C2 有息负债占比按（总负债−合同负债）口径并允许地产开发类（万科案例）；C2 不再误伤消费品牌/净利爆发增长；C4 消费品牌小幅利润下滑仍可走类债锚；`_growth_metrics` 优先使用 `finance.annual` 近 10 年而非 6 期 income；LLM 路由护栏复用 `method_routing.guard_class`；`chat()` 成功重置熔断计数。
+- 新增 `scripts/eval_author_cases.py` + `data/seed/author_case_fixtures.json`（19 条作者案例结构化断言），以及 `tests/test_author_case_eval.py`、`tests/test_recipes_evidence.py`。
+- 实测本地：600887 伊利 → DIVIDEND_BOND 合理区间 18.86~36.15 元（中枢 29.87，接近作者 28-33 元）；002714 牧原 → CYCLE_PROFIT 21.54~32.31 元（正常化盈利锚 + 数量关系表）；603629 利通电子 → CAPACITY_UNIT（搜索得到 38,000P、单P年化净利 3.34 万元/P）；688256 寒武纪 → GROWTH_TERMINAL（2000~6000 亿终局情景）。
+- 版本：`methodology.json` `1.16-playbooks-2026-12-29`。当前改动仍为本地分支，未推送；云端全量任务仍运行在 `fa09990`。

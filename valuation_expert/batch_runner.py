@@ -320,7 +320,7 @@ class ValuationEngine:
         )
         self.system_prompt = build_full_system_prompt()
 
-    def _prevalidate_fix(self, data: dict, code: str) -> list:
+    def _prevalidate_fix(self, data: dict, code: str, preserve_caps: bool = False) -> list:
         """写盘前的确定性校正（不改分析结论，只修算术自洽）。
 
         2026-11-07 新增：把「LLM 必须自己算对」的结构约束改为程序保证——
@@ -406,7 +406,7 @@ class ValuationEngine:
             # 实测 000936/000952：LLM 的分部与 caps 同源出错（480 亿 vs 应 31 亿），
             # 但 fairRange.lowCap/highCap 往往是对的（它由模型从股价×股本反推）。
             # 若 caps 与 lowCap/highCap 差 >3 倍，判定市值量级错误 → 整表按比例缩放。
-            fr_anchor0 = data.get("fairRange")
+            fr_anchor0 = None if preserve_caps else data.get("fairRange")
             if isinstance(fr_anchor0, dict):
                 a_lo, a_hi = fr_anchor0.get("lowCap"), fr_anchor0.get("highCap")
                 cur_lo, cur_hi = sc.get("bearCap"), sc.get("bullCap")
@@ -449,7 +449,7 @@ class ValuationEngine:
             # 用 fairRange.lowCap/highCap 做锚（这两值来自模型自己的股价区间换算，
             # 与 snapshot 现价同量级，可信度最高）；若 total 与它们差 >10 倍，判定
             # 单位错误，整表按比例缩放后重算。
-            fr_anchor = data.get("fairRange") if isinstance(data.get("fairRange"), dict) else {}
+            fr_anchor = {} if preserve_caps else (data.get("fairRange") if isinstance(data.get("fairRange"), dict) else {})
             cap_lo, cap_hi = fr_anchor.get("lowCap"), fr_anchor.get("highCap")
             t_bear = total_row.get("bear")
             if (isinstance(cap_lo, (int, float)) and cap_lo > 0
@@ -599,6 +599,10 @@ class ValuationEngine:
         code = normalize_code(code)
         errors = []
         _search_ctx = ""
+        _evidence_bundle = None
+        _evidence_context = ""
+        profile = None
+        _recipe = None
 
         # 2026-11-09 优化：本轮重试时复用底座数据，跳过 Step 1~3。
         # 实测 LLM 网关抖动导致的重试若从 Step 1 重跑，每只要多花 20-60s
@@ -659,11 +663,21 @@ class ValuationEngine:
                     "data_context": data_context,
                     "web_context": web_context,
                     "search_context": _search_ctx,
+                    "evidence_context": _evidence_context,
                     "peers_context": peers_context,
                     "peer_data": peer_data,
                     "name": name,
                 })
             return False, {}, [msg]
+
+        # 2026-12-29 重构：底座画像（一次计算事实/派生指标/缺口，供路由/搜索/Recipe/校验共用）
+        try:
+            from .data_profile import build_profile
+            profile = build_profile(raw_data, peer_data=peer_data)
+            logger.info(f"[{code}] 底座画像: gaps={profile.gaps or '无'}；playbook候选见路由")
+        except Exception as _pe:  # noqa: BLE001
+            logger.debug(f"[{code}] 底座画像构建失败（降级旧流程）: {_pe}")
+            profile = None
 
         # Step 4: LLM 深度估值分析
         logger.info(f"[{code}] Step 4: LLM 深度估值分析...")
@@ -694,7 +708,7 @@ class ValuationEngine:
                                 _rcfg = self.config.llm
                             _rllm = _LLMClient(_rcfg)
                             self._router_llm_client = _rllm
-                        _llm_cls = _lr.route_by_llm(_rllm, raw_data, classification)
+                        _llm_cls = _lr.route_by_llm(_rllm, raw_data, classification, profile=profile)
                         if _llm_cls:
                             if (_llm_cls.get("company_class") != classification.get("company_class")
                                     or _llm_cls.get("terminal_growth") != classification.get("terminal_growth")):
@@ -707,6 +721,13 @@ class ValuationEngine:
                     except Exception as e:  # noqa: BLE001
                         logger.warning(f"[{code}] LLM 路由失败（回退规则分类）: {e}")
                 company_class = classification["company_class"]
+                try:
+                    from .playbooks import select_playbook
+                    if not classification.get("playbook"):
+                        classification["playbook"] = select_playbook(profile, classification)
+                    logger.info(f"[{code}] Playbook: {classification.get('playbook')}（{classification.get('class_name')}）")
+                except Exception as _pbe:  # noqa: BLE001
+                    logger.debug(f"[{code}] Playbook 选择失败: {_pbe}")
             except Exception as e:
                 logger.warning(f"[{code}] 方法路由失败（退回通用框架）: {e}")
 
@@ -715,18 +736,27 @@ class ValuationEngine:
         # 作为终局反推·利润量级情景法的催化输入（终局）。
         if getattr(self.config, "search_supplement", False):
             if not _catalyst_notes_for(self.config, code):
-                if _use_prep:
-                    _search_ctx = str(prep.get("search_context") or "").strip()
-                if not _search_ctx:
+                _cached_search = str(prep.get("search_context") or "").strip() if _use_prep else ""
+                if _cached_search:
+                    _search_ctx = _cached_search
+                    _evidence_context = str(prep.get("evidence_context") or "")
+                else:
                     try:
-                        from .search_supplement import build_search_plan, search_stock_context
-                        _plan = build_search_plan(raw_data, classification or None)
-                        logger.info(f"[{code}] 联网搜索补充（{getattr(self.config, 'search_model', 'research')} 模型；"
-                                    f"方案 {_plan['spec_key']}；底座缺口 {_plan['base_gaps'] or '无'}）...")
-                        _search_ctx = search_stock_context(
-                            self.config, raw_data, classification=classification or None)
+                        from .evidence import collect_evidence, render_evidence_context
+                        _playbook_id = (classification or {}).get("playbook")
+                        _evidence_bundle = collect_evidence(
+                            self.config, raw_data, classification=classification or None,
+                            profile=profile, playbook_id=_playbook_id)
+                        _search_ctx = _evidence_bundle.cleaned_text or ""
+                        _evidence_context = render_evidence_context(_evidence_bundle) if _search_ctx else ""
                         if _search_ctx:
-                            logger.info(f"[{code}] 联网搜索补充完成（{len(_search_ctx)} 字符）")
+                            logger.info(
+                                f"[{code}] 联网搜索补充完成（{getattr(self.config, 'search_model', 'research')}；"
+                                f"方案 {_evidence_bundle.plan.playbook_id}；"
+                                f"问题 {len(_evidence_bundle.plan.questions)}；"
+                                f"证据 {len(_evidence_bundle.items)}；未答 {len(_evidence_bundle.unanswered)}；"
+                                f"{_evidence_bundle.elapsed_s}s；cached={_evidence_bundle.cached}；"
+                                f"{len(_search_ctx)} 字符）")
                     except Exception as _se:  # noqa: BLE001
                         try:
                             from .redact import redact_text as _redact_text
@@ -796,11 +826,26 @@ class ValuationEngine:
         if reference_supplement:
             logger.info(f"[{code}] 已加载方法论补充指引 ({len(reference_supplement)} 字符)")
 
+        # 2026-12-29 重构 Phase3：确定性 Recipe（作者案例方法 → 可复现 caps/公式步骤）
+        try:
+            from .recipes import build_recipe
+            _pb_id = classification.get("playbook") or "GENERAL"
+            _recipe = build_recipe(profile, _pb_id, raw_data=raw_data,
+                                   evidence=_evidence_bundle, classification=classification or None)
+            if _recipe:
+                logger.info(f"[{code}] Recipe: {_recipe.playbook_id} status={_recipe.status} "
+                            f"caps={( _recipe.scenario_caps or {}).get('bearCap')}/"
+                            f"{( _recipe.scenario_caps or {}).get('baseCap')}/"
+                            f"{( _recipe.scenario_caps or {}).get('bullCap')}")
+        except Exception as _re:  # noqa: BLE001
+            logger.debug(f"[{code}] Recipe 构建失败（降级旧流程）: {_re}")
+            _recipe = None
+
         # 非终局股：把联网搜索补充放进 web_context（终局股已由情景法指令携带，避免重复）
         _is_terminal = (company_class == "C7_growth_endgame" and bool(classification.get("terminal_growth")))
         if _search_ctx and not _is_terminal:
             _sname = getattr(self.config, "search_model", "research")
-            web_context = (
+            web_context = _evidence_context or (
                 f"【联网搜索补充（{_sname} 模型联网检索，公开信息，非底座数据）】\n"
                 f"⚠️ 以下为联网检索线索：引用时须核对日期与出处，传闻/推测须标注“靠猜/公开事实代理”并写入 gaps。\n"
                 f"⚠️ 若线索含经营量/单价/成本/产能/份额/TAM/分红/同业PE等数据，必须按作者案例公式构造“作者式数量关系表”"
@@ -811,6 +856,7 @@ class ValuationEngine:
         user_prompt = build_analysis_user_prompt(
             code, data_context, web_context, peers_context, reference_supplement,
             method_directives=method_directives, company_class=company_class,
+            playbook_id=(classification.get("playbook") or ""),
         )
         if cache_bust:
             # cg2api 有 60s 文本响应缓存；JSON 解析失败后的串行重试必须带唯一标识，
@@ -875,7 +921,18 @@ class ValuationEngine:
                             logger.info(f"[{code}] 重资产PB锚校准: {_hnotes[0]}")
                     except Exception as e:  # noqa: BLE001
                         logger.debug(f"[{code}] 重资产PB锚写入失败: {e}")
-                _autofix = self._prevalidate_fix(valuation_data, code)
+                _recipe_caps_applied = False
+                if _recipe is not None and _recipe.scenario_caps:
+                    try:
+                        from .recipes import apply_caps_to_data
+                        _rnotes = apply_caps_to_data(valuation_data, _recipe.scenario_caps, _recipe.buy_discount)
+                        if _rnotes:
+                            _recipe_caps_applied = True
+                            logger.info(f"[{code}] Recipe caps 校准: {_rnotes[0]}")
+                    except Exception as e:  # noqa: BLE001
+                        logger.debug(f"[{code}] Recipe caps 写入失败: {e}")
+                _preserve_caps = bool(cycle_anchors or growth_anchors or heavy_asset_anchors or _recipe_caps_applied)
+                _autofix = self._prevalidate_fix(valuation_data, code, preserve_caps=_preserve_caps)
                 if _autofix:
                     logger.info(f"[{code}] 预校正: " + "; ".join(_autofix[:3]))
                 _author_fix = apply_author_buy_levels(valuation_data, company_class)
@@ -929,6 +986,7 @@ class ValuationEngine:
                     "data_context": data_context,
                     "web_context": web_context,
                     "search_context": _search_ctx,
+                    "evidence_context": _evidence_context,
                     "peers_context": peers_context,
                     "peer_data": peer_data,
                     "name": name,
@@ -1016,6 +1074,18 @@ class ValuationEngine:
 
         # Step 6: 写入文件
         logger.info(f"[{code}] Step 6: 写入数据文件...")
+        # 2026-12-29：持久化分类/Playbook，供 --validate/审计复跑分类规则与追溯作者方法
+        if company_class:
+            valuation_data["companyClass"] = company_class
+        if classification.get("playbook"):
+            valuation_data["playbook"] = classification.get("playbook")
+        if classification.get("terminal_growth"):
+            valuation_data["terminalGrowth"] = True
+        if _recipe is not None:
+            try:
+                valuation_data["valuationRecipe"] = _recipe.summary()
+            except Exception:
+                pass
         self.output.write_data_js(code, valuation_data)
         self.output.update_manifest(
             code,
@@ -1030,6 +1100,7 @@ class ValuationEngine:
                 "data_context": data_context,
                 "web_context": web_context,
                 "search_context": _search_ctx,
+                "evidence_context": _evidence_context,
                 "peers_context": peers_context,
                 "peer_data": peer_data,
                 "name": name,

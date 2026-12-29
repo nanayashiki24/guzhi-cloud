@@ -5,6 +5,7 @@
 """
 
 import logging
+import re
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,7 @@ DATA_CONTRACT = """## 数据契约（输出 JSON 结构规范，20 个必填顶�
 ANALYSIS_SYSTEM_PROMPT = """你是一位资深 A 股估值分析师。根据底座数据做深度估值：先简要文字推理，再输出严格符合数据契约的 JSON。
 
 ## 方法论（五步，不可跳）
-1. 选锚：成熟价值 PE/股息率；成长 PE/PS/终局反推（按成功率折回）；景气周期 低PS/PB/吨利润；困境反转 净资产折扣；资源股 NAV/股息率/中枢利润；平台混合 必须 SOTP；高负债（仅有息负债为主的制造业）真实PE=(市值+有息负债-现金)/利润，贸易/建筑/供应链等经营负债为主的公司不得用含债PE（按 PB/净现金口径）。
+1. 选锚：成熟价值 PE/股息率；成长 PE/PS/终局反推（按成功率折回）；景气周期 低PS/PB/吨利润；困境反转 净资产折扣；资源股 NAV/股息率/中枢利润；平台混合 必须 SOTP；高负债分两类口径：有息负债为主的制造业用 真实PE=(市值+有息负债−现金)/利润；地产/含大额合同负债（如万科）用 (市值+总负债−货币资金−合同负债)/利润；贸易/建筑/供应链等纯经营负债为主不得用含债PE（按 PB/净现金口径）。
 2. 建假设：每个输入标注依据，区分事实与猜测；只用底座数据、公司公告与公开事实，禁止凭记忆编数字；数据不足写进 gaps。
 3. 算区间：bear/base/bull 三情景，main 填数字、逐行列式推导写入 cross；bear=已兑现趋势线性外推，base=最可能，bull=成长兑现（默认概率20-30%）；终局反推须按成功率折回（**例外：用户提示词出现【终局反推·利润量级情景法】时，按该指令执行：三档=悲观/中性/乐观，base=中性情景，不做概率折回，本条让位**）；"利润兑现×泡沫倍数"双重乐观不得入主情景（利润量级情景法按用户指令的三档情景执行）。区间宽度须与不确定性匹配：稳定公司 high/low 一般不超 2x，宽度≥4x 必须在 scenarios.cross 或 gaps 说明原因，不得机械按 ±50% 扩宽。
 4. 分价格状态（按作者折扣）：midPoint = 基准情景合理价 = baseCap/总股本；watchLine = midPoint（偏低区上限）；buyZone = midPoint×0.7（周期/高负债/产能/事件/成长/高不确定）或 ×0.9（分红稳定/银行/平台混合/通用稳健），且 buyZone≥fairLow；四档=击球区/偏低区/偏贵区/极端定价；边界 fairLow<=buyZone<=watchLine<=midPoint<=fairHigh。
@@ -87,9 +88,9 @@ ANALYSIS_SYSTEM_PROMPT = """你是一位资深 A 股估值分析师。根据底�
 - 判断现价隐含要求能否落地时，不能只做财务线性外推：既要检验当前增速/指引/利润率能否支撑所需营收利润，也要识别行业或公司是否存在指数级/非线性变化（新品放量、渗透率跃升、产能释放、大客户突破、政策/技术拐点等）。指数级逻辑必须落到已披露事实、先行指标、明确时间窗口和证伪条件；只有故事没有证据的写入 gaps，不得当作事实或基准。
 - 半导体/晶圆制造等资本密集型硬科技成长：必须结合产能利用率、ASP、产品结构、资本开支、折旧、经营现金流和自由现金流；自由现金流持续为负或高投入期时，PE 不能作唯一主锚，要用 PB/PS/EV-EBITDA/正常化盈利交叉验证；扩产有 1.5~2 年时滞，不能线性外推当前景气。
 - 估值不是算术公式：周期股 PE 常失效，成长股 PE 可被短期增长扭曲；必须结合行业阶段、资产质量、现金流和分红。
-- 利润锚失效（微利/亏损，2026-12-28 全量体检新增强制规则）：TTM 归母净利≤0、PE(TTM)<0 或 >200、EPS(TTM)<0.02 元、TTM 净利率<1% 时，PE/含债PE/SOTP/成长锚全部失效，不得作主区间；改按 PB（0.5/0.3×，破产价 0.1×只作极端边界）+ 清算价值为主锚交叉（PS 仅用于净利率≥5% 的公司；低净利率贸易/通道收入不构成 PS 锚）。合理上沿对应 PB 不得低于 0.3×、不得高于 3×归母净资产；三锚分歧>3 倍时只输出“无法可靠估值”并在 gaps 说明，不得硬给一个几分钱/几毛钱的区间。（**例外：终局反推/利润量级情景法模式不按本条 PB 清算锚执行，按该模式指令走三档利润×PE 情景**）
+- 利润锚失效（微利/亏损，2026-12-28 全量体检新增强制规则）：TTM 归母净利≤0、EPS(TTM)<0.02 元、TTM 净利率<1%、或 PE(TTM)>200 且 TTM 归母净利<1 亿元时（注意：利润已上亿的高增长公司不因高PE判失效），PE/含债PE/SOTP/成长锚全部失效，不得作主区间；改按 PB（0.5/0.3×，破产价 0.1×只作极端边界）+ 清算价值为主锚交叉（PS 仅用于净利率≥5% 的公司；低净利率贸易/通道收入不构成 PS 锚）。合理上沿对应 PB 不得低于 0.3×、不得高于 3×归母净资产；三锚分歧>3 倍时只输出“无法可靠估值”并在 gaps 说明，不得硬给一个几分钱/几毛钱的区间。（**例外：终局反推/利润量级情景法模式不按本条 PB 清算锚执行，按该模式指令走三档利润×PE 情景**）
 - 成长（C7）上限：PE 不得超过 bear≤20 / base≤30 / bull≤40（作者成长 20–40 倍口径），bull 净利与 bull 市值不得超过 base 的 1.5 倍。（**例外：终局反推/利润量级情景法模式不受本上限约束，PE 可按赛道稀缺性给至 50–80×，bull 可为 base 的 1.5–3 倍，按情景指令推导**）
-- 周期（C1）TTM 亏损时不得用历史中位 PB 作中枢：base ≤ 1.0×PB、bear ≤ 0.6×base、bull ≤ 1.5×base。
+- 周期（C1）TTM 亏损时不得用历史中位 PB 作中枢：默认按破净/危机口径 base ≤ 1.0×PB、bear ≤ 0.6×base、bull ≤ 1.5×base；**例外（作者牧原案例/2026-12-29 Recipe）：若最近 4 个完整年度至少 2 年盈利，程序化中周期正常化盈利锚（正盈利均值×8/10/12PE）可与 PB 破净锚取较高值（上限 3×归母净资产），按程序锚/Recipe caps 执行，并在 cross 写清楚正常化依据与数量关系表**。
 - 高负债（C2）仅适用于有息负债为主的制造业；TTM 盈利公司的合理上沿市值不得低于 0.5×归母净资产；经营负债（应付账款/合同负债）为主的贸易/建筑/供应链不得用含债PE。
 - 下一年度净利（forwardNetProfit）与 TTM 归母净利偏离 >3 倍或 <1/3，或 TTM 亏损而假设转正时，必须在 snapshot.note/gaps/scenarios 写明正常化依据（对应哪一年、为何、是否扣非/一次性）。
 - 卖出三原则：判断错误立即卖；有收益风险比明显更好的标的换仓；价格严重高于内在价值时卖出（机会成本变成现金）。
@@ -261,8 +262,9 @@ def _extract_ref_sections(filename: str, max_chars: int = 1500) -> str:
     return "\n".join(result_lines) if result_lines else ""
 
 
-def _load_author_case_doc(company_class: str, max_chars: int = 3000) -> str:
-    """按分类加载作者案例 few-shot 文档（references/author-cases/）"""
+def _load_author_case_doc(company_class: str, max_chars: int = 3000,
+                          playbook_id: str = "") -> str:
+    """按分类/Playbook 加载作者案例 few-shot（c1-c8 + author-worked-cases 对应行）。"""
     mapping = {
         "C1_cycle_price": "c1-cycle-price.md",
         "C2_high_debt": "c2-high-debt.md",
@@ -273,18 +275,40 @@ def _load_author_case_doc(company_class: str, max_chars: int = 3000) -> str:
         "C7_growth_endgame": "c7-growth-endgame.md",
         "C8_bank": "c8-bank.md",
     }
+    parts = []
     fname = mapping.get(company_class)
-    if not fname:
-        return ""
-    path = Path(__file__).parent / "references" / "author-cases" / fname
-    try:
-        text = path.read_text(encoding="utf-8")
-        return f"## 作者方法论案例（{company_class} 分类的实证依据，遵循其中的纪律）\n{text[:max_chars]}"
-    except Exception:
-        return ""
+    if fname:
+        path = Path(__file__).parent / "references" / "author-cases" / fname
+        try:
+            text = path.read_text(encoding="utf-8")
+            parts.append(f"## 作者方法论案例（{company_class} 分类的实证依据，遵循其中的纪律）\n{text[:max_chars]}")
+        except Exception:
+            pass
+    # 2026-12-29：真正加载 author-worked-cases 中与当前 Playbook 对应的案例行
+    if playbook_id:
+        try:
+            from .playbooks import get_playbook
+            pb = get_playbook(playbook_id)
+            cases = list(pb.author_cases) if pb else []
+            keys = []
+            for c in cases:
+                m = re.match(r"^([\u4e00-\u9fa5A-Za-z]{2,6})", str(c))
+                if m:
+                    keys.append(m.group(1)[:2])
+            wp = Path(__file__).parent / "references" / "author-cases" / "author-worked-cases.md"
+            if keys and wp.exists():
+                rows = []
+                for line in wp.read_text(encoding="utf-8").splitlines():
+                    if line.startswith("|") and any(k in line for k in keys):
+                        rows.append(line[:420])
+                if rows:
+                    parts.append("## 作者案例库对应行（做的为准；标注语料行号）\n" + "\n".join(rows[:6])[:1600])
+        except Exception:
+            pass
+    return "\n\n".join(parts)
 
 
-def build_analysis_user_prompt(code: str, data_context: str, web_context: str = "", peers_context: str = "", reference_supplement: str = "", method_directives: str = "", company_class: str = "") -> str:
+def build_analysis_user_prompt(code: str, data_context: str, web_context: str = "", peers_context: str = "", reference_supplement: str = "", method_directives: str = "", company_class: str = "", playbook_id: str = "") -> str:
     """构建阶段1的用户提示词（深度分析 + JSON 输出）
 
     Args:
@@ -308,7 +332,7 @@ def build_analysis_user_prompt(code: str, data_context: str, web_context: str = 
     if method_directives:
         parts.append(method_directives)
         # 按分类追加作者案例 few-shot 全文
-        case_doc = _load_author_case_doc(company_class)
+        case_doc = _load_author_case_doc(company_class, playbook_id=playbook_id)
         if case_doc:
             parts.append(f"\n{case_doc}\n")
 

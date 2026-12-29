@@ -138,9 +138,11 @@
               "光伏",
               "元件",
               "PCB",
-              "储能"
+              "储能",
+              "算力",
+              "IT服务"
             ],
-            "note": "半导体/集成电路/晶圆制造 不属 C3（五因子需产能×单价×利用率数据，底座没有）；按 R7_6 走 C7 资本密集型（PB 历史分位锚）"
+            "note": "算力/IT服务（如算力租赁 P数×单P经济）亦属产能驱动；半导体/集成电路/晶圆制造仍归 C7 重资产 PB 锚"
           },
           {
             "field": "capex_growth_hint",
@@ -524,7 +526,7 @@
     "C6_sotp_mixed"
   ],
   "priority_note": "C8>C2>C1 前置：银行金融类行业词判定最客观；高负债次之；周期价格型再次。C2>C1 前置：高负债判定最客观（数字阈值）且胜率最高；C6 兜底（任何公司都可用SOTP验证）",
-  "methodology_version": "1.14-llm-routing-terminal-2026-12",
+  "methodology_version": "1.16-playbooks-2026-12-29",
   "changelog": [
     {
       "version": "1.1-corpus-2026-12",
@@ -664,5 +666,5 @@
       }
     ]
   },
-  "version": "1.15-catalyst-scenario-2026-12"
+  "version": "1.16-playbooks-2026-12-29"
 }

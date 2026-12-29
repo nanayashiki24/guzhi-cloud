@@ -437,6 +437,12 @@ class LLMClient:
                         self._sem.release()
                         _slot = False
                     logger.info(f"LLM 响应成功，长度={len(content)} 字符")
+                    # 2026-12-29：chat() 成功同样清零熔断连续失败计数（原只有 chat_json 重置）
+                    try:
+                        from .llm_breaker import record_success as _record_success
+                        _record_success()
+                    except Exception:
+                        pass
                     return content
 
         # 所有候选模型都不可用（理论上最后候选会抛错，这里兜底）

@@ -124,28 +124,43 @@ def _annual_incomes(income: list[dict]) -> list[dict]:
     return annual
 
 
-def _growth_metrics(income: list[dict]) -> tuple[float | None, bool]:
-    """返回 (增速%, 是否稳定)；优先年度增速，其次可用报告期 YoY。"""
-    annual = _annual_incomes(income)
+def _growth_metrics(income: list[dict], annual: list[dict] | None = None) -> tuple[float | None, bool]:
+    """返回 (增速%, 是否稳定)；优先 finance.annual 的 10 年年度口径，其次 6 期 income。
+
+    2026-12-29 修正：原实现只从 income（仅取最近 6 期）找年报，通常不足 2 个年度，
+    导致 C4/C7 退化成季度累计同比；现在优先使用底座已提供的 finance.annual 近 10 年。
+    """
+    rows = [a for a in (annual or []) if isinstance(a, dict)]
+    rows.sort(key=lambda a: str(a.get("period") or "")[:10], reverse=True)
+    if len(rows) < 2:
+        rows = _annual_incomes(income)
+        rows.sort(key=lambda a: str(a.get("period") or "")[:10], reverse=True)
     vals: list[float] = []
-    if len(annual) >= 2:
-        a0 = _safe(annual[0].get("net_profit"))
-        a1 = _safe(annual[1].get("net_profit"))
+    latest = None
+    if rows:
+        a0 = _safe(rows[0].get("net_profit"))
+        a1 = _safe(rows[1].get("net_profit")) if len(rows) > 1 else None
         if a0 is not None and a1 is not None and a1 > 0:
             latest = (a0 / a1 - 1.0) * 100.0
         else:
-            latest = _safe(annual[0].get("net_profit_yoy"))
-        for i in annual[:3]:
+            latest = _safe(rows[0].get("net_profit_yoy"))
+        for i in rows[:4]:
             v = _safe(i.get("net_profit_yoy"))
+            if v is None:
+                # 年度数据常缺少 yoy 字段：由相邻年度净利计算
+                idx = rows.index(i)
+                if idx + 1 < len(rows):
+                    cur, prev = _safe(i.get("net_profit")), _safe(rows[idx + 1].get("net_profit"))
+                    if cur is not None and prev is not None and prev > 0:
+                        v = (cur / prev - 1.0) * 100.0
             if v is not None:
                 vals.append(v)
-    else:
-        latest = None
+    if not vals:
         for i in income[:4]:
             v = _safe(i.get("net_profit_yoy"))
             if v is not None:
                 vals.append(v)
-        latest = vals[0] if vals else None
+        latest = vals[0] if vals else latest
     if not vals:
         return latest, False
     stable = all(abs(v) < 20 for v in vals[:3])
@@ -273,24 +288,31 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     name = str(raw_data.get("name", ""))
 
     debt_ratio = _safe(balance[0].get("debt_ratio")) if balance else None
+    annual = [a for a in _list(finance.get("annual")) if isinstance(a, dict)]
+    annual.sort(key=lambda a: str(a.get("period") or "")[:10], reverse=True)
     # 2026-12-28 全量体检：C2 含债PE 只适用于有息负债为主的公司。贸易/供应链/建筑等
     # 经营负债（应付账款、合同负债）为主的"高负债"不是偿债风险，把总负债扣进 EV 会把
     # 盈利公司压到 0.2×PB（厦门国贸 上沿 75 亿 vs 归母净资产 337 亿）。
+    # 2026-12-29：有息占比分母改为（总负债−合同负债）；万科等地产开发类合同负债大，
+    # 合同负债本身不是要偿还的债务，扣除后才是真实负债压力（作者万科案例口径）。
     op_liab_dominant = False
     ib_ratio = None
-    if balance:
-        b0 = balance[0]
-        total_liab = _safe(b0.get("total_liabilities"))
-        ib = sum(_safe(b0.get(k)) or 0.0 for k in
-                 ("short_loan", "long_loan", "bond_payable", "lease_liab", "current_liab_1y"))
-        if total_liab and total_liab > 0:
-            ib_ratio = ib / total_liab
-            op_liab_dominant = ib_ratio < 0.35
+    _b0 = balance[0] if balance else {}
+    total_liab = _safe(_b0.get("total_liabilities"))
+    contract_liab = _safe(_b0.get("contract_liab")) or 0.0
+    ib = sum(_safe(_b0.get(k)) or 0.0 for k in
+             ("short_loan", "long_loan", "bond_payable", "lease_liab", "current_liab_1y"))
+    effective_liab = (total_liab - contract_liab) if (total_liab and total_liab > contract_liab) else total_liab
+    if total_liab and total_liab > 0:
+        ib_ratio = ib / total_liab
+        ib_ratio_eff = (ib / effective_liab) if (effective_liab and effective_liab > 0) else ib_ratio
+        op_liab_dominant = ib_ratio_eff < 0.35
+    _developer = any(k in industry_text for k in ("房地产", "地产", "园区开发"))
     pa = profit_anchor_status(raw_data)
     price = _safe(quote.get("price"))
     div_yield = _dividend_yield(raw_data, price)
     pe_ttm = _safe(quote.get("pe_ttm"))
-    np_yoy, profit_stable = _growth_metrics(income)
+    np_yoy, profit_stable = _growth_metrics(income, annual)
     gm_now = _safe(income[0].get("gross_margin")) if income else None
     gms = [_safe(i.get("gross_margin")) for i in income if _safe(i.get("gross_margin")) is not None]
     is_financial = any(k in industry_text for k in _financial_keywords)
@@ -363,7 +385,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
                 _hit("C8_bank", f'行业「{industry}」属银行金融类')
         elif cid == "C2_high_debt":
             if (debt_ratio is not None and debt_ratio > debt_thr
-                    and not is_financial and not candidates and not op_liab_dominant
+                    and not is_financial and not candidates and (not op_liab_dominant or _developer)
                     # 2026-12-29 作者案例测试修正：
                     # 消费品牌（伊利）高负债/短期借款不等于偿债困境，作者按分红/稳定盈利估值；
                     # 净利爆发式增长（利通电子 +349%）的成长公司不应用含债PE压成价值股。
@@ -372,6 +394,8 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
                 ev = f"资产负债率 {debt_ratio:.0f}% > {debt_thr:.0f}%"
                 if ib_ratio is not None:
                     ev += f"（有息负债占总负债 {ib_ratio:.0%}）"
+                if _developer:
+                    ev += "（地产开发类：按扣除合同负债后的负债口径）"
                 _hit("C2_high_debt", ev)
         elif cid == "C1_cycle_price":
             if any(k in industry_text for k in cyc_kw):
@@ -428,17 +452,59 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
             "profit_anchor_broken": pa["broken"],
             "profit_anchor_reasons": pa["reasons"],
             "capital_intensive": is_capital_intensive(raw_data),
+            "terminal_growth": False,
+            "playbook": "ASSET_FLOOR" if pa["broken"] else "GENERAL",
         }
 
     primary = candidates[0]
     rules = list(primary["rules"])
     if pa["broken"]:
         rules = list((m.get("profit_anchor_broken") or {}).get("rules") or []) + rules
+
+    # 2026-12-29（重构 Phase1）：终局模式不再只能由 LLM 路由产生。
+    # 高 PE（>80）+ 高增长（>50%）+ 战略稀缺赛道（AI芯片/算力/半导体/创新药等）直接标 terminal_growth；
+    # 普通成长仍走 GROWTH_ANCHOR；保证 LLM 路由关闭/失败时寒武纪类也不会被 20/30/40PE 锁死。
+    _strategic_kw = ("AI芯片", "AI 芯片", "智能芯片", "算力", "半导体", "先进封装", "晶圆", "创新药", "国产替代", "芯片")
+    _is_strategic = any(k in industry_text for k in _strategic_kw)
+    terminal_growth = bool(
+        primary["id"] == "C7_growth_endgame"
+        and pe_ttm is not None and pe_ttm > 80
+        and np_yoy is not None and np_yoy > 50
+        and _is_strategic
+    )
+    if terminal_growth:
+        rules = list((m.get("terminal_growth") or {}).get("rules") or []) + rules
+        primary_name = "终局反推型（战略稀缺成长，寒武纪式）"
+    else:
+        primary_name = primary["name"]
+
+    # Playbook 选择（单一注册表；C1 分正常化盈利/PB，C7 分成长/重资产/终局）
+    try:
+        from .playbooks import playbook_for_class
+        if primary["id"] == "C1_cycle_price":
+            _anps = [_safe(a.get("net_profit")) for a in annual
+                     if _safe(a.get("net_profit")) is not None]
+            _ttm_np = _safe(_dict(finance.get("ttm")).get("net_profit"))
+            _recent_pos = [x for x in _anps[:4] if x > 0]
+            playbook = "CYCLE_PROFIT" if (_ttm_np is not None and _ttm_np <= 0 and len(_recent_pos) >= 2) else "CYCLE_PB"
+        elif primary["id"] == "C7_growth_endgame":
+            if terminal_growth:
+                playbook = "GROWTH_TERMINAL"
+            elif is_capital_intensive(raw_data):
+                playbook = "CAPITAL_INTENSIVE_PB"
+            else:
+                playbook = "GROWTH_ANCHOR"
+        else:
+            playbook = playbook_for_class(primary["id"])
+    except Exception:
+        playbook = "GENERAL"
+
     return {
         "company_class": primary["id"],
-        "class_name": primary["name"],
+        "class_name": primary_name,
         "evidence": primary["evidence"] + (
-            f"；利润锚失效（{'；'.join(pa['reasons'])}），禁用含债PE/SOTP/成长锚" if pa["broken"] else ""),
+            f"；利润锚失效（{'；'.join(pa['reasons'])}），禁用含债PE/SOTP/成长锚" if pa["broken"] else "")
+            + ("；终局情景：高PE+高增长+战略稀缺赛道" if terminal_growth else ""),
         "secondary_classes": [c["id"] for c in candidates[1:]],
         "all_evidence": [f"{c['id']}: {c['evidence']}" for c in candidates],
         "rules": rules,
@@ -447,7 +513,119 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
         "profit_anchor_broken": pa["broken"],
         "profit_anchor_reasons": pa["reasons"],
         "capital_intensive": is_capital_intensive(raw_data),
+        "terminal_growth": terminal_growth,
+        "playbook": playbook,
     }
+
+
+def guard_class(choice: str, raw_data: dict) -> tuple[bool, str]:
+    """统一分类护栏（规则引擎与 llm_router 共用，避免两套条件漂移）。
+
+    只做客观数据条件校验，不依赖规则引擎的优先级结果。
+    """
+    m = _load_methodology()
+    quote = _dict(raw_data.get("quote"))
+    profile = _dict(raw_data.get("profile"))
+    finance = _dict(raw_data.get("finance"))
+    balance = [b for b in _list(finance.get("balance")) if isinstance(b, dict)]
+    income = [i for i in _list(finance.get("income")) if isinstance(i, dict)]
+    annual = [a for a in _list(finance.get("annual")) if isinstance(a, dict)]
+    annual.sort(key=lambda a: str(a.get("period") or "")[:10], reverse=True)
+    segments = [s for s in _list(raw_data.get("segments")) if isinstance(s, dict)]
+    hl = _dict(raw_data.get("highlight"))
+    extra = []
+    for k in ("industry_l3", "concept_top"):
+        for v in _list(hl.get(k)):
+            if v:
+                extra.append(str(v))
+    for v in _list(profile.get("sectors")):
+        if v:
+            extra.append(str(v))
+    industry_text = str(profile.get("industry") or "") + (" " + " ".join(extra) if extra else "")
+    is_fin = any(k in industry_text for k in _financial_keywords)
+    b0 = balance[0] if balance else {}
+    debt = _safe(b0.get("debt_ratio"))
+    total_liab = _safe(b0.get("total_liabilities"))
+    contract_liab = _safe(b0.get("contract_liab")) or 0.0
+    ib = sum(_safe(b0.get(k)) or 0.0 for k in
+             ("short_loan", "long_loan", "bond_payable", "lease_liab", "current_liab_1y"))
+    eff_liab = (total_liab - contract_liab) if (total_liab and total_liab > contract_liab) else total_liab
+    ib_ratio = (ib / eff_liab) if (eff_liab and eff_liab > 0) else None
+    consumer = any(k in industry_text for k in (
+        "白酒", "食品", "饮料", "调味", "乳品", "啤酒", "保健", "化妆品", "超级品牌"))
+    developer = any(k in industry_text for k in ("房地产", "地产", "园区开发"))
+    np_yoy, profit_stable = _growth_metrics(income, annual)
+    price = _safe(quote.get("price"))
+    div_yield = _dividend_yield(raw_data, price)
+    pe_ttm = _safe(quote.get("pe_ttm"))
+    gms = [_safe(i.get("gross_margin")) for i in income if _safe(i.get("gross_margin")) is not None]
+    gm_now = gms[0] if gms else None
+    growth_like = (np_yoy is not None and np_yoy > _value_from(m, "C7_growth_endgame", "net_profit_yoy", 30)
+                   and pe_ttm is not None and pe_ttm > _value_from(m, "C7_growth_endgame", "pe_ttm", 40))
+    cap_kw = _kw_from(m, "C3_capacity_driven", [
+        "电池", "锂电", "光伏", "元件", "电子化学", "储能", "PCB", "算力", "IT服务"])
+    c3_expanding = any(k in industry_text for k in cap_kw) and capex_expansion_evidence(raw_data)[0]
+    gm_extreme = bool(
+        gms and gm_now is not None and len(gms) >= 4 and not consumer
+        and (max(gms) - min(gms)) >= 5.0 and gm_now >= max(gms) * 0.98
+    )
+    seg_sig = [s for s in segments if (_safe(s.get("revenue_pct")) or 0) >= 10]
+    seg_gms = [_safe(s.get("gross_margin")) for s in seg_sig if _safe(s.get("gross_margin")) is not None]
+    seg_spread = (max(seg_gms) - min(seg_gms)) if len(seg_gms) >= 2 else None
+    forecast_text = json.dumps(raw_data.get("forecast", []), ensure_ascii=False)
+    event_hint = any(k in forecast_text for k in (
+        "重大资产重组", "重组", "收购", "借壳", "中标", "重大合同",
+        "新产品", "新品发布", "获批", "投产", "量产"))
+
+    if choice == "C8_bank":
+        return ("银行" in industry_text or "城商行" in industry_text or "农商行" in industry_text), "C8 需银行行业"
+    if choice == "C2_high_debt":
+        if is_fin:
+            return False, "金融类不走 C2"
+        if debt is None or debt <= _value_from(m, "C2_high_debt", "debt_ratio", 60):
+            return False, f"负债率 {debt} ≤60%"
+        if consumer:
+            return False, "消费品牌高负债不按含债PE（伊利案例）"
+        if np_yoy is not None and np_yoy > 100:
+            return False, "净利爆发式增长不走含债PE（利通电子案例）"
+        if ib_ratio is not None and ib_ratio < 0.35 and not developer:
+            return False, f"有息/负债(扣合同负债) {ib_ratio:.0%} <35%（经营负债为主）"
+        return True, ""
+    if choice == "C3_capacity_driven":
+        if not any(k in industry_text for k in cap_kw):
+            return False, "行业非产能驱动"
+        ok, _ev = capex_expansion_evidence(raw_data)
+        return ok, "无产能扩张证据（在建工程/资本开支未显著扩张）"
+    if choice == "C1_cycle_price":
+        cyc_kw = _kw_from(m, "C1_cycle_price", [
+            "航运", "海运", "养殖", "生猪", "饲养", "有色", "煤炭", "石油", "钢铁",
+            "化工", "化纤", "造纸", "玻璃", "水泥", "港口"])
+        if any(k in industry_text for k in cyc_kw):
+            return True, ""
+        if gm_extreme and not growth_like and not c3_expanding:
+            return True, ""
+        return False, "非周期行业且毛利率非历史极值"
+    if choice == "C4_dividend_stable":
+        div_thr = _value_from(m, "C4_dividend_stable", "dividend_yield", 3)
+        ok = (div_yield is not None and div_yield > div_thr
+              and (profit_stable or (consumer and (np_yoy is None or np_yoy > -25))))
+        return ok, f"股息率 {div_yield} 或利润稳定性不满足 C4"
+    if choice == "C5_event_catalyst":
+        return event_hint, "无事件/公告线索"
+    if choice == "C6_sotp_mixed":
+        thr_cnt = _value_from(m, "C6_sotp_mixed", "segments_count", 3)
+        thr_sp = _value_from(m, "C6_sotp_mixed", "segment_margin_spread", 15)
+        ok = len(seg_sig) >= thr_cnt and seg_spread is not None and seg_spread > thr_sp
+        return ok, "显著分部数或毛利率差不足 C6"
+    if choice == "C7_growth_endgame":
+        thr_g = _value_from(m, "C7_growth_endgame", "net_profit_yoy", 30)
+        thr_pe = _value_from(m, "C7_growth_endgame", "pe_ttm", 40)
+        growth = np_yoy is not None and np_yoy > thr_g and pe_ttm is not None and pe_ttm > thr_pe
+        strategic = any(k in industry_text for k in (
+            "AI芯片", "AI 芯片", "智能芯片", "算力", "半导体", "先进封装", "晶圆", "创新药", "国产替代", "芯片"))
+        terminal_ok = (pe_ttm is not None and pe_ttm > 80 and np_yoy is not None and np_yoy > 50 and strategic)
+        return (growth or terminal_ok), f"净利增速 {np_yoy} / PE {pe_ttm} 不满足 C7"
+    return True, ""
 
 
 def build_directives(classification: dict) -> str:
