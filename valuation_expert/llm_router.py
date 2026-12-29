@@ -26,10 +26,10 @@ VALID_CLASSES = (
 _CLASS_GUIDE = """分类枚举（company_class）：
 - C1_cycle_price 周期价格型：航运/海运/养殖/生猪/有色/煤炭/石油/钢铁/化工/化纤/造纸/玻璃/水泥/港口等价格周期行业，或毛利率处历史高位且业务为价格/成本驱动（消费品牌不算）。
 - C2_high_debt 高负债型：非金融、资产负债率>60%，且以有息负债为主（有息负债/总负债≥35%）。
-- C3_capacity_driven 产能驱动型：电池/锂电/光伏/元件/PCB/储能等，且处于产能扩张期（在建工程/资本开支显著扩张）。
-- C4_dividend_stable 分红稳定型：股息率>3% 且多年利润稳定（成熟现金牛）。
+- C3_capacity_driven 产能驱动型：电池/锂电/光伏/元件/PCB/储能/算力（算力规模 P 数×单 P 利润）等，且处于产能扩张期（在建工程/资本开支显著扩张）。注意：若单一高增长主业（如算力/产能）是利润增长主引擎，优先 C3 而非 C6；C6 仅用于真正多主业平台。
+- C4_dividend_stable 分红稳定型：股息率>3% 且多年利润稳定（成熟现金牛；消费品牌单期利润小幅波动仍可算）。
 - C5_event_catalyst 事件/新品驱动型：重组/借壳/重大订单/新品等事件线索明确。
-- C6_sotp_mixed 平台混合型：≥3 个显著分部（各>10% 收入）且分部毛利率差>15pp。
+- C6_sotp_mixed 平台混合型：≥3 个显著分部（各>10% 收入）且分部毛利率差>15pp，且没有单一高增长产能主业。
 - C7_growth_endgame 成长/终局型：高增长成长（净利增速>30% 且 PE>40），或“赛道明确、产业地位清晰但利润尚未释放”的终局反推型（寒武纪式，靠猜）。
 - C8_bank 银行金融类：银行。
 - C0_general 通用型 / 利润锚失效：无明确分类；或微利/亏损/极端PE 且无赛道成长性（衰退/壳型）→ 走资产/清算锚（PB 折扣）。
@@ -37,6 +37,8 @@ _CLASS_GUIDE = """分类枚举（company_class）：
 特别判断（terminal_growth）：
 - 若公司“利润锚失效（微利/亏损/PE 极高）”但**看点/主营显示处于高景气赛道、有明确产业地位或成长驱动**（如华为昇腾/鸿蒙生态、智能计算、AI 算力等），
   应选 C7_growth_endgame 且 terminal_growth=true —— 走寒武纪式终局反推（概率/靠猜），**不得按 PB 清算价估值**。
+- 若利润已为正、但 PE 极高（>80）、净利高增长（>50%）且属于国家战略稀缺赛道（AI 芯片/先进制程/算力/创新药，看点或主营明确），
+  也可视为寒武纪式终局反推：选 C7_growth_endgame 且 terminal_growth=true（结果仅 reference_only、靠猜，情景法允许 50–80× 赛道 PE）。
 - 若只是衰退/壳型微利（无赛道、收入萎缩、主业无成长），选 C0_general（资产锚）。"""
 
 _ROUTER_SYSTEM = (
@@ -82,7 +84,7 @@ def _guard(choice: str, raw: dict, terminal: bool) -> tuple[bool, str]:
             return False, f"有息负债占比 {ib / tl:.0%} <35%（经营负债为主，不走含债PE）"
         return True, ""
     if choice == "C3_capacity_driven":
-        cap_kw = ("电池", "锂电", "光伏", "元件", "电子化学", "储能", "PCB")
+        cap_kw = ("电池", "锂电", "光伏", "元件", "电子化学", "储能", "PCB", "算力", "IT服务")
         if not any(k in text for k in cap_kw):
             return False, "行业非产能驱动"
         ok, _ev = mr.capex_expansion_evidence(raw)

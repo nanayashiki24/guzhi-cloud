@@ -363,7 +363,12 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
                 _hit("C8_bank", f'行业「{industry}」属银行金融类')
         elif cid == "C2_high_debt":
             if (debt_ratio is not None and debt_ratio > debt_thr
-                    and not is_financial and not candidates and not op_liab_dominant):
+                    and not is_financial and not candidates and not op_liab_dominant
+                    # 2026-12-29 作者案例测试修正：
+                    # 消费品牌（伊利）高负债/短期借款不等于偿债困境，作者按分红/稳定盈利估值；
+                    # 净利爆发式增长（利通电子 +349%）的成长公司不应用含债PE压成价值股。
+                    and not _consumer_brand
+                    and not (np_yoy is not None and np_yoy > 100)):
                 ev = f"资产负债率 {debt_ratio:.0f}% > {debt_thr:.0f}%"
                 if ib_ratio is not None:
                     ev += f"（有息负债占总负债 {ib_ratio:.0%}）"
@@ -390,7 +395,10 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
                     and pe_ttm is not None and pe_ttm > pe_growth_thr):
                 _hit("C7_growth_endgame", f"利润增速 {np_yoy:.0f}% 且 PE {pe_ttm:.0f}x")
         elif cid == "C4_dividend_stable":
-            if (div_yield is not None and div_yield > div_thr and profit_stable):
+            # 2026-12-29 作者案例（伊利）：消费品牌股息率达标、利润小幅下滑（>-25%）仍属分红稳定型，
+            # 作者用 分红额÷国债收益率 估值，不因单期利润波动被排除。
+            _stable_ok = profit_stable or (_consumer_brand and (np_yoy is None or np_yoy > -25))
+            if (div_yield is not None and div_yield > div_thr and _stable_ok):
                 _hit("C4_dividend_stable", f"股息率约 {div_yield:.1f}% 且多年利润稳定")
         elif cid == "C6_sotp_mixed":
             if (len(seg_significant) >= seg_cnt_thr and margin_spread is not None

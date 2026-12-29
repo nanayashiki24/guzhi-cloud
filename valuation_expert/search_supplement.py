@@ -57,16 +57,22 @@ def build_search_query(raw_data: dict, catalyst_notes: str = "") -> str:
     desc = highlight.get("describe") or ""
     extra = f" 已知催化线索：{str(catalyst_notes)[:300]}。" if catalyst_notes else ""
     return (
-        f"请联网搜索 A 股 {name}（{code}，{industry}，主营：{biz}）最近 6 个月的公开信息。{extra}\n"
-        "重点查：1) 新签订单/中标/大客户合作；2) 业绩预告、季报、营收与净利润变化；"
-        "3) 所处赛道的行业催化（新品发布/政策/供需）；4) 机构或媒体对下一年度营收/净利的预期（如有）。"
+        f"请联网搜索 A 股 {name}（{code}，{industry}，主营：{biz}）的公开经营数据与近 6 个月公开信息。{extra}\n"
+        "请按“作者式估值数据表”尽量找可量化的数字、年份/季度和来源：\n"
+        "1) 经营量：近 1-2 年销量/产量/出栏量/交付量/订单量/产能/算力规模(P)/门店数等及同比；\n"
+        "2) 单位经济：均价/ASP/单P收入/单车电池价值/头均市值/吨价、单位成本、毛利率、净利率；\n"
+        "3) 行业空间：行业总需求/销量/TAM、渗透率、公司市场份额、供需缺口/缺货量；\n"
+        "4) 财务：最近年报/季报营收、归母净利、扣非、经营现金流、净资产、净负债、分红金额与派息率；\n"
+        "5) 同业：可比公司名称/代码及其 PE/PB；\n"
+        "6) 近期催化：近 6 个月公告、订单/中标、项目进展、政策/新品。\n"
         f"公司看点：{desc[:120]}。\n"
-        "请按时间倒序列出 6-10 条，每条格式：[日期] 事实/传闻 | 来源。纯文本，不要任何标签。"
+        "要求：每条按 [日期] 事实/传闻 | 来源 列出；官方披露/机构预测/媒体推算分开标注；"
+        "查不到的写“未查到”，不要编造。纯文本分条，不要任何 HTML/JSX 标签。"
     )
 
 
 def search_stock_context(config, raw_data: dict, catalyst_notes: str = "",
-                         max_chars: int = 1800) -> str:
+                         max_chars: int = 2000) -> str:
     """调用 research 模型联网检索个股近期公开信息（失败抛出，由调用方决定是否降级）。"""
     from .llm_client import LLMClient
 
@@ -78,7 +84,7 @@ def search_stock_context(config, raw_data: dict, catalyst_notes: str = "",
             fallback_models=[],
             model_schedule=None,
             reasoning_effort="",
-            max_tokens=1600,
+            max_tokens=1800,
             timeout=min(180, int(getattr(config.llm, "timeout", 180) or 180)),
             max_retries=1,
         )
@@ -87,5 +93,5 @@ def search_stock_context(config, raw_data: dict, catalyst_notes: str = "",
 
     llm = LLMClient(llm_cfg)
     query = build_search_query(raw_data, catalyst_notes)
-    text = llm.chat(SEARCH_SYSTEM, query, temperature=0.2, max_tokens=1600)
+    text = llm.chat(SEARCH_SYSTEM, query, temperature=0.2, max_tokens=1800)
     return clean_research_text(text, max_chars=max_chars)

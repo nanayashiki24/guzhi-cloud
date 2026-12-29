@@ -759,10 +759,13 @@ class ValuationEngine:
                 if classification.get("terminal_growth"):
                     # 终局反推（寒武纪式，靠猜）：赛道成长型微利，不按 PB 清算、不设成长锚 PE 上限
                     from .anchors import format_terminal_growth_directive
-                    _catalyst = _catalyst_notes_for(self.config, code) or _search_ctx
+                    _catalyst_note = _catalyst_notes_for(self.config, code)
+                    _catalyst = _catalyst_note or _search_ctx
+                    if _catalyst and not _catalyst_note:
+                        _catalyst = "【来源：联网检索补充（research 模型），非用户直接提供；引用须标“联网检索/非底座数据/靠猜”】\n" + _catalyst
                     method_directives = (method_directives or "") + format_terminal_growth_directive(raw_data, _catalyst)
                     if _catalyst:
-                        _src = "catalyst_notes" if _catalyst_notes_for(self.config, code) else "联网搜索补充"
+                        _src = "catalyst_notes" if _catalyst_note else "联网搜索补充"
                         logger.info(f"[{code}] 终局反推（寒武纪式）：已注入 {_src}（利润量级情景法）")
                     else:
                         logger.info(f"[{code}] 终局反推（寒武纪式）：不设 PE 上限，bull=空间×份额×净利率×PE 概率折回（靠猜）")
@@ -797,6 +800,8 @@ class ValuationEngine:
             web_context = (
                 f"【联网搜索补充（{_sname} 模型联网检索，公开信息，非底座数据）】\n"
                 f"⚠️ 以下为联网检索线索：引用时须核对日期与出处，传闻/推测须标注“靠猜/公开事实代理”并写入 gaps。\n"
+                f"⚠️ 若线索含经营量/单价/成本/产能/份额/TAM/分红/同业PE等数据，必须按作者案例公式构造“作者式数量关系表”"
+                f"写入 scenarios.cross（逐项列数值+年份+来源+算式），缺失输入写入 gaps。\n"
                 f"{_search_ctx}"
             )
 
