@@ -1,9 +1,9 @@
 {
- "generated_at": "2026-12-29T17:40:36",
+ "generated_at": "2026-12-30T17:43:09",
  "source": "reference_pool",
  "schema": "pool_codes.v1",
- "trade_date": "2026-12-29",
- "pool_generated_at": "2026-12-29T17:36:45",
+ "trade_date": "2026-12-30",
+ "pool_generated_at": "2026-12-30T17:37:18",
  "asset_policy": "four_tier_long_730_A",
  "count": 1580,
  "stocks": [
@@ -390,6 +390,10 @@
    "name": "威孚高科",
    "market_cap_yi": 159.81,
    "safety_score": 100.0
+  },
+  {
+   "code": "000591",
+   "name": "太阳能"
   },
   {
    "code": "000596",
@@ -2880,6 +2884,10 @@
    "safety_score": 90.0
   },
   {
+   "code": "003016",
+   "name": "欣贺股份"
+  },
+  {
    "code": "003020",
    "name": "立方制药",
    "market_cap_yi": 29.1,
@@ -3230,6 +3238,10 @@
    "safety_score": 80.0
   },
   {
+   "code": "300258",
+   "name": "精锻科技"
+  },
+  {
    "code": "300260",
    "name": "新莱应材",
    "market_cap_yi": 144.61,
@@ -3306,10 +3318,6 @@
    "name": "中际旭创",
    "market_cap_yi": 5067.13,
    "safety_score": 98.0
-  },
-  {
-   "code": "300310",
-   "name": "宜通世纪"
   },
   {
    "code": "300316",
@@ -4782,6 +4790,10 @@
    "name": "众捷股份"
   },
   {
+   "code": "301566",
+   "name": "达利凯普"
+  },
+  {
    "code": "301568",
    "name": "思泰克",
    "market_cap_yi": 37.25,
@@ -4802,10 +4814,6 @@
    "name": "山大电力",
    "market_cap_yi": 37.95,
    "safety_score": 92.0
-  },
-  {
-   "code": "301629",
-   "name": "矽电股份"
   },
   {
    "code": "301632",
@@ -5806,10 +5814,6 @@
    "safety_score": 100.0
   },
   {
-   "code": "600488",
-   "name": "津药药业"
-  },
-  {
    "code": "600489",
    "name": "中金黄金",
    "market_cap_yi": 828.89,
@@ -6402,12 +6406,6 @@
    "safety_score": 95.0
   },
   {
-   "code": "600791",
-   "name": "京能置业",
-   "market_cap_yi": 20.2,
-   "safety_score": 90.0
-  },
-  {
    "code": "600795",
    "name": "国电电力",
    "market_cap_yi": 966.69,
@@ -6418,10 +6416,6 @@
    "name": "华新建材",
    "market_cap_yi": 565.49,
    "safety_score": 100.0
-  },
-  {
-   "code": "600802",
-   "name": "福建水泥"
   },
   {
    "code": "600803",
@@ -6647,7 +6641,7 @@
   },
   {
    "code": "600909",
-   "name": "华安证券",
+   "name": "XD华安证",
    "market_cap_yi": 304.97,
    "safety_score": 100.0
   },
@@ -6668,6 +6662,10 @@
    "name": "杭州银行",
    "market_cap_yi": 1294.67,
    "safety_score": 100.0
+  },
+  {
+   "code": "600930",
+   "name": "华电新能"
   },
   {
    "code": "600938",
