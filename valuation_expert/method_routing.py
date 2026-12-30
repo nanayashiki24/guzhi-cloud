@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 METHODOLOGY_FILE = Path(__file__).resolve().parent.parent / "data" / "seed" / "methodology.json"
 
 _financial_keywords = {"银行", "保险", "证券", "信托", "多元金融"}
+_NON_CYCLE_GM_KW = ("医药", "医疗", "生物", "电子", "军工", "计算机", "通信", "传媒", "软件", "游戏", "教育")
 
 
 def _load_methodology() -> dict:
@@ -75,6 +76,22 @@ def _value_from(methodology: dict, cid: str, field: str, fallback: float) -> flo
     except Exception:
         pass
     return fallback
+
+
+def is_bank_stock(raw_data: dict) -> bool:
+    """C8 只匹配银行：一级行业含银行（排除非银金融/非银行金融），或申万三级行业为银行。
+    2026-12-30 修复：弘业期货(001236) 因 sectors 含“非银行金融”被误判 C8/BANK_PB。
+    """
+    profile = _dict(raw_data.get("profile"))
+    ind = str(profile.get("industry") or "")
+    if "银行" in ind and "非银" not in ind and "非银行" not in ind:
+        return True
+    hl = _dict(raw_data.get("highlight"))
+    for l3 in _list(hl.get("industry_l3")):
+        t = str(l3 or "")
+        if "银行" in t and "非银" not in t and "非银行" not in t:
+            return True
+    return False
 
 
 def _dividend_yield(raw_data: dict, price: float | None) -> float | None:
@@ -381,7 +398,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
         if pa["broken"] and cid in ("C2_high_debt", "C6_sotp_mixed", "C7_growth_endgame"):
             return  # 利润锚失效（微利/亏损/极端PE）：禁用利润锚类方法（含债PE/SOTP/成长锚）
         if cid == "C8_bank":
-            if any(k in industry_text for k in bank_kw):
+            if is_bank_stock(raw_data):
                 _hit("C8_bank", f'行业「{industry}」属银行金融类')
         elif cid == "C2_high_debt":
             if (debt_ratio is not None and debt_ratio > debt_thr
@@ -398,9 +415,15 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
                     ev += "（地产开发类：按扣除合同负债后的负债口径）"
                 _hit("C2_high_debt", ev)
         elif cid == "C1_cycle_price":
-            if any(k in industry_text for k in cyc_kw):
+            # 2026-12-30：周期行业关键词只用 一级行业 + 申万三级行业（不用概念/板块），
+            # 避免南华生物(000504)因板块含“基础化工”被误判周期股；毛利极值兜底要求
+            # 当前毛利率≥25% 且波动≥8pp（中光学 7.7% 从 -0.7% 回升不算周期高位）。
+            _l3_text = " ".join(str(x) for x in (_hl.get("industry_l3") or []))
+            if any(k in (industry + " " + _l3_text) for k in cyc_kw):
                 _hit("C1_cycle_price", f"行业「{industry}」属周期价格型")
-            elif gm_extreme and not growth_like and not _c3_expanding:
+            elif (gm_extreme and gm_now is not None and gm_now >= 15.0
+                  and not any(k in industry for k in _NON_CYCLE_GM_KW)
+                  and not growth_like and not _c3_expanding):
                 _hit("C1_cycle_price",
                      f"毛利率 {gm_now:.1f}% 处历史高位（近{len(gms)}期 min={min(gms):.1f}/max={max(gms):.1f}）")
         elif cid == "C5_event_catalyst":
@@ -578,7 +601,7 @@ def guard_class(choice: str, raw_data: dict) -> tuple[bool, str]:
         "新产品", "新品发布", "获批", "投产", "量产"))
 
     if choice == "C8_bank":
-        return ("银行" in industry_text or "城商行" in industry_text or "农商行" in industry_text), "C8 需银行行业"
+        return is_bank_stock(raw_data), "C8 需银行行业（非银金融/期货/保险/证券不算）"
     if choice == "C2_high_debt":
         if is_fin:
             return False, "金融类不走 C2"
@@ -600,9 +623,12 @@ def guard_class(choice: str, raw_data: dict) -> tuple[bool, str]:
         cyc_kw = _kw_from(m, "C1_cycle_price", [
             "航运", "海运", "养殖", "生猪", "饲养", "有色", "煤炭", "石油", "钢铁",
             "化工", "化纤", "造纸", "玻璃", "水泥", "港口"])
-        if any(k in industry_text for k in cyc_kw):
+        _l3_text = " ".join(str(x) for x in (hl.get("industry_l3") or []))
+        if any(k in (str(profile.get("industry") or "") + " " + _l3_text) for k in cyc_kw):
             return True, ""
-        if gm_extreme and not growth_like and not c3_expanding:
+        if (gm_extreme and gm_now is not None and gm_now >= 15.0
+                and not any(k in str(profile.get("industry") or "") for k in _NON_CYCLE_GM_KW)
+                and not growth_like and not c3_expanding):
             return True, ""
         return False, "非周期行业且毛利率非历史极值"
     if choice == "C4_dividend_stable":

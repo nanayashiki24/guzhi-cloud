@@ -228,34 +228,51 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
     heavy_ratio = (fa_cip / ta * 100.0) if (ta and ta > 0) else None
 
     # 股息率/分红
+    # 2026-12-30 修复：原按“近370天除息”汇总会把跨会计年度的中期+年度+下一年中期叠加
+    # （格力 000651 被算成4.0元/股、伊利 83.5亿含不同分配期间）。改为按报告期 `date` 年份
+    # 汇总“最近一个完整会计年度”的分红总额；无完整年度记录时才回退近370天口径。
     div_yield = _f(quote.get("dividend_yield"))
     annual_dps = None
     if dividend:
         cutoff = date.today() - timedelta(days=370)
-        total_cash = 0.0
-        used = False
+        by_year: dict[int, float] = {}
+        trailing_cash = 0.0
+        trailing_used = False
         for rec in dividend:
             cash10 = _f(rec.get("cash_div_per_10"))
             if not cash10 or cash10 <= 0:
                 continue
+            cash_ps = cash10 / 10.0
+            date_s = str(rec.get("date") or rec.get("ex_date") or "")[:10]
+            try:
+                y = int(date_s[:4])
+                if 1990 < y <= date.today().year:
+                    by_year[y] = by_year.get(y, 0.0) + cash_ps
+            except Exception:
+                pass
             ex = str(rec.get("ex_date") or "")[:10]
             if ex:
                 try:
                     if date.fromisoformat(ex) >= cutoff:
-                        total_cash += cash10 / 10.0
-                        used = True
+                        trailing_cash += cash_ps
+                        trailing_used = True
                 except ValueError:
                     pass
-            else:
-                # 无除息日记录：取最近一条作为年度派息近似
-                total_cash = max(total_cash, cash10 / 10.0)
-                used = True
-        if used:
-            annual_dps = round(total_cash, 4)
-            if div_yield is None and price and price > 0:
-                div_yield = round(total_cash / price * 100.0, 2)
-    annual_dividend_total = (div_yield / 100.0 * mcap) if (div_yield is not None and mcap) else (
-        annual_dps * shares if (annual_dps and shares) else None)
+        cur_year = date.today().year
+        full_years = [y for y in by_year if y < cur_year and by_year[y] > 0]
+        if full_years:
+            annual_dps = round(by_year[max(full_years)], 4)
+        elif trailing_used:
+            annual_dps = round(trailing_cash, 4)
+        if annual_dps:
+            if price and price > 0:
+                div_yield = round(annual_dps / price * 100.0, 2)
+    if annual_dps and shares:
+        annual_dividend_total = annual_dps * shares
+    elif div_yield is not None and mcap:
+        annual_dividend_total = div_yield / 100.0 * mcap
+    else:
+        annual_dividend_total = None
 
     # 周期位置
     cycle_position = "mid"
