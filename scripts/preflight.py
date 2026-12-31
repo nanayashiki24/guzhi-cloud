@@ -96,6 +96,28 @@ def main() -> int:
                     last_err = me
             if last_err is not None:
                 raise last_err
+            # 2026-12-31：research 搜索模型单独预检（联网搜索启用时；不打印地址/密钥）
+            if getattr(cfg, "search_supplement", False):
+                sm = str(getattr(cfg, "search_model", "research") or "research").strip()
+                try:
+                    r2 = s.post(
+                        cfg.llm.base_url.rstrip("/") + "/chat/completions",
+                        headers={"Authorization": f"Bearer {cfg.llm.api_key}",
+                                 "Content-Type": "application/json"},
+                        json={"model": sm,
+                              "messages": [{"role": "user", "content": "只回复：OK"}],
+                              "max_tokens": 8, "temperature": 0},
+                        timeout=args.llm_timeout)
+                    if r2.status_code != 200:
+                        raise RuntimeError(f"HTTP {r2.status_code}")
+                    b2 = r2.json()
+                    c2 = (((b2.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                    if not str(c2).strip():
+                        raise RuntimeError("research 返回空内容")
+                    print("[PASS] research 搜索模型预检（响应正常）")
+                except Exception as re_err:  # noqa: BLE001
+                    print(f"[FAIL] research 搜索模型预检: {_safe(type(re_err).__name__ + ': ' + str(re_err))}")
+                    ok = False
         except Exception as e:  # noqa: BLE001
             print(f"[FAIL] LLM 预检: {_safe(type(e).__name__ + ': ' + str(e))}")
             ok = False

@@ -57,11 +57,18 @@ DATA_CONTRACT = """## 数据契约（输出 JSON 结构规范，20 个必填顶�
 # 阶段1: 深度分析（先思考再出 JSON）
 ANALYSIS_SYSTEM_PROMPT = """你是一位资深 A 股估值分析师。根据底座数据做深度估值：先简要文字推理，再输出严格符合数据契约的 JSON。
 
+## 最高准则（Case-First，2026-12-31，优先于以下所有条款）
+- 作者“实际做过的案例”（workbook/Recipe 注入）是唯一准则；本提示词下面提到的原则、纪律、总纲只作参考；与作者案例冲突时，一律按作者案例与本次 Recipe 执行。
+- 本次用户提示词会给出程序按作者案例算出的【确定性 Recipe】（caps / formulaSteps / lenses / status / actionableBuy）。Recipe 的 caps 是权威锚：输出 JSON 的 scenarios caps、fairRange、midPoint、levels、buyZone 必须与 Recipe 一致，不得改回你自己的想法。
+- 若 Recipe status = insufficient_anchor 或没有 caps：不得硬拍目标价/买点，必须如实写“信息不足/不参与”，并在 gaps 说明缺哪些输入。
+- 若 actionableBuy=false（reference_only / 终局 / insufficient）：不得生成可执行击球区；levels.buyZone / buyLine.zone 置 null，文字注明“仅参考区间”。
+- 你只负责：解释主透镜与辅助透镜、写数量关系表（scenarios.cross）、风险/看多看空、证伪与跟踪指标；不要改 caps/status。
+
 ## 方法论（五步，不可跳）
 1. 选锚：成熟价值 PE/股息率；成长 PE/PS/终局反推（按成功率折回）；景气周期 低PS/PB/吨利润；困境反转 净资产折扣；资源股 NAV/股息率/中枢利润；平台混合 必须 SOTP；高负债分两类口径：有息负债为主的制造业用 真实PE=(市值+有息负债−现金)/利润；地产/含大额合同负债（如万科）用 (市值+总负债−货币资金−合同负债)/利润；贸易/建筑/供应链等纯经营负债为主不得用含债PE（按 PB/净现金口径）。
 2. 建假设：每个输入标注依据，区分事实与猜测；只用底座数据、公司公告与公开事实，禁止凭记忆编数字；数据不足写进 gaps。
 3. 算区间：bear/base/bull 三情景，main 填数字、逐行列式推导写入 cross；bear=已兑现趋势线性外推，base=最可能，bull=成长兑现（默认概率20-30%）；终局反推须按成功率折回（**例外：用户提示词出现【终局反推·利润量级情景法】时，按该指令执行：三档=悲观/中性/乐观，base=中性情景，不做概率折回，本条让位**）；"利润兑现×泡沫倍数"双重乐观不得入主情景（利润量级情景法按用户指令的三档情景执行）。区间宽度须与不确定性匹配：稳定公司 high/low 一般不超 2x，宽度≥4x 必须在 scenarios.cross 或 gaps 说明原因，不得机械按 ±50% 扩宽。
-4. 分价格状态（按作者折扣）：midPoint = 基准情景合理价 = baseCap/总股本；watchLine = midPoint（偏低区上限）；buyZone = midPoint×0.7（周期/高负债/产能/事件/成长/高不确定）或 ×0.9（分红稳定/银行/平台混合/通用稳健），且 buyZone≥fairLow；四档=击球区/偏低区/偏贵区/极端定价；边界 fairLow<=buyZone<=watchLine<=midPoint<=fairHigh。
+4. 分价格状态（按作者折扣）：midPoint = 基准情景合理价 = baseCap/总股本；watchLine = midPoint（偏低区上限）；可执行买点 buyZone = midPoint×0.7（案例北汽0.7；赛力斯0.68–0.7；无案例买点/非可靠结果不生成），且 buyZone≥fairLow；四档=击球区/偏低区/偏贵区/极端定价；边界 fairLow<=buyZone<=watchLine<=midPoint<=fairHigh。非可执行（reference_only/终局/insufficient）时 buyZone 为空并标注仅参考。
 5. 跟踪验证：量/价/利三类硬数据触发器≥2条，能在下一季报或定期报告直接验证。
 
 ## 作者核心纪律（雷雨季节语料，优先于通用框架）
@@ -264,7 +271,7 @@ def _extract_ref_sections(filename: str, max_chars: int = 1500) -> str:
 
 def _load_author_case_doc(company_class: str, max_chars: int = 3000,
                           playbook_id: str = "") -> str:
-    """按分类/Playbook 加载作者案例 few-shot（c1-c8 + author-worked-cases 对应行）。"""
+    """按 Playbook 加载作者案例（以 author_cases.json 的可执行案例为主，c 文档只作参考）。"""
     mapping = {
         "C1_cycle_price": "c1-cycle-price.md",
         "C2_high_debt": "c2-high-debt.md",
@@ -276,15 +283,25 @@ def _load_author_case_doc(company_class: str, max_chars: int = 3000,
         "C8_bank": "c8-bank.md",
     }
     parts = []
-    fname = mapping.get(company_class)
-    if fname:
-        path = Path(__file__).parent / "references" / "author-cases" / fname
+    # 可执行案例（准则）：直接来自 author_cases.json，按 Playbook 精准匹配
+    if playbook_id:
         try:
-            text = path.read_text(encoding="utf-8")
-            parts.append(f"## 作者方法论案例（{company_class} 分类的实证依据，遵循其中的纪律）\n{text[:max_chars]}")
+            from .case_library import load_cases
+            rows = []
+            for c in load_cases(include_supplementary=True):
+                if playbook_id in c.expected_playbooks or playbook_id in c.method_families \
+                        or any(playbook_id.split("_")[0] in x for x in c.expected_playbooks):
+                    line = f"- {c.name}({c.code}) {c.year}：{c.author_case}"
+                    if c.buy_rule:
+                        line += f"；买点：{c.buy_rule}"
+                    if c.discrepancy_notes:
+                        line += "；口径冲突：" + "；".join(c.discrepancy_notes[:2])
+                    rows.append(line[:700])
+            if rows:
+                parts.append("## 作者实际案例（唯一准则；冲突时按案例）\n" + "\n".join(rows[:5])[:max_chars])
         except Exception:
             pass
-    # 2026-12-29：真正加载 author-worked-cases 中与当前 Playbook 对应的案例行
+    # 作者案例原文表格行（仅作佐证；截断，不替代上面结构化案例）
     if playbook_id:
         try:
             from .playbooks import get_playbook
@@ -302,13 +319,22 @@ def _load_author_case_doc(company_class: str, max_chars: int = 3000,
                     if line.startswith("|") and any(k in line for k in keys):
                         rows.append(line[:420])
                 if rows:
-                    parts.append("## 作者案例库对应行（做的为准；标注语料行号）\n" + "\n".join(rows[:6])[:1600])
+                    parts.append("## 作者案例库原文对应行（佐证）\n" + "\n".join(rows[:5])[:1400])
+        except Exception:
+            pass
+    # c 文档仅作参考（明确标注：与案例冲突时按案例）
+    fname = mapping.get(company_class)
+    if fname:
+        path = Path(__file__).parent / "references" / "author-cases" / fname
+        try:
+            text = path.read_text(encoding="utf-8")
+            parts.append(f"## 参考原则（{company_class}，仅参考；与作者案例/Recipe冲突时按案例/Recipe）\n{text[:1200]}")
         except Exception:
             pass
     return "\n\n".join(parts)
 
 
-def build_analysis_user_prompt(code: str, data_context: str, web_context: str = "", peers_context: str = "", reference_supplement: str = "", method_directives: str = "", company_class: str = "", playbook_id: str = "") -> str:
+def build_analysis_user_prompt(code: str, data_context: str, web_context: str = "", peers_context: str = "", reference_supplement: str = "", method_directives: str = "", company_class: str = "", playbook_id: str = "", recipe=None) -> str:
     """构建阶段1的用户提示词（深度分析 + JSON 输出）
 
     Args:
@@ -335,6 +361,26 @@ def build_analysis_user_prompt(code: str, data_context: str, web_context: str = 
         case_doc = _load_author_case_doc(company_class, playbook_id=playbook_id)
         if case_doc:
             parts.append(f"\n{case_doc}\n")
+
+    if recipe is not None:
+        try:
+            rs = recipe.summary() if hasattr(recipe, "summary") else {}
+            lines = ["## 本次确定性 Recipe（程序按作者案例计算；caps/status 为权威，不可修改）",
+                     f"- Playbook: {rs.get('playbook')}；status={rs.get('status')}；"
+                     f"actionableBuy={rs.get('actionableBuy')}（false 时不得给可执行 buyZone）",
+                     f"- caps: {rs.get('caps') or '无（信息不足/不参与，不得硬拍）'}"]
+            for st in (rs.get("formulaSteps") or [])[:8]:
+                lines.append(f"- 公式/证据：{st}")
+            for lens in (rs.get("lenses") or [])[:5]:
+                lines.append(f"- 辅助透镜[{lens.get('id')}] {lens.get('label')}：caps={lens.get('caps')}；"
+                             f"steps={'；'.join((lens.get('steps') or [])[:2])}")
+            if rs.get("gaps"):
+                lines.append("- gaps：" + "；".join(rs.get("gaps")[:8]))
+            lines.append("- 输出约束：scenarios caps 必须等于上面 Recipe caps；scenarios.cross 第一条写主透镜，"
+                         "其余写辅助透镜数量关系表；不要改 status/买点。")
+            parts.append("\n" + "\n".join(lines) + "\n")
+        except Exception:
+            pass
 
     if reference_supplement:
         parts.append(f"\n{reference_supplement}\n")

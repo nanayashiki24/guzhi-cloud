@@ -44,7 +44,9 @@ _CLASS_GUIDE = """分类枚举（company_class）：
 _ROUTER_SYSTEM = (
     "你是 A 股估值方法论路由员。根据用户给出的公司资料（行业、同花顺看点、主营、财务底座、规则引擎建议），"
     "判断这家公司应走哪套估值方法论。只输出一个 JSON 对象，不要任何解释文字，字段："
-    '{"company_class": "枚举值之一", "terminal_growth": false, "secondary_classes": [], "rationale": "≤120字，点名行业/看点/财务事实"}'
+    '{"company_class": "枚举值之一", "playbook": "候选方法族之一或留空", "terminal_growth": false, '
+    '"secondary_classes": [], "rationale": "≤120字，点名行业/看点/财务事实"}。'
+    "必须在规则引擎给出的候选范围内选择；作者 worked cases 是准则，原则/语录只作参考。"
 )
 
 
@@ -116,11 +118,15 @@ def _build_user_prompt(raw: dict, rule_cls: dict, pa: dict) -> str:
         f"最新累计({inc0.get('period')})：营收 {inc0.get('revenue')} 亿（同比 {inc0.get('revenue_yoy')}%）归母 {inc0.get('net_profit')} 亿（同比 {inc0.get('net_profit_yoy')}%）扣非 {inc0.get('deduct_profit')} 亿 毛利率 {inc0.get('gross_margin')}%",
         f"资产负债表：资产负债率 {b0.get('debt_ratio')}% 归母净资产 {b0.get('parent_equity')} 亿",
         f"主营构成：{seg_txt}",
-        f"规则引擎建议：{rule_cls.get('company_class')}（{rule_cls.get('evidence', '')[:80]}）；利润锚失效={pa.get('broken')} {('；'.join(pa.get('reasons') or []))[:80]}",
+        f"规则引擎建议：{rule_cls.get('company_class')}（{rule_cls.get('evidence', '')[:80]}）；"
+        f"建议方法族={rule_cls.get('playbook', '')}；利润锚失效={pa.get('broken')} {('；'.join(pa.get('reasons') or []))[:80]}",
         "",
         _CLASS_GUIDE,
         "",
-        "请独立判断（可以不同意规则引擎建议），只输出 JSON。",
+        "可选方法族：CYCLE_UNIT / CYCLE_PROFIT / CYCLE_PB / CASH_DIVIDEND(DIVIDEND_BOND) / "
+        "CAPACITY_UNIT / GROWTH_VOLUME / GROWTH_ANCHOR / GROWTH_TERMINAL / HIGH_DEBT_EV(HIGH_DEBT) / "
+        "CONTRACT_MFG / REVERSE_PE / SOTP / EVENT_TARGET / ASSET_FLOOR / BANK_PB / GENERAL / INSUFFICIENT。",
+        "请独立判断（可以不同意规则引擎建议，但必须符合公司事实与作者案例口径），只输出 JSON。",
     ]
     return "\n".join(lines)
 
@@ -163,7 +169,13 @@ def route_by_llm(llm, raw_data: dict, rule_cls: dict | None = None, profile=None
             rules = list((m.get("terminal_growth") or {}).get("rules") or []) + rules
         sec = [str(s) for s in (out.get("secondary_classes") or []) if str(s) in VALID_CLASSES and str(s) != choice][:2]
         try:
-            from .playbooks import playbook_for_class, select_playbook
+            from .playbooks import playbook_for_class, select_playbook, get_playbook, all_playbooks
+            if profile is None:
+                try:
+                    from .data_profile import build_profile
+                    profile = build_profile(raw_data)
+                except Exception:
+                    profile = None
             _tmp = {
                 "company_class": choice, "terminal_growth": terminal,
                 "capital_intensive": bool(rule_cls.get("capital_intensive")),
@@ -172,6 +184,15 @@ def route_by_llm(llm, raw_data: dict, rule_cls: dict | None = None, profile=None
                 "GROWTH_TERMINAL" if terminal else
                 ("CAPITAL_INTENSIVE_PB" if (choice == "C7_growth_endgame" and rule_cls.get("capital_intensive"))
                  else playbook_for_class(choice)))
+            # LLM 给出的 playbook 只有在注册表存在、且属于允许枚举时才采用；
+            # 与规则画像冲突时仍以 select_playbook 为准（避免自由落 GENERAL/ASSET_FLOOR）。
+            llm_pb = str(out.get("playbook") or "").strip().upper()
+            if llm_pb in all_playbooks() and llm_pb != "GENERAL" and not (terminal and llm_pb != "GROWTH_TERMINAL"):
+                # 仅当规则选择为 INSUFFICIENT/GENERAL 或同一 legacy_class 时，允许 LLM 在候选里微调
+                cur = get_playbook(playbook)
+                chosen = get_playbook(llm_pb)
+                if chosen and cur and (playbook in ("GENERAL", "INSUFFICIENT") or chosen.legacy_class == cur.legacy_class):
+                    playbook = llm_pb
         except Exception:
             playbook = "GENERAL"
         return {

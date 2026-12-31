@@ -253,15 +253,20 @@ class Validator:
     def __init__(self, method_class: str | None = None):
         """method_class: 方法路由分类（C1-C7），触发分类专属数值校验"""
         self._method_class = method_class
+        self._recipe = None
+        self._profile = None
 
     def validate_json(self, obj: dict, code: str, raw_data: dict | None = None,
-                      recipe=None) -> ValidationResult:
+                      recipe=None, profile=None) -> ValidationResult:
         """校验从 LLM 返回的 JSON 对象
 
         执行完整的四重校验（不含文件语法检查，因为此时是内存对象）。
+        recipe 为确定性 Recipe（caps/status 权威）；profile 可选，用于输入来源校验。
         """
         code = normalize_code(code)
         result = ValidationResult(code=code)
+        self._recipe = recipe
+        self._profile = profile
 
         # 记录名称
         if obj.get("name"):
@@ -357,8 +362,9 @@ class Validator:
         # 12. 数值一致性（方法论路由规则，2026-08-22 新增）
         self._check_numeric_consistency(obj, result, getattr(self, "_method_class", None))
 
-        # 13. Recipe 一致性（2026-12-29 重构）：确定性 Recipe 的 caps 是权威锚，LLM 不得改回旧值
+        # 13. Recipe / Case-First 一致性（2026-12-31）：caps/状态/宽度/买点/证据来源
         self._check_recipe_consistency(obj, result, recipe)
+        self._check_case_first_rules(obj, result, recipe)
 
         return result
 
@@ -366,19 +372,66 @@ class Validator:
     def _check_recipe_consistency(obj: dict, result: ValidationResult, recipe) -> None:
         try:
             caps = getattr(recipe, "scenario_caps", None) if recipe is not None else None
-            if not isinstance(caps, dict):
-                return
+            status = getattr(recipe, "status", None) if recipe is not None else None
+            summary = obj.get("valuationRecipe") if isinstance(obj.get("valuationRecipe"), dict) else None
+            if recipe is None and summary:
+                caps = summary.get("caps") if isinstance(summary.get("caps"), dict) else None
+                status = summary.get("status")
+            if isinstance(caps, dict):
+                sc = obj.get("scenarios") if isinstance(obj.get("scenarios"), dict) else {}
+                for key in ("bearCap", "baseCap", "bullCap"):
+                    want = caps.get(key)
+                    got = sc.get(key)
+                    if isinstance(want, (int, float)) and want > 0:
+                        if not isinstance(got, (int, float)):
+                            result.add_error(f"scenarios.{key} 缺失（Recipe 要求 {want:.2f}）")
+                        elif abs(got - want) / max(abs(want), 1.0) > 0.02:
+                            result.add_error(
+                                f"scenarios.{key}={got} 与确定性 Recipe caps={want:.2f} 不一致"
+                                "（Recipe 为权威锚，LLM 不得改回）")
+            # 状态与 Recipe 单一源
+            if status and obj.get("valuationStatus") and obj.get("valuationStatus") != status:
+                result.add_error(
+                    f"valuationStatus={obj.get('valuationStatus')} 与 Recipe status={status} 不一致")
+            # 非可执行买点不得出现可执行 buyZone
+            if recipe is not None and getattr(recipe, "actionable_buy", True) is False:
+                lv = obj.get("levels") if isinstance(obj.get("levels"), dict) else {}
+                bl = obj.get("buyLine") if isinstance(obj.get("buyLine"), dict) else {}
+                if lv.get("buyZone") is not None or bl.get("zone") is not None:
+                    result.add_error("reference_only/insufficient/终局情景不得生成可执行 buyZone")
+        except Exception:
+            pass
+
+    def _check_case_first_rules(self, obj: dict, result: ValidationResult, recipe) -> None:
+        """Case-First 硬约束：区间宽度、状态语义、终局上限、案例方法 cap 边界。"""
+        try:
             sc = obj.get("scenarios") if isinstance(obj.get("scenarios"), dict) else {}
-            for key in ("bearCap", "baseCap", "bullCap"):
-                want = caps.get(key)
-                got = sc.get(key)
-                if isinstance(want, (int, float)) and want > 0:
-                    if not isinstance(got, (int, float)):
-                        result.add_error(f"scenarios.{key} 缺失（Recipe 要求 {want:.2f}）")
-                    elif abs(got - want) / max(abs(want), 1.0) > 0.02:
-                        result.add_error(
-                            f"scenarios.{key}={got} 与确定性 Recipe caps={want:.2f} 不一致"
-                            "（Recipe 为权威锚，LLM 不得改回）")
+            bear, base, bull = sc.get("bearCap"), sc.get("baseCap"), sc.get("bullCap")
+            nums = [bear, base, bull]
+            status = getattr(recipe, "status", None) if recipe is not None else obj.get("valuationStatus")
+            pid = getattr(recipe, "playbook_id", None) if recipe is not None else obj.get("playbook")
+            if all(isinstance(x, (int, float)) and x > 0 for x in nums):
+                if not (bear <= base <= bull):
+                    result.add_error(f"scenarios caps 顺序错误: {bear}/{base}/{bull}")
+                width = bull / bear if bear > 0 else 0
+                if status == "reliable" and width > 3.05:
+                    result.add_error(f"reliable 区间宽度 {width:.1f}x > 3x（{bear}/{base}/{bull}），应降低不确定性或降级")
+                if width > 6.05:
+                    result.add_error(f"区间宽度 {width:.1f}x > 6x（{bear}/{base}/{bull}），超过硬上限")
+                if pid == "GROWTH_TERMINAL" and base > 0:
+                    # 终局 PE 50-80：以利润不直接可得，检查 base 不高于 bull、状态 reference_only
+                    if status not in ("reference_only", "insufficient_anchor"):
+                        result.add_error("终局型必须 reference_only/insufficient_anchor，不得标 reliable")
+            if status == "insufficient_anchor":
+                # 允许无 caps；若给了 caps 也不得生成可执行买点
+                lv = obj.get("levels") if isinstance(obj.get("levels"), dict) else {}
+                if lv.get("buyZone") is not None:
+                    result.add_error("insufficient_anchor 不得有 buyZone")
+            # 输入来源可追溯检查：Recipe evidence_used 中每个证据必须有 source
+            if recipe is not None:
+                for ev in (getattr(recipe, "evidence_used", None) or []):
+                    if ev.get("origin") == "evidence" and not ev.get("source"):
+                        result.add_error(f"证据输入 {ev.get('key')} 缺少来源（source）")
         except Exception:
             pass
 
@@ -613,6 +666,9 @@ class Validator:
                             f"fairRange.{fr_key}={frv}元 与 {cap_key}={cap:.0f}亿/总股本{shares:.2f}亿股="
                             f"{implied:.0f}元 不一致（偏差>20%）——股价区间必须由市值除以总股本得出")
 
+        # Case-First：信息不足/不参与（无确定性 caps）时只保留契约结构，不套旧利润锚/PB 硬规则
+        if getattr(self, "_recipe", None) is not None and getattr(self._recipe, "status", None) == "insufficient_anchor":
+            return
         # 作者买点体系：midPoint/watchLine 应等于 baseCap/股本；buyZone 应接近基准价×0.7/0.9
         base_cap = sc.get("baseCap")
         mid = obj.get("midPoint")
@@ -630,10 +686,8 @@ class Validator:
                 result.add_warning(
                     f"watchLine={watch} 与 midPoint={mid} 偏离>10%（作者体系偏低区上沿=基准合理价）")
             if isinstance(buy, (int, float)) and buy > 0:
-                high_unc = method_class in ("C1_cycle_price", "C2_high_debt",
-                                            "C3_capacity_driven", "C5_event_catalyst",
-                                            "C7_growth_endgame")
-                disc = 0.7 if high_unc else 0.9
+                # Case-First：案例买点纪律统一 0.7（赛力斯案例 0.68-0.7；北汽 0.7）
+                disc = 0.7
                 exp_buy = mid * disc
                 if abs(buy - exp_buy) / max(exp_buy, 0.01) > 0.08:
                     result.add_warning(
@@ -670,11 +724,13 @@ class Validator:
                             f"银行类（C8）bear 情景隐含 PB={implied_bear_pb:.2f} > 0.5"
                             f"（资产质量恶化情景应给 0.3-0.5PB，参考破净腰斩案例）")
         if method_class == "C1_cycle_price" and cross:
+            pb_id = getattr(self, "_recipe", None).playbook_id if getattr(self, "_recipe", None) is not None else obj.get("playbook")
             first_name = str(cross[0].get("name", "")) if isinstance(cross[0], dict) else ""
-            if "PE" in first_name.upper() and "PB" not in first_name.upper() and "含债" not in first_name:
+            # 作者天齐/中远海特案例明确用利润×周期PE（CYCLE_PROFIT）；只有 PB/量价主锚时才禁 PE 首锚
+            if pb_id != "CYCLE_PROFIT" and "PE" in first_name.upper() and "PB" not in first_name.upper() and "含债" not in first_name:
                 result.add_error(
                     "周期价格型公司（C1）主锚不得为PE（利润是价格函数无意义），"
-                    "第一验证路径应为 PB×历史分位 或 单箱/头均经济性")
+                    "第一验证路径应为 PB×历史分位 或 单箱/头均经济性（CYCLE_PROFIT 周期利润锚除外）")
         if method_class == "C6_sotp_mixed":
             for e in c6_pb_floor_errors(obj):
                 result.add_error(e)
@@ -759,6 +815,36 @@ class Validator:
         buy_zone = num(levels.get("buyZone")) if levels.get("buyZone") is not None else num(buy.get("zone"))
         watch_line = num(levels.get("watchLine")) if levels.get("watchLine") is not None else num(buy.get("watch"))
         mid_point = num(levels.get("midPoint")) if levels.get("midPoint") is not None else (num(mid) if mid is not None else None)
+
+        non_actionable = (levels.get("actionable") is False or buy.get("actionable") is False
+                          or obj.get("actionableBuy") is False)
+        if non_actionable:
+            if fair_low is None or fair_high is None or watch_line is None:
+                result.add_error(f"参考区间缺少 fairLow/fairHigh/watchLine: {fair_low}/{fair_high}/{watch_line}")
+                return
+            if not (fair_low <= watch_line <= fair_high):
+                result.add_error(f"参考区间顺序错误: {fair_low}<={watch_line}<={fair_high}")
+            if levels.get("buyZone") is not None or buy.get("zone") is not None:
+                result.add_error("非可执行买点（reference/terminal/insufficient）不得有 buyZone/zone")
+            # 参考区间只校验 fairRange/levels 一致与分区标签，不要求击球区数值
+            def _eq0(a, b):
+                if a is None or b is None:
+                    return True
+                return abs(a - b) < 1e-6
+            if not _eq0(num(levels.get("fairLow")), num(fair.get("low"))):
+                result.add_error("levels.fairLow != fairRange.low")
+            if not _eq0(num(levels.get("fairHigh")), num(fair.get("high"))):
+                result.add_error("levels.fairHigh != fairRange.high")
+            if not _eq0(num(levels.get("watchLine")), num(buy.get("watch"))):
+                result.add_error("levels.watchLine != buyLine.watch")
+            zones0 = obj.get("zones", [])
+            if not isinstance(zones0, list) or len(zones0) < 4:
+                result.add_error("zones 缺失或不足 4 个")
+            else:
+                for i, z in enumerate(zones0):
+                    if not isinstance(z, dict) or z.get("label") not in VALID_ZONE_LABELS:
+                        result.add_error(f"zones[{i}] 标签无效")
+            return
 
         # 边界值都必须存在
         vals = [fair_low, buy_zone, watch_line, fair_high]

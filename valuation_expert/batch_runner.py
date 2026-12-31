@@ -103,6 +103,9 @@ def apply_author_buy_levels(data: dict, company_class: str = "", buy_discount: f
         sc = data.get("scenarios") if isinstance(data.get("scenarios"), dict) else {}
         fr = data.get("fairRange") if isinstance(data.get("fairRange"), dict) else {}
         lv = data.get("levels") if isinstance(data.get("levels"), dict) else {}
+        bl0 = data.get("buyLine") if isinstance(data.get("buyLine"), dict) else {}
+        if lv.get("actionable") is False or bl0.get("actionable") is False:
+            return ["仅参考区间/不生成可执行击球区（不套用买点）"]
         lo, hi = fr.get("low"), fr.get("high")
         base_cap = sc.get("baseCap")
         if not (isinstance(shares, (int, float)) and shares > 0
@@ -185,6 +188,52 @@ def _catalyst_notes_for(config, code: str) -> str:
     if not isinstance(notes, dict):
         return ""
     return str(notes.get(code) or notes.get("_default") or "").strip()
+
+
+def _ensure_insufficient_structure(data: dict, raw_data: dict) -> None:
+    """信息不足/不参与（无确定性 caps）时，补全页面/契约要求的占位结构。
+
+    注意：caps/fairRange 只是现价占位，明确标注不构成估值；actionableBuy=False、buyZone=None。
+    """
+    if not isinstance(data, dict):
+        return
+    q = (raw_data or {}).get("quote") or {}
+    snap = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
+    price = q.get("price") if isinstance(q.get("price"), (int, float)) and q.get("price") > 0 else snap.get("price")
+    mcap = q.get("market_cap") if isinstance(q.get("market_cap"), (int, float)) and q.get("market_cap") > 0 else snap.get("marketCap")
+    shares = q.get("total_shares") or data.get("shares")
+    if not shares and isinstance(price, (int, float)) and price > 0 and isinstance(mcap, (int, float)):
+        shares = round(mcap / price, 4)
+    if isinstance(mcap, (int, float)) and mcap > 0:
+        data["shares"] = data.get("shares") or shares
+        sc = data.get("scenarios") if isinstance(data.get("scenarios"), dict) else {}
+        # 信息不足/不参与：统一占位表，不保留 LLM 自造情景（避免 0/非数字被预校正放大）
+        sc["main"] = [{"name": "信息不足/不参与（仅列现价，不作估值）", "bear": round(mcap, 2),
+                       "base": round(mcap, 2), "bull": round(mcap, 2), "total": True}]
+        sc["cross"] = [{"name": "信息不足/不参与：缺可验证锚，不硬拍目标价",
+                        "bear": round(mcap, 2), "base": round(mcap, 2), "bull": round(mcap, 2)}]
+        sc["bearCap"], sc["baseCap"], sc["bullCap"] = round(mcap, 2), round(mcap, 2), round(mcap, 2)
+        sc["anchor_note"] = "信息不足/不参与：caps 为现价市值占位，不构成估值"
+        data["scenarios"] = sc
+    if isinstance(price, (int, float)) and price > 0:
+        data["midPoint"] = price
+        data["fairRange"] = {"low": price, "high": price,
+                             "lowCap": round(mcap, 2) if isinstance(mcap, (int, float)) else None,
+                             "highCap": round(mcap, 2) if isinstance(mcap, (int, float)) else None,
+                             "text": f"{price} 元（仅现价占位，不构成估值）",
+                             "capText": "信息不足/不参与"}
+        data["levels"] = {"fairLow": price, "fairHigh": price, "buyZone": None, "watchLine": price,
+                          "midPoint": price, "actionable": False,
+                          "note": "信息不足/不参与，不生成可执行击球区"}
+        data["buyLine"] = {"zone": None, "watch": price, "text": "不生成可执行击球区（信息不足/不参与）",
+                           "watchText": "仅参考现价", "actionable": False}
+        data["zones"] = [
+            {"label": "击球区", "min": 0, "max": price, "conclusion": "信息不足/不参与，不构成击球区", "weighing": "缺可验证锚"},
+            {"label": "偏低区", "min": price, "max": price, "conclusion": "不参与", "weighing": "仅现价占位"},
+            {"label": "偏贵区", "min": price, "max": price, "conclusion": "不参与", "weighing": "仅现价占位"},
+            {"label": "极端定价", "min": price, "max": 9999, "conclusion": "不参与", "weighing": "仅现价占位"},
+        ]
+        data["actionableBuy"] = False
 
 
 def compute_valuation_status(data: dict, classification: dict | None = None,
@@ -337,7 +386,7 @@ class ValuationEngine:
             # 且最终仍由确定性矫正兜底——纯浪费。这里提前按单调链夹逼修正，
             # 语义保持（buyZone 不得低于 fairLow，midPoint 不得低于 watchLine）。
             lv0 = data.get("levels")
-            if isinstance(lv0, dict):
+            if isinstance(lv0, dict) and lv0.get("actionable") is not False:
                 try:
                     lo0 = float(lv0.get("fairLow") or 0)
                     hi0 = float(lv0.get("fairHigh") or 0)
@@ -395,6 +444,9 @@ class ValuationEngine:
                     total_row[key] = ssum
                     notes.append("total." + key + " " + str(cur) + "->" + str(ssum) + "(=分部之和)")
             for cap_key, row_key in (("bearCap", "bear"), ("baseCap", "base"), ("bullCap", "bull")):
+                if preserve_caps:
+                    # Recipe/锚 caps 是唯一权威；preserve_caps 时不得用 total 行反推覆盖 caps
+                    continue
                 tv = total_row.get(row_key)
                 if isinstance(tv, (int, float)):
                     cv = sc.get(cap_key)
@@ -558,7 +610,7 @@ class ValuationEngine:
                 if drift and plausible:
                     # 原区间偏差>5%：重排 levels/zones（随后 apply_author_buy_levels 按作者买点再对齐）
                     lv = data.get("levels")
-                    if isinstance(lv, dict):
+                    if isinstance(lv, dict) and lv.get("actionable") is not False:
                         span = new_high - new_low
                         lv["fairLow"], lv["fairHigh"] = new_low, new_high
                         buy_z = round(new_low + span * 0.30, 2)
@@ -767,6 +819,17 @@ class ValuationEngine:
                             _semsg = "search supplement failed"
                         logger.warning(f"[{code}] 联网搜索补充失败（跳过，按无搜索继续）: {_semsg}")
 
+        # 搜索证据回来后的有限升级：例 CYCLE_PROFIT/CYCLE_PB + 可验证量价 → CYCLE_UNIT
+        if _evidence_bundle is not None and classification.get("playbook"):
+            try:
+                from .playbooks import reselect_after_evidence
+                _new_pb = reselect_after_evidence(profile, classification.get("playbook"), _evidence_bundle)
+                if _new_pb and _new_pb != classification.get("playbook"):
+                    logger.info(f"[{code}] 证据后 Playbook 升级: {classification.get('playbook')} → {_new_pb}")
+                    classification["playbook"] = _new_pb
+            except Exception as _rse:  # noqa: BLE001
+                logger.debug(f"[{code}] 证据后 Playbook 重选失败: {_rse}")
+
         # C1 周期价格型：程序化 PB 锚（历史估值分位 + 10年利润中枢），减少 LLM 情景漂移
         cycle_anchors = {}
         if company_class == "C1_cycle_price":
@@ -836,7 +899,8 @@ class ValuationEngine:
                 logger.info(f"[{code}] Recipe: {_recipe.playbook_id} status={_recipe.status} "
                             f"caps={( _recipe.scenario_caps or {}).get('bearCap')}/"
                             f"{( _recipe.scenario_caps or {}).get('baseCap')}/"
-                            f"{( _recipe.scenario_caps or {}).get('bullCap')}")
+                            f"{( _recipe.scenario_caps or {}).get('bullCap')} "
+                            f"lenses={[x.id for x in _recipe.lenses]}")
         except Exception as _re:  # noqa: BLE001
             logger.debug(f"[{code}] Recipe 构建失败（降级旧流程）: {_re}")
             _recipe = None
@@ -856,7 +920,7 @@ class ValuationEngine:
         user_prompt = build_analysis_user_prompt(
             code, data_context, web_context, peers_context, reference_supplement,
             method_directives=method_directives, company_class=company_class,
-            playbook_id=(classification.get("playbook") or ""),
+            playbook_id=(classification.get("playbook") or ""), recipe=_recipe,
         )
         if cache_bust:
             # cg2api 有 60s 文本响应缓存；JSON 解析失败后的串行重试必须带唯一标识，
@@ -894,6 +958,11 @@ class ValuationEngine:
             # 分部加总与 total 精确一致本质是要求模型做算术，必然出错；
             # 修复轮只是让它再算一遍，属纯返工。程序算准则一次通过。
             if valuation_data is not None:
+                if _recipe is not None and not _recipe.actionable_buy and not _recipe.scenario_caps:
+                    try:
+                        _ensure_insufficient_structure(valuation_data, raw_data)
+                    except Exception as _ise:  # noqa: BLE001
+                        logger.debug(f"[{code}] 信息不足占位结构补全失败: {_ise}")
                 if classification.get("terminal_growth"):
                     # 标记终局反推模式：validator 豁免成长锚 PE 上限与利润锚失效的 PB 下沿，状态固定 reference_only
                     valuation_data["valuationMode"] = "terminal_growth"
@@ -953,7 +1022,20 @@ class ValuationEngine:
                                     logger.info(f"[{code}] GENERAL盈利地板: " + "; ".join(_an[:1]))
                     except Exception as e:  # noqa: BLE001
                         logger.debug(f"[{code}] GENERAL盈利地板应用失败: {e}")
-                _preserve_caps = bool(cycle_anchors or growth_anchors or heavy_asset_anchors or _recipe_caps_applied or _pf_applied)
+                if _recipe is not None and not _recipe.actionable_buy:
+                    # 无确定性 caps / 仅参考 / 终局 / 信息不足：强制禁用可执行买点（LLM 可能自己给了 buyZone）
+                    lv_na = valuation_data.get("levels") if isinstance(valuation_data.get("levels"), dict) else {}
+                    bl_na = valuation_data.get("buyLine") if isinstance(valuation_data.get("buyLine"), dict) else {}
+                    lv_na["actionable"] = False
+                    lv_na["buyZone"] = None
+                    bl_na["actionable"] = False
+                    bl_na["zone"] = None
+                    bl_na["text"] = "不生成可执行击球区（仅参考区间）"
+                    valuation_data["levels"] = lv_na
+                    valuation_data["buyLine"] = bl_na
+                    valuation_data["actionableBuy"] = False
+                _preserve_caps = bool(cycle_anchors or growth_anchors or heavy_asset_anchors or _recipe_caps_applied or _pf_applied
+                                      or (_recipe is not None and not _recipe.actionable_buy))
                 _autofix = self._prevalidate_fix(valuation_data, code, preserve_caps=_preserve_caps)
                 if _autofix:
                     logger.info(f"[{code}] 预校正: " + "; ".join(_autofix[:3]))
@@ -996,7 +1078,7 @@ class ValuationEngine:
                 if changed:
                     logger.info(f"[{code}] 确定性矫正: {'; '.join(fixlog[:4])}")
                     validator = Validator(method_class=company_class or None)
-                    result = validator.validate_json(valuation_data, code)
+                    result = validator.validate_json(valuation_data, code, raw_data=raw_data, recipe=_recipe)
                     if result.ok:
                         logger.info(f"[{code}] 确定性矫正后校验通过 ✓（LLM 排序违规已数学修正）")
                         errors = []
@@ -1054,10 +1136,19 @@ class ValuationEngine:
         except Exception as e:  # noqa: BLE001
             logger.debug(f"[{code}] 市赚率诊断计算失败: {e}")
         try:
-            _st = compute_valuation_status(valuation_data, classification, raw_data)
-            valuation_data["valuationStatus"] = _st["level"]
-            if _st["reasons"]:
-                valuation_data["valuationStatusReasons"] = _st["reasons"]
+            if _recipe is not None and getattr(_recipe, "status", None):
+                # Case-First：状态直接取 Recipe 的唯一判定，避免两套 status 分裂
+                valuation_data["valuationStatus"] = _recipe.status
+                _reasons = list(_recipe.gaps or [])[:6]
+                if _reasons:
+                    valuation_data["valuationStatusReasons"] = _reasons
+                if not getattr(_recipe, "actionable_buy", True):
+                    valuation_data["actionableBuy"] = False
+            else:
+                _st = compute_valuation_status(valuation_data, classification, raw_data)
+                valuation_data["valuationStatus"] = _st["level"]
+                if _st["reasons"]:
+                    valuation_data["valuationStatusReasons"] = _st["reasons"]
         except Exception as e:  # noqa: BLE001
             logger.debug(f"[{code}] 估值可信度状态计算失败: {e}")
         # 2026-11-08 产出层数据缺失保护：行情拿不到时，快照价/市值/PB 会是 0
@@ -1102,12 +1193,23 @@ class ValuationEngine:
         if company_class:
             valuation_data["companyClass"] = company_class
         if classification.get("playbook"):
-            valuation_data["playbook"] = classification.get("playbook")
+            valuation_data["playbook"] = (_recipe.playbook_id if _recipe is not None else classification.get("playbook"))
         if classification.get("terminal_growth"):
             valuation_data["terminalGrowth"] = True
         if _recipe is not None:
             try:
                 valuation_data["valuationRecipe"] = _recipe.summary()
+                valuation_data["evidenceUsed"] = _recipe.evidence_used
+                if _recipe.gaps:
+                    valuation_data["dataGaps"] = _recipe.gaps[:20]
+                valuation_data["actionableBuy"] = bool(_recipe.actionable_buy)
+                try:
+                    from .playbooks import get_playbook
+                    _pb_obj = get_playbook(_recipe.playbook_id)
+                    if _pb_obj:
+                        valuation_data["methodFamily"] = _pb_obj.method_family or _pb_obj.id
+                except Exception:
+                    pass
             except Exception:
                 pass
         self.output.write_data_js(code, valuation_data)

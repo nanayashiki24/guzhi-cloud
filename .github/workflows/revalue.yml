@@ -82,6 +82,13 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - name: 恢复搜索缓存（research 结果跨 shard 复用）
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: output/cache/search
+          key: guzhi-search-${{ github.run_id }}-s${{ matrix.shard }}
+          restore-keys: |
+            guzhi-search-
       - name: shard 预检（LLM 最小请求）
         id: preflight
         timeout-minutes: 4
@@ -145,6 +152,12 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           GUZHI_API_PREFIX: ${{ secrets.GUZHI_API_PREFIX }}
         run: python scripts/publish_live.py --once --watch output --site "$RUNNER_TEMP/site"
+      - name: 保存搜索缓存（research 结果跨 shard 复用）
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: output/cache/search
+          key: guzhi-search-${{ github.run_id }}-s${{ matrix.shard }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

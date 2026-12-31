@@ -166,6 +166,9 @@ class SearchPlan:
         return [q.field for q in self.questions if q.priority == "critical"]
 
 
+EVIDENCE_SCHEMA_VERSION = 4
+
+
 @dataclass
 class EvidenceItem:
     field: str
@@ -179,6 +182,15 @@ class EvidenceItem:
     formula: str = ""
     raw_quote: str = ""
     confidence: float = 0.5
+    # v2：数值/期间/来源/质量可追溯字段
+    value_num: Optional[float] = None
+    unit_canonical: str = ""
+    period_start: str = ""
+    period_end: str = ""
+    source_tier: str = ""
+    evidence_id: str = ""
+    quality_reason: str = ""
+    values: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -230,7 +242,12 @@ def build_evidence_plan(profile, classification: Optional[dict] = None,
     pb = get_playbook(playbook_id) or get_playbook("GENERAL")
     questions: list[SearchQuestion] = []
     seen = set()
-    raw_qs = _PB_QUESTIONS.get(pb.id) or _PB_QUESTIONS["GENERAL"]
+    raw_qs = list(_PB_QUESTIONS.get(pb.id) or _PB_QUESTIONS["GENERAL"])
+    # 统一问题源：playbook.required_inputs 是唯一必需清单；_PB_QUESTIONS 只提供问题文案。
+    known_fields = {x[0] for x in raw_qs}
+    for fid in (pb.required_inputs if pb else ()):
+        if fid.startswith("op.") and fid not in known_fields:
+            raw_qs.append((fid, f"请检索 {fid} 对应的公开数值、期间与来源", "normal", "", "", True))
     derived_fields = getattr(profile, "available_fields", set()) if profile is not None else set()
 
     # 底座缺口 → 追加问题
@@ -262,8 +279,8 @@ def build_evidence_plan(profile, classification: Optional[dict] = None,
     for field_id, question, prio, derive, unit, proxy in raw_qs:
         if field_id in seen:
             continue
-        # 底座已有该字段且非缺口时跳过（例如 C4 有 dividend 记录则只补分红总额/政策）
-        if field_id in derived_fields and field_id not in ("op.dividend_total",):
+        # 底座已有该字段且非缺口时跳过；op.* 永远需要搜索（或由 InputResolver 的证据缓存跳过）
+        if field_id in derived_fields and not field_id.startswith("op.") and field_id not in ("op.dividend_total",):
             continue
         questions.append(SearchQuestion(field=field_id, question=question, priority=prio,
                                         derive_formula=derive, unit=unit, allow_proxy=proxy))
@@ -313,8 +330,17 @@ def build_evidence_plan(profile, classification: Optional[dict] = None,
 
 
 # ---------------------------------------------------------------------------
-# 结构化抽取
+# 结构化抽取（v2：数值/范围/单位/期间/来源/质量可追溯）
 # ---------------------------------------------------------------------------
+_UNIT_PATTERN = (
+    r"(万元/P/年|万元/P/半年|万元/P/月|万元/P|元/P/年|元/P/半年|元/P/月|元/P|"
+    r"元/公斤|元/头|元/吨|元/Wh|元/辆|万元/辆|"
+    r"亿元|万元|万P|GW|GWh|万头|万TEU|万辆|亿|万|"
+    r"P|辆|吨|倍|元|%|家|个|台)"
+)
+_PERCENT_FIELDS = {"op.net_margin", "op.utilization", "op.penetration", "op.share", "op.yield_10y"}
+
+
 def _guess_quality(line: str) -> str:
     if any(k in line for k in ("推算", "代理", "估算", "测算")):
         return "derived"
@@ -322,27 +348,203 @@ def _guess_quality(line: str) -> str:
         return "rumor"
     if any(k in line for k in ("机构预测", "一致预期", "预计", "预测", "研报", "机构")):
         return "estimate"
-    if any(k in line for k in ("公告", "年报", "半年报", "季报", "互易", "官方", "披露", "公司表示")):
+    if any(k in line for k in ("公告", "年报", "半年报", "季报", "官方", "披露", "公司表示", "官网")):
         return "official"
     return "media"
 
 
-def _extract_value_unit(rest: str) -> tuple[Any, str]:
-    m = re.search(r"[-+]?\d[\d,]*(?:\.\d+)?\s*(?:%|亿元|亿|万元|万|元/公斤|元/头|元/吨|元/Wh|万元/P|万P|P|GW|GWh|万头|万TEU|倍|元)?", rest)
-    if not m:
-        return None, ""
-    raw = m.group(0).strip()
-    num = re.sub(r"[^\d.\-+]", "", raw.replace(",", ""))
+def _norm_num(text: str):
+    s = str(text or "").replace(",", "").replace("−", "-")
+    if not s:
+        return None
     try:
-        val = float(num) if "." in num else int(num)
+        f = float(s)
+        return int(f) if f.is_integer() and "." not in s else f
     except ValueError:
-        val = raw
-    unit = raw[len(num):].strip() if isinstance(val, (int, float)) else ""
-    return val, unit
+        return None
+
+
+def _canonical_unit(unit: str) -> str:
+    u = str(unit or "").strip()
+    return {"亿": "亿元", "万": "万", "元": "元", "%": "%", "倍": "倍"}.get(u, u)
+
+
+def _parse_quantity(rest: str, field: str = "") -> dict:
+    """解析数量/区间/单位：支持 38,000万P、3.34万元/P/年、2025年60-65亿、−1.2亿。
+
+    - 跳过日期/年份（2026-06-30、2026H1、2026年）里的数字
+    - 按字段期望单位挑选最合适的数字（如 op.unit_profit 选 0.589万元/P 而不是毛利率 36.48%）
+    - 支持 /年、/半年、/月 后缀（换算在 InputResolver/Recipe 中按口径处理）
+    """
+    s = str(rest or "").replace("−", "-").replace("，", ",")
+    pat = re.compile(
+        rf"([-+]?\d[\d,]*(?:\.\d+)?)\s*(?:(?:~|～|—|至)\s*([-+]?\d[\d,]*(?:\.\d+)?))?\s*{_UNIT_PATTERN}?"
+    )
+    candidates = []
+    for m in pat.finditer(s):
+        raw = m.group(0).strip()
+        low_s = m.group(1)
+        # 跳过日期/年份/H1/Q1 等期间数字
+        start, end = m.start(1), m.end(1)
+        tail = s[end:end + 3]
+        before = s[max(0, start - 1):start]
+        looks_year = bool(re.fullmatch(r"20\d{2}|19\d{2}", low_s.replace(",", "")))
+        if looks_year and (re.match(r"\s*[-/年HhQq月]", s[start + len(low_s):]) or before in ("", "（", "(")):
+            continue
+        if re.match(r"\s*[-/]\s*\d", s[end:end + 4]) and looks_year:
+            continue
+        low = _norm_num(low_s)
+        if low is None:
+            continue
+        high = _norm_num(m.group(2)) if m.group(2) else None
+        unit = str(m.group(3) or "").strip()
+        # 补 /年 /半年 /月 后缀（单位正则已含，但防止残留）
+        after = s[m.end():m.end() + 4]
+        if unit and not re.search(r"/(年|半年|月|季)$", unit):
+            sm = re.match(r"/(年|半年|月|季)", after)
+            if sm and ("/" in unit or unit in ("万元", "元", "亿元")):
+                unit += "/" + sm.group(1)
+        score = 0.0
+        if unit:
+            score += 1.0
+        if field in _PERCENT_FIELDS:
+            if "%" in unit:
+                score += 5.0
+        elif field in ("op.capacity",):
+            if any(k in unit for k in ("P", "GW")):
+                score += 4.0
+        elif field == "op.unit_profit":
+            if "万元/P" in unit or "元/P" in unit:
+                score += 5.0
+            elif "万元" in unit or "亿元" in unit:
+                score += 1.0
+        elif field == "op.volume":
+            if any(k in unit for k in ("万头", "万吨", "万TEU", "万辆", "万P", "GW", "辆", "吨", "台")):
+                score += 4.0
+        elif field in ("op.unit_price", "op.unit_cost"):
+            if any(k in unit for k in ("元/公斤", "元/吨", "元/Wh", "元/辆", "万元/辆", "万元/P", "元/P")):
+                score += 4.0
+        elif field == "op.event_target":
+            if "亿元" in unit or "亿" in unit:
+                score += 4.0
+        if high is not None:
+            score += 0.5
+        # 名称/日期里的“2026”等单位不对且无明确单位，分数低
+        candidates.append((score, -m.start(), low, high, unit, raw))
+    if not candidates:
+        return {"value": None, "value_num": None, "unit": "", "unit_canonical": "", "values": []}
+    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    score, _neg, low, high, unit, raw = candidates[0]
+    if high is not None:
+        value = f"{low}~{high}"
+        value_num = (float(low) + float(high)) / 2.0
+        vals = [{"value": low, "unit": unit}, {"value": high, "unit": unit}]
+    else:
+        value = low
+        value_num = float(low)
+        vals = [{"value": low, "unit": unit}]
+    return {
+        "value": value, "value_num": value_num, "unit": unit,
+        "unit_canonical": _canonical_unit(unit), "values": vals,
+        "raw_value": raw,
+    }
+
+
+def _parse_period(text: str) -> tuple[str, str, str]:
+    s = str(text or "")
+    m = re.search(r"(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})", s)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        p = f"{y:04d}-{mo:02d}-{d:02d}"
+        return p, p, p
+    m = re.search(r"(20\d{2})\s*年?\s*(?:Q([1-4])|第?([一二三四])季度|上半年|H1|半年报|中报)", s)
+    if m:
+        y = m.group(1)
+        q = m.group(2)
+        cn = m.group(3)
+        if q:
+            return f"{y}Q{q}", f"{y}-{(int(q)-1)*3+1:02d}-01", f"{y}-{int(q)*3:02d}-28"
+        if cn or "上半年" in m.group(0) or "H1" in m.group(0) or "半年" in m.group(0):
+            return f"{y}H1", f"{y}-01-01", f"{y}-06-30"
+    m = re.search(r"(20\d{2})\s*年?(?:年度|年报|全年)?", s)
+    if m:
+        return m.group(1), f"{m.group(1)}-01-01", f"{m.group(1)}-12-31"
+    m = re.search(r"(20\d{2})", s)
+    if m:
+        return m.group(1), f"{m.group(1)}-01-01", f"{m.group(1)}-12-31"
+    return "", "", ""
+
+
+def _parse_source_and_formula(rest: str) -> dict:
+    parts = [p.strip() for p in re.split(r"[|｜]", str(rest or ""))]
+    quality_tag = ""
+    if len(parts) >= 2 and any(k in parts[-1] for k in ("事实", "推算", "传闻", "预测", "代理", "公告")):
+        quality_tag = parts[-1]
+        pipes = parts[:-1]
+    else:
+        pipes = parts
+    source_title = ""
+    source_url = ""
+    formula_bits = []
+    if len(pipes) >= 2:
+        fallback_source = ""
+        strong_source = ""
+        for p in pipes[1:]:
+            if not p:
+                continue
+            if any(k in p for k in ("推算", "代理", "算式", "测算", "估算")):
+                formula_bits.append(p)
+            elif not re.fullmatch(r"(事实|传闻|预测|公告)", p):
+                if fallback_source == "":
+                    fallback_source = p[:120]
+                if (re.search(r"https?://|www\.", p) or
+                        any(k in p for k in ("公告", "年报", "半年报", "季报", "官网", "证券", "新闻", "研报",
+                                             "时报", "财经", "媒体", "机构", "数据", "统计", "公司", "来源", "披露"))):
+                    if strong_source == "":
+                        strong_source = p[:120]
+        source_title = strong_source or fallback_source
+        # 来源段里附带网址
+        for p in pipes:
+            um = re.search(r"https?://\S+", p)
+            if um:
+                source_url = um.group(0).rstrip("。，,;；")[:300]
+                break
+    if not source_title:
+        sm = re.search(r"(?:来源[:：]?\s*)([^|,，;；]{2,100})", str(rest or ""))
+        if sm:
+            source_title = sm.group(1).strip()[:120]
+    if pipes:
+        first = pipes[0]
+        fm = re.search(r"[（(]?\s*(?:推算|测算|估算)[:：]?\s*([^）)|]+)", first)
+        if fm:
+            formula_bits.append(fm.group(0).strip())
+        # 括号内含算式也视作推算
+        pm = re.search(r"[（(]([^）)]*[×÷*/][^）)]*)[）)]", first)
+        if pm and pm.group(1) not in " ".join(formula_bits):
+            formula_bits.append(pm.group(1).strip())
+    formula = "；".join(dict.fromkeys(b for b in formula_bits if b))[:200]
+    q = _guess_quality(rest)
+    if quality_tag:
+        if "推算" in quality_tag or "代理" in quality_tag:
+            q = "derived" if "推算" in quality_tag or "代理" in quality_tag else q
+        elif "传闻" in quality_tag:
+            q = "rumor"
+        elif "预测" in quality_tag:
+            q = "estimate"
+        elif "公告" in quality_tag or "事实" in quality_tag:
+            q = "official" if "公告" in quality_tag or "年报" in source_title or "半年报" in source_title else "media"
+    if q == "media" and any(k in source_title for k in ("公告", "年报", "半年报", "季报", "官网", "公司", "披露")):
+        q = "official"
+    tier = {"official": "official", "derived": "derived", "estimate": "estimate",
+            "media": "media", "rumor": "weak"}.get(q, "unknown")
+    return {
+        "source_title": source_title, "source_url": source_url, "formula": formula,
+        "quality": q, "quality_reason": quality_tag or q, "source_tier": tier,
+    }
 
 
 def extract_evidence(text: str, plan: SearchPlan) -> tuple[list[EvidenceItem], list[str]]:
-    """从 research 纯文本抽取 EvidenceItem；按字段标签/关键词映射，保留 raw_quote。"""
+    """从 research 纯文本抽取 EvidenceItem；保留多期/多来源，质量分级，数值可进 Recipe。"""
     items: list[EvidenceItem] = []
     unanswered: list[str] = []
     lines = [re.sub(r"^\s*[-*•\d.)]+\s*", "", l).strip() for l in str(text or "").splitlines()]
@@ -361,48 +563,67 @@ def extract_evidence(text: str, plan: SearchPlan) -> tuple[list[EvidenceItem], l
                     fld = q.field
                     break
             if fld is None:
-                # 允许 research 使用中文标签；模糊匹配
                 for q in plan.questions:
                     key = q.question[:6]
                     if key and key in cand:
                         fld = q.field
                         break
-        if "未查到" in line:
-            # 对应字段若存在则记 unanswered
+        if not fld:
+            continue
+        qty = _parse_quantity(rest, fld)
+        if "未查到" in line and qty["value"] is None:
             if fld and fld not in unanswered:
                 unanswered.append(fld)
             continue
-        if not fld:
-            continue
-        val, unit = _extract_value_unit(rest)
-        src = ""
-        sm = re.search(r"(?:来源[:：]?\s*|\|\s*)([^|]{2,80})", rest)
-        if sm:
-            src = sm.group(1).strip()[:80]
-        formula = ""
-        if any(k in rest for k in ("推算", "代理", "÷", "/")):
-            formula = rest[:160]
+        # 单位口径归一：/半年 → 年化 ×2；/月 → 年化 ×12（仅用于 op.unit_profit）
+        if fld == "op.unit_profit" and qty["value_num"] is not None:
+            u = str(qty["unit"] or "")
+            if "/半年" in u:
+                qty["value_num"] = round(qty["value_num"] * 2.0, 4)
+                qty["value"] = qty["value_num"]
+                qty["unit"] = u.replace("/半年", "/年")
+                qty["unit_canonical"] = _canonical_unit(qty["unit"])
+            elif "/月" in u and "/年" not in u:
+                qty["value_num"] = round(qty["value_num"] * 12.0, 4)
+                qty["value"] = qty["value_num"]
+                qty["unit"] = u.replace("/月", "/年")
+                qty["unit_canonical"] = _canonical_unit(qty["unit"])
+        period, p_start, p_end = _parse_period(rest)
+        meta = _parse_source_and_formula(rest)
+        val = qty["value"]
+        if val is None:
+            val = rest[:160]
+        unit = qty["unit"] or (field_by_label[fld].unit if fld in field_by_label else "")
+        quality = meta["quality"]
+        conf = {"official": 0.85, "derived": 0.65, "estimate": 0.55, "media": 0.45, "rumor": 0.25}.get(quality, 0.4)
         items.append(EvidenceItem(
-            field=fld, label=field_by_label[fld].question[:40] if fld in field_by_label else fld,
-            value=val if val is not None else rest[:160], unit=unit or (field_by_label[fld].unit if fld in field_by_label else ""),
-            period="", source_title=src, quality=_guess_quality(rest), formula=formula,
-            raw_quote=line[:300], confidence=0.8 if _guess_quality(rest) == "official" else 0.55,
+            field=fld,
+            label=field_by_label[fld].question[:40] if fld in field_by_label else fld,
+            value=val, unit=unit or (field_by_label[fld].unit if fld in field_by_label else ""),
+            period=period, source_title=meta["source_title"], source_url=meta["source_url"],
+            quality=quality, formula=meta["formula"], raw_quote=line[:300], confidence=conf,
+            value_num=qty["value_num"], unit_canonical=qty["unit_canonical"] or _canonical_unit(unit),
+            period_start=p_start, period_end=p_end, source_tier=meta["source_tier"],
+            quality_reason=meta["quality_reason"], values=qty["values"],
         ))
-    # 2026-12-29：按字段去重（official>derived=estimate>media>rumor；同质量取首条），上限 14 条，
-    # 防止 research 同一大段重复行被匹配成同一字段 20+ 条噪声。
+    # 按 (field, period) 去重：保留质量最高者；同字段多期保留（后续 resolver 取最新）
     rank = {"official": 5, "derived": 4, "estimate": 3, "media": 2, "rumor": 1, "unknown": 0}
-    best: dict[str, EvidenceItem] = {}
+    best: dict[tuple, EvidenceItem] = {}
     for it in items:
-        cur = best.get(it.field)
+        key = (it.field, it.period or "")
+        cur = best.get(key)
         if cur is None or (rank.get(it.quality, 0), it.confidence) > (rank.get(cur.quality, 0), cur.confidence):
-            best[it.field] = it
-    items = list(best.values())[:14]
-    # 对 critical 字段未出现的记录 unanswered
-    got = {it.field for it in items}
+            best[key] = it
+    ordered = sorted(best.values(), key=lambda x: (-rank.get(x.quality, 0), x.field, x.period))[:24]
+    # 同字段多期时保留最新期在前
+    ordered.sort(key=lambda x: (x.field, x.period), reverse=False)
+    for i, it in enumerate(ordered, 1):
+        it.evidence_id = f"E{i}"
+    got = {it.field for it in ordered}
     for q in plan.questions:
         if q.priority == "critical" and q.field not in got and q.field not in unanswered:
             unanswered.append(q.field)
-    return items, unanswered
+    return ordered, unanswered
 
 
 def render_evidence_context(bundle: EvidenceBundle) -> str:
@@ -416,10 +637,21 @@ def render_evidence_context(bundle: EvidenceBundle) -> str:
         lines.append("【结构化证据】")
         for it in bundle.items:
             val = it.value if it.value is not None else it.raw_quote
-            lines.append(f"- [{it.field}] {val} {it.unit} | {it.quality} | {it.source_title} | {it.raw_quote[:160]}")
+            extra = []
+            if getattr(it, "period", ""):
+                extra.append(f"期间={it.period}")
+            if getattr(it, "formula", ""):
+                extra.append(f"算式={it.formula}")
+            if getattr(it, "source_url", ""):
+                extra.append(f"链接={it.source_url}")
+            lines.append(
+                f"- [{getattr(it, 'evidence_id', '') or 'E'}] {it.field}: {val} {it.unit or it.unit_canonical} "
+                f"| 质量={it.quality} | 来源={it.source_title or '未注明'} | {'；'.join(extra) or '无算式'}"
+            )
     if bundle.unanswered:
         lines.append("【未查到/待核实】" + ", ".join(bundle.unanswered))
-    if bundle.cleaned_text:
+    # 结构化证据优先；仅在没有抽取到结构化条目时附原文，避免重复占 token
+    if bundle.cleaned_text and not bundle.items:
         lines.append("【检索原文摘要】")
         lines.append(bundle.cleaned_text)
     return "\n".join(lines)
@@ -487,8 +719,11 @@ def collect_evidence(config, raw_data: dict, classification: Optional[dict] = No
     if cf and cf.exists():
         try:
             obj = json.loads(cf.read_text(encoding="utf-8"))
-            if time.time() - float(obj.get("_ts") or 0) < 24 * 3600:
-                items = [EvidenceItem(**x) for x in obj.get("items") or []]
+            if (obj.get("_schema") == EVIDENCE_SCHEMA_VERSION
+                    and time.time() - float(obj.get("_ts") or 0) < 24 * 3600):
+                allowed = {f.name for f in dataclasses.fields(EvidenceItem)}
+                items = [EvidenceItem(**{k: v for k, v in x.items() if k in allowed})
+                         for x in obj.get("items") or [] if isinstance(x, dict)]
                 return EvidenceBundle(
                     plan=plan, items=items, unanswered=list(obj.get("unanswered") or []),
                     cleaned_text=obj.get("cleaned") or "", raw_text=obj.get("raw") or "",
@@ -514,11 +749,34 @@ def collect_evidence(config, raw_data: dict, classification: Optional[dict] = No
             break
         logger.warning(f"[evidence] research 返回过短（{len(cleaned)} 字符，方案 {plan.playbook_id}），重试一次")
     items, unanswered = extract_evidence(cleaned, plan)
+    # 定向补查（最多 1 次）：当关键字段全部缺失（或完全没抽到结构化证据）时，
+    # 仅针对缺失 critical 字段再查一次；有部分关键证据则不重复消耗 research 额度。
+    crit = list(plan.critical_fields)
+    missing_crit = [f for f in crit if f not in {it.field for it in items}]
+    if (crit and len(missing_crit) == len(crit)) and (not items or len(missing_crit) >= max(1, len(crit))):
+        try:
+            prompt2 = (
+                query + "\n\n上次检索没有返回以下关键字段："
+                + "、".join(missing_crit)
+                + "。请只补查这些字段，按 [字段名] 值（单位/期间）| 来源 | 事实/推算 的格式逐条返回；仍查不到写未查到。"
+            )
+            raw2, model2, elapsed2 = _call_research(config, prompt2)
+            cleaned2 = clean_research_text(raw2, max_chars=max_chars)
+            if cleaned2:
+                cleaned = cleaned + "\n" + cleaned2
+                raw = raw + "\n" + raw2
+                elapsed = max(elapsed, elapsed2)
+                model = model2 or model
+                items, unanswered = extract_evidence(cleaned, plan)
+                logger.info(f"[evidence] 关键字段补查完成（缺 {len(missing_crit)} 个 → 证据 {len(items)} 条）")
+        except Exception as _fe:  # noqa: BLE001
+            logger.warning(f"[evidence] 关键字段补查失败（保留首轮结果）: {type(_fe).__name__}")
     bundle = EvidenceBundle(plan=plan, items=items, unanswered=unanswered, cleaned_text=cleaned,
                             raw_text=raw, model=model, elapsed_s=round(elapsed, 1), cached=False, query=query)
     if cf:
         try:
             cf.write_text(json.dumps({
+                "_schema": EVIDENCE_SCHEMA_VERSION,
                 "_ts": time.time(), "model": model, "raw": raw, "cleaned": cleaned,
                 "items": [dataclasses.asdict(it) for it in items], "unanswered": unanswered,
             }, ensure_ascii=False), encoding="utf-8")

@@ -24,9 +24,11 @@ _STRATEGIC_GROWTH_KW = (
     "AI芯片", "AI 芯片", "智能芯片", "算力", "半导体", "先进封装", "晶圆", "创新药", "国产替代",
 )
 _CYCLE_KW = ("航运", "海运", "养殖", "生猪", "饲养", "有色", "煤炭", "石油", "钢铁",
-             "化工", "化纤", "造纸", "玻璃", "水泥", "港口")
-_CAPACITY_KW = ("电池", "锂电", "光伏", "元件", "电子化学", "储能", "PCB", "算力", "IT服务")
+             "化工", "化纤", "造纸", "玻璃", "水泥", "港口", "锂", "稀土", "资源")
+_CAPACITY_KW = ("电池", "锂电", "光伏", "元件", "电子化学", "储能", "PCB", "印制电路板",
+                "算力", "IT服务", "面板", "半导体设备")
 _BANK_KW = ("银行", "城商行", "农商行")
+_CONTRACT_MFG_KW = ("代工", "组装", "精密制造", "消费电子", "EMS", "ODM", "电子制造", "客户集中")
 
 
 def _f(v) -> Optional[float]:
@@ -224,8 +226,41 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
     capex, fcf = _f(c0.get("capex")), _f(c0.get("fcf"))
     capex_to_rev = (capex / rev_ttm * 100.0) if (capex is not None and rev_ttm and rev_ttm > 0) else None
     ta = _f(b0.get("total_assets"))
-    fa_cip = (_f(b0.get("fixed_asset")) or 0.0) + (_f(b0.get("cip")) or 0.0)
+    fixed_asset = _f(b0.get("fixed_asset")) or 0.0
+    cip = _f(b0.get("cip")) or 0.0
+    inventory = _f(b0.get("inventory")) or 0.0
+    receivables = _f(b0.get("accounts_receivable")) or 0.0
+    fa_cip = fixed_asset + cip
     heavy_ratio = (fa_cip / ta * 100.0) if (ta and ta > 0) else None
+    hard_asset_ratio = ((fa_cip + inventory) / ta * 100.0) if (ta and ta > 0) else None
+    current_gm = None
+    for row in income[:1]:
+        current_gm = _f(row.get("gross_margin"))
+    desc_text = str(hl.get("describe") or "") + " " + " ".join(str(x) for x in _l(hl.get("industry_l3")))
+    contract_mfg_hits = [k for k in _CONTRACT_MFG_KW if k in (industry_text + " " + desc_text)]
+    contract_mfg = bool(contract_mfg_hits) and (current_gm is not None and current_gm <= 22.0)
+    contract_mfg_score = round(
+        (len(contract_mfg_hits) * 0.5)
+        + (1.0 if contract_mfg else 0.0)
+        + (0.5 if (current_gm is not None and current_gm < 15.0) else 0.0),
+        2,
+    )
+    # 资产底资格：必须有足够硬的固定资产/在建/库存，排除轻资产软件/服务/高 PB 亏损股
+    liquidation_eligible = bool(
+        hard_asset_ratio is not None and hard_asset_ratio >= 25.0
+        and (fa_cip + inventory) > 0 and not consumer
+    )
+    capacity_driven = any(k in industry_text for k in _CAPACITY_KW)
+    resource_cycle = any(k in industry_text for k in _CYCLE_KW)
+    # 同业 PE 中位数（fetch_all 不含 peers，可由调用方传入）
+    peer_pes = []
+    for p in _l(peer_data):
+        if not isinstance(p, dict):
+            continue
+        v = _f(p.get("pe_ttm") if p.get("pe_ttm") is not None else p.get("pe"))
+        if v is not None and 0 < v < 200:
+            peer_pes.append(v)
+    peer_pe_median = statistics.median(peer_pes) if peer_pes else None
 
     # 股息率/分红
     # 2026-12-30 修复：原按“近370天除息”汇总会把跨会计年度的中期+年度+下一年中期叠加
@@ -286,6 +321,15 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
     seg_sig = [s for s in segments if (_f(s.get("revenue_pct")) or 0) >= 10]
     seg_gms = [_f(s.get("gross_margin")) for s in seg_sig if _f(s.get("gross_margin")) is not None]
     seg_spread = (max(seg_gms) - min(seg_gms)) if len(seg_gms) >= 2 else None
+    seg_profit_fields = ("net_profit", "profit", "segment_profit", "operating_profit")
+    segment_profit_available = any(any(s.get(k) is not None for k in seg_profit_fields) for s in seg_sig)
+    seg_max_share = max(((_f(s.get("revenue_pct")) or 0.0) for s in seg_sig), default=None)
+    payout_ratio = None
+    if annual_dps and annual_nps:
+        # 优先用最近完整年度归母净利作分母
+        latest_np = annual_nps[0]
+        if latest_np and latest_np > 0 and shares:
+            payout_ratio = round(annual_dps * shares / latest_np * 100.0, 2)
 
     # 复用 method_routing 的公共判断（独立函数，不依赖 classify）
     try:
@@ -297,6 +341,17 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
         logger.debug(f"profile: method_routing 指标计算失败: {e}")
         pa = {"broken": False, "reasons": []}
         exp_ok, exp_ev, capital_intensive = False, "", False
+
+    # 事件线索：公告/业绩预告/新闻/stage0 中的强事件词（C5 催化型）
+    import json as _json
+    _event_blob = (
+        _json.dumps(raw.get("forecast", []), ensure_ascii=False)
+        + _json.dumps(raw.get("news", []), ensure_ascii=False)
+        + _json.dumps(raw.get("stage0_events", []), ensure_ascii=False)
+    )
+    _event_kw = ("重大资产重组", "重组", "收购", "借壳", "中标", "重大合同",
+                 "新产品", "新品发布", "获批", "投产", "量产")
+    event_hint = any(k in _event_blob for k in _event_kw)
 
     derived = {
         "price": price, "market_cap": mcap, "total_shares": shares, "pe_ttm": pe, "pb": pb,
@@ -315,12 +370,26 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
         "interest_bearing_debt": ib, "interest_bearing_ratio_raw": round(ib_ratio_raw, 3) if ib_ratio_raw is not None else None,
         "interest_bearing_ratio_eff": round(ib_ratio_eff, 3) if ib_ratio_eff is not None else None,
         "op_liab_dominant": op_liab_dominant, "is_developer": is_developer,
+        "developer_flag": is_developer,
+        "net_debt": round((ib - (_f(b0.get("monetary_funds")) or 0.0)), 2) if ib is not None else None,
+        "debt_repay_years": round(ib / np_ttm, 2) if (ib is not None and np_ttm and np_ttm > 0) else None,
+        "net_debt_to_profit": round((ib - (_f(b0.get("monetary_funds")) or 0.0)) / np_ttm, 2)
+        if (ib is not None and np_ttm and np_ttm > 0) else None,
         "minority_equity": _f(b0.get("minority_equity")), "other_equity_tool": _f(b0.get("other_equity_tool")),
+        "inventory": _f(b0.get("inventory")), "accounts_receivable": _f(b0.get("accounts_receivable")),
+        "fixed_asset": _f(b0.get("fixed_asset")), "cip": _f(b0.get("cip")),
         "ocf": _f(c0.get("ocf")), "capex": capex, "fcf": fcf, "capex_to_revenue": round(capex_to_rev, 2) if capex_to_rev is not None else None,
         "fixed_plus_cip_ratio": round(heavy_ratio, 2) if heavy_ratio is not None else None,
+        "hard_asset_ratio": round(hard_asset_ratio, 2) if hard_asset_ratio is not None else None,
+        "liquidation_eligible": liquidation_eligible,
         "dividend_yield": round(div_yield, 2) if div_yield is not None else None,
         "annual_dps": annual_dps, "annual_dividend_total": round(annual_dividend_total, 2) if annual_dividend_total else None,
-        "dividend_records": len(dividend),
+        "payout_ratio": payout_ratio, "dividend_records": len(dividend),
+        "gross_margin": round(current_gm, 2) if current_gm is not None else None,
+        "contract_mfg": contract_mfg, "contract_mfg_score": contract_mfg_score,
+        "contract_mfg_hits": contract_mfg_hits,
+        "capacity_driven": capacity_driven, "resource_cycle": resource_cycle,
+        "peer_pe_median": round(peer_pe_median, 2) if peer_pe_median is not None else None,
         "yield_10y": _f(macro.get("yield_10y")), "macro_date": macro.get("date"),
         "pb_history": {"median": _f(pb_h.get("median")), "p10": _f(pb_h.get("p10")),
                        "p90": _f(pb_h.get("p90")), "min": _f(pb_h.get("min")),
@@ -332,13 +401,24 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
         "capex_expansion": bool(exp_ok), "capex_expansion_evidence": exp_ev,
         "capital_intensive": bool(capital_intensive),
         "segment_count": len(seg_sig), "segment_gross_margin_spread": round(seg_spread, 2) if seg_spread is not None else None,
+        "segment_max_revenue_share": round(seg_max_share, 2) if seg_max_share is not None else None,
+        "segment_profit_available": bool(segment_profit_available),
         "consumer_brand": consumer, "strategic_growth": strategic,
+        "event_hint": event_hint,
         "industry_keywords_hit": {
-            "cycle": any(k in industry_text for k in _CYCLE_KW),
-            "capacity": any(k in industry_text for k in _CAPACITY_KW),
-            "bank": any(k in industry_text for k in _BANK_KW),
+            "cycle": resource_cycle,
+            "capacity": capacity_driven,
+            "bank": (("银行" in industry and "非银" not in industry and "非银行" not in industry)
+                     or any("银行" in str(x) and "非银" not in str(x) and "非银行" not in str(x)
+                            for x in _l(hl.get("industry_l3")))),
         },
         "peers": peer_data or [],
+    }
+    derived["derived_sources"] = {
+        "ttm_net_profit": "finance.ttm", "annual_net_profits": "finance.annual",
+        "parent_equity": "finance.balance[0]", "annual_dps": "dividend(按报告期年度汇总)",
+        "yield_10y": "macro.yield_10y", "pb_history": "valuation_history.pb_mrq",
+        "peer_pe_median": "peer_data", "payout_ratio": "annual_dps×shares÷最近年度归母净利",
     }
 
     def avail(fid: str, ok: bool):
@@ -363,6 +443,11 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
     avail("finance.cashflow.fcf", fcf is not None)
     avail("finance.cashflow.capex", capex is not None)
     avail("finance.balance.cip", _f(b0.get("cip")) is not None)
+    avail("finance.balance.inventory", _f(b0.get("inventory")) is not None)
+    avail("finance.balance.accounts_receivable", _f(b0.get("accounts_receivable")) is not None)
+    avail("finance.balance.fixed_asset", _f(b0.get("fixed_asset")) is not None)
+    avail("peer_pe", peer_pe_median is not None)
+    avail("segments.net_profit", segment_profit_available)
     avail("macro.yield_10y", _f(macro.get("yield_10y")) is not None)
     avail("dividend", bool(dividend))
     avail("segments", bool(segments))

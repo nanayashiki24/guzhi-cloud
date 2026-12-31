@@ -111,7 +111,8 @@ API_SCHEMA = {
     "summaryFields": [
         "code", "name", "market", "price", "marketCap", "peTTM", "pb", "divYield",
         "fairRange [low, high]", "midPoint", "buyZone", "watchLine", "zones", "zoneOfPrice",
-        "dataTimestamp", "valuationStatus", "prRatio",
+        "dataTimestamp", "valuationStatus", "valuationStatusReasons", "prRatio",
+        "playbook", "methodFamily", "actionableBuy", "valuationRecipe", "evidenceUsed",
     ],
     "zoneOrder": ["击球区", "偏低区", "偏贵区", "极端定价"],
     "zoneBoundary": "[min, max)，最后一档 [fairHigh, +∞)",

@@ -35,6 +35,7 @@ class Playbook:
     status_rule: str
     validator_rules: tuple[str, ...]
     author_cases: tuple[str, ...]
+    method_family: str = ""
 
 
 _CACHE: dict[str, Playbook] | None = None
@@ -64,6 +65,7 @@ def _load() -> dict[str, Playbook]:
                 status_rule=str(raw.get("status_rule") or ""),
                 validator_rules=tuple(str(x) for x in (raw.get("validator_rules") or [])),
                 author_cases=tuple(str(x) for x in (raw.get("author_cases") or [])),
+                method_family=str(raw.get("method_family") or pid),
             )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"playbooks.json 加载失败: {e}")
@@ -96,29 +98,100 @@ def playbook_for_class(company_class: str) -> str:
 
 
 def select_playbook(profile, classification: Optional[dict] = None) -> str:
-    """基于底座画像 + 分类结果选具体 Playbook。
+    """Case-First Playbook 选择（规则画像 + 分类结果 + 案例护栏）。
 
-    profile 可为 data_profile.StockProfile 或 None；classification 可为 method_routing/llm_router 结果。
+    优先级不是行业关键词堆叠，而是作者案例覆盖关系：
+    银行 → 地产含债 → 代工 → 事件 → 周期（按是否有正盈利/行业分）
+    → 产能/需求空间 → 成长/终局 → 分红 → SOTP → 高负债 → 兜底。
+    没有可验证锚（轻资产高 PB 亏损、无利润/硬资产）→ INSUFFICIENT，不再塞 ASSET_FLOOR。
     """
     cls = str((classification or {}).get("company_class") or "")
     terminal = bool((classification or {}).get("terminal_growth"))
     d = getattr(profile, "derived", {}) if profile is not None else {}
+    text = getattr(profile, "industry_text", "") if profile is not None else ""
     cap_int = bool((classification or {}).get("capital_intensive")) or bool(d.get("capital_intensive"))
+    mcap = d.get("market_cap") or 0
+    ttm_np = d.get("ttm_net_profit")
+    pos_avg = d.get("recent4_positive_avg")
+    kw = d.get("industry_keywords_hit") or {}
+    is_bank = bool(kw.get("bank")) or cls == "C8_bank" or ("银行" in text and "非银" not in text and "非银行" not in text)
+    shipping = any(k in text for k in ("航运", "海运", "集运", "港口", "运价"))
+    farming = any(k in text for k in ("养殖", "生猪", "饲养", "农林牧渔", "禽", "饲料"))
+    battery_ev = any(k in text for k in ("电池", "锂电", "新能源车", "动力电池", "储能"))
 
-    if terminal or (cls == "C7_growth_endgame" and terminal):
+    if is_bank or cls == "C8_bank":
+        return "BANK_PB"
+    if d.get("is_developer") or d.get("developer_flag"):
+        return "HIGH_DEBT"
+    if terminal:
         return "GROWTH_TERMINAL"
+    if d.get("contract_mfg") and cls not in ("C5_event_catalyst",):
+        # 立讯案例：代工 10-15PE，先于 C2/C7 高负债与成长叙事
+        return "CONTRACT_MFG"
+    if cls == "C5_event_catalyst":
+        return "EVENT_TARGET"
     if cls == "C1_cycle_price":
-        ttm_np = d.get("ttm_net_profit")
-        pos_avg = d.get("recent4_positive_avg")
+        if shipping:
+            return "CYCLE_PB"
+        if farming:
+            # 无单位经济证据前先给正常化盈利骨架；搜索到量价后由 reselect_after_evidence 升 CYCLE_UNIT
+            return "CYCLE_PROFIT"
+        if ttm_np is not None and ttm_np > 0:
+            return "CYCLE_PROFIT"
         if ttm_np is not None and ttm_np <= 0 and pos_avg:
             return "CYCLE_PROFIT"
-        # 有周期行业且有量价证据时由 recipe/evidence 决定是否用 CYCLE_UNIT；默认 PB 分位
         return "CYCLE_PB"
+    if cls == "C3_capacity_driven" or (
+            d.get("capacity_driven") and (d.get("capex_expansion") or cap_int)):
+        if battery_ev and mcap >= 1000:
+            return "GROWTH_VOLUME"
+        return "CAPACITY_UNIT"
     if cls == "C7_growth_endgame":
-        return "CAPITAL_INTENSIVE_PB" if cap_int else "GROWTH_ANCHOR"
-    if cls == "C0_general":
-        if d.get("profit_anchor_broken") and (d.get("parent_equity") or 0) > 0:
-            return "ASSET_FLOOR"
+        if cap_int:
+            return "CAPITAL_INTENSIVE_PB"
+        if battery_ev and mcap >= 1000:
+            return "GROWTH_VOLUME"
+        return "GROWTH_ANCHOR"
+    if cls == "C4_dividend_stable":
+        return "DIVIDEND_BOND"
+    if cls == "C6_sotp_mixed":
+        return "SOTP" if (d.get("segment_count") or 0) >= 2 else "GENERAL"
+    if cls == "C2_high_debt":
+        return "HIGH_DEBT"
+    # C0 / 未分类：按作者案例的“有数据才算，没有就不参与”
+    if d.get("consumer_brand") and (d.get("dividend_yield") or 0) >= 3:
+        return "DIVIDEND_BOND"
+    if d.get("liquidation_eligible") and d.get("profit_anchor_broken"):
+        return "ASSET_FLOOR"
+    if ttm_np is not None and ttm_np <= 0:
+        auto_growth = any(k in text for k in ("汽车", "新能源车", "智能驾驶", "华为汽车", "机器人"))
+        if mcap >= 500 and (d.get("strategic_growth") or auto_growth):
+            return "REVERSE_PE"
+        # 高 PB 轻资产亏损股：不套资产底，也不硬拍 PE/SOTP
+        if not d.get("liquidation_eligible"):
+            return "INSUFFICIENT"
+        return "ASSET_FLOOR"
+    if (d.get("segment_count") or 0) >= 2 and (d.get("segment_gross_margin_spread") or 0) >= 15:
+        return "SOTP"
+    if ttm_np is not None and ttm_np > 0:
         return "GENERAL"
-    pid = playbook_for_class(cls)
-    return pid if get_playbook(pid) else "GENERAL"
+    return "INSUFFICIENT"
+
+
+def reselect_after_evidence(profile, playbook_id: str, evidence) -> str:
+    """搜索证据回来后的有限升级：只做有案例依据的升级，不随意改主方法。"""
+    pid = str(playbook_id or "")
+    if evidence is None:
+        return pid
+    fields = set()
+    for it in getattr(evidence, "items", []) or []:
+        if getattr(it, "value", None) is not None and getattr(it, "quality", "") in ("official", "formal", "derived"):
+            fields.add(str(getattr(it, "field", "")))
+    has_unit = bool({"op.volume", "op.unit_price", "op.unit_cost"} & fields)
+    if pid in ("CYCLE_PROFIT", "CYCLE_PB") and has_unit:
+        return "CYCLE_UNIT"
+    if pid == "GENERAL" and {"op.capacity", "op.unit_price"} <= fields:
+        return "CAPACITY_UNIT"
+    if pid == "GENERAL" and {"op.profit_base"} & fields:
+        return "GROWTH_TERMINAL" if (getattr(profile, "derived", {}) or {}).get("strategic_growth") else "GENERAL"
+    return pid

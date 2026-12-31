@@ -76,6 +76,20 @@ def _parse_stock_js(path: Path) -> dict | None:
                     break
 
         fr = d.get("fairRange", {})
+        vr = d.get("valuationRecipe") if isinstance(d.get("valuationRecipe"), dict) else {}
+        recipe_compact = None
+        if vr:
+            recipe_compact = {
+                "playbook": vr.get("playbook") or d.get("playbook"),
+                "status": vr.get("status") or d.get("valuationStatus"),
+                "caps": vr.get("caps"),
+                "actionableBuy": vr.get("actionableBuy", d.get("actionableBuy")),
+                "primaryLens": (vr.get("primaryLens") or {}).get("id"),
+                "lenses": [{"id": x.get("id"), "label": x.get("label"), "caps": x.get("caps")}
+                           for x in (vr.get("lenses") or [])[:5]],
+                "formulaSteps": (vr.get("formulaSteps") or [])[:6],
+                "gaps": (vr.get("gaps") or [])[:8],
+            }
         return {
             "code": d.get("code", path.stem),
             "name": d.get("name", ""),
@@ -92,9 +106,15 @@ def _parse_stock_js(path: Path) -> dict | None:
             "zones": zones,
             "zoneOfPrice": zone_of,
             "dataTimestamp": d.get("dataTimestamp", ""),
-            "valuationStatus": d.get("valuationStatus") or "reliable",
+            "valuationStatus": d.get("valuationStatus") or vr.get("status") or "reliable",
+            "valuationStatusReasons": d.get("valuationStatusReasons") or (vr.get("gaps") or [])[:4],
             "prRatio": (d.get("earningsPower") or {}).get("prRatio")
             if isinstance(d.get("earningsPower"), dict) else None,
+            "playbook": d.get("playbook") or vr.get("playbook"),
+            "methodFamily": d.get("methodFamily"),
+            "actionableBuy": d.get("actionableBuy", True),
+            "valuationRecipe": recipe_compact,
+            "evidenceUsed": (d.get("evidenceUsed") or [])[:10],
         }
     except Exception:
         return None

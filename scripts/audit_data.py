@@ -67,7 +67,17 @@ def audit_one(o: dict) -> list:
                     issues.append("S2")
 
     ks = ("fairLow", "buyZone", "watchLine", "midPoint", "fairHigh")
-    if all(isinstance(lv.get(k), (int, float)) for k in ks):
+    _non_actionable = (lv.get("actionable") is False or o.get("actionableBuy") is False)
+    if _non_actionable:
+        ref_ks = ("fairLow", "watchLine", "midPoint", "fairHigh")
+        if all(isinstance(lv.get(k), (int, float)) for k in ref_ks):
+            if not all(lv[ref_ks[i]] <= lv[ref_ks[i + 1]] for i in range(3)):
+                issues.append("S3")
+            if lv.get("buyZone") is not None:
+                issues.append("S3")
+        else:
+            issues.append("S3")
+    elif all(isinstance(lv.get(k), (int, float)) for k in ks):
         if not all(lv[ks[i]] <= lv[ks[i + 1]] for i in range(4)):
             issues.append("S3")
     else:
@@ -153,9 +163,13 @@ def _quality_one(o: dict, issues: list) -> dict:
     p_len_mismatch = False
     if isinstance(names, list) and isinstance(pes, list) and isinstance(pbs, list):
         p_len_mismatch = not (len(names) == len(pes) == len(pbs))
+    _vr = o.get("valuationRecipe") if isinstance(o.get("valuationRecipe"), dict) else {}
     return {
         "width": width,
         "zone": zone,
+        "playbook": o.get("playbook") or _vr.get("playbook"),
+        "valuationStatus": o.get("valuationStatus"),
+        "actionableBuy": o.get("actionableBuy", True),
         "ts_bad": ts_bad,
         "timestamp_gap": any(isinstance(g, dict) and "数据日期由系统修正" in str(g.get("item", ""))
                              for g in gaps),

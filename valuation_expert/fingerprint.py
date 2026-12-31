@@ -13,7 +13,7 @@ import json
 import math
 from typing import Any
 
-_FP_VERSION = "fp1"
+_FP_VERSION = "fp2-case-first-2026-12-31"
 
 
 def _num(v: Any):

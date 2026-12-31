@@ -94,6 +94,29 @@ def is_bank_stock(raw_data: dict) -> bool:
     return False
 
 
+_CONTRACT_MFG_KW = ("代工", "组装", "精密制造", "消费电子", "EMS", "ODM", "电子制造", "客户集中")
+
+
+def _contract_mfg_flag(raw_data: dict, industry_text: str) -> bool:
+    """代工制造判定（立讯案例）：强代工/组装关键词 + 低毛利（≤22%）。"""
+    hl = _dict(raw_data.get("highlight"))
+    desc = str(hl.get("describe") or "") + " " + " ".join(str(x) for x in _list(hl.get("industry_l3")))
+    inc = [i for i in _list(_dict(raw_data.get("finance")).get("income")) if isinstance(i, dict)]
+    gm = _safe(inc[0].get("gross_margin")) if inc else None
+    return any(k in (industry_text + " " + desc) for k in _CONTRACT_MFG_KW) and gm is not None and gm <= 22.0
+
+
+def _has_event_hint(raw_data: dict) -> bool:
+    blob = (
+        json.dumps(raw_data.get("news", []), ensure_ascii=False)
+        + json.dumps(raw_data.get("forecast", []), ensure_ascii=False)
+        + json.dumps(raw_data.get("stage0_events", []), ensure_ascii=False)
+    )
+    return any(k in blob for k in (
+        "重大资产重组", "重组", "收购", "借壳", "中标", "重大合同",
+        "新产品", "新品发布", "获批", "投产", "量产"))
+
+
 def _dividend_yield(raw_data: dict, price: float | None) -> float | None:
     """估算近 12 个月股息率：优先 quote.dividend_yield，其次按分红除息日汇总。"""
     q = _dict(raw_data.get("quote"))
@@ -325,6 +348,8 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
         ib_ratio_eff = (ib / effective_liab) if (effective_liab and effective_liab > 0) else ib_ratio
         op_liab_dominant = ib_ratio_eff < 0.35
     _developer = any(k in industry_text for k in ("房地产", "地产", "园区开发"))
+    _contract_mfg = _contract_mfg_flag(raw_data, industry_text)
+    _event_signal = _has_event_hint(raw_data)
     pa = profit_anchor_status(raw_data)
     price = _safe(quote.get("price"))
     div_yield = _dividend_yield(raw_data, price)
@@ -351,13 +376,8 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     margins = [_safe(s.get("gross_margin")) for s in seg_significant if _safe(s.get("gross_margin")) is not None]
     margin_spread = (max(margins) - min(margins)) if len(margins) >= 2 else None
 
-    # 事件线索：云端没有新闻/stage0 时，用公司业绩预告/公告文本中的事件词兜底
-    news_text = json.dumps(raw_data.get("news", []), ensure_ascii=False)
-    forecast_text = json.dumps(raw_data.get("forecast", []), ensure_ascii=False)
-    # 避免用 "上市"/"发布" 这类泛词匹配到业绩预告里的“上市公司/发布公告”
-    event_kw = ("重大资产重组", "重组", "收购", "借壳", "中标", "重大合同",
-                "新产品", "新品发布", "获批", "投产", "量产")
-    event_hint = any(k in news_text for k in event_kw) or any(k in forecast_text for k in event_kw)
+    # 事件线索统一走 _has_event_hint（news/forecast/stage0 同一口径，规则与 LLM 护栏共用）
+    event_hint = _event_signal
     s0_events = [e for e in _list(raw_data.get("stage0_events")) if isinstance(e, dict)]
     s0_major = [e for e in s0_events if str(e.get("tag", "")) == "major_restructuring"]
 
@@ -378,7 +398,8 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     # 2026-12-28：半导体/集成电路/晶圆制造 不属于 C3 产能驱动（C3 五因子需要产能×单价×利用率数据，
     # 底座没有只能编 "收入等价产能指数"）；按作者 R7_6/c7 参考文档归 C7 资本密集型（重资产 PB 锚）。
     cap_kw = _kw_from(m, "C3_capacity_driven", [
-        "电池", "锂电", "光伏", "元件", "电子化学", "储能", "PCB"])
+        "电池", "锂电", "光伏", "元件", "电子化学", "储能", "PCB", "印制电路板", "算力", "IT服务"])
+    cap_kw = list(dict.fromkeys(cap_kw + ["PCB", "印制电路板", "算力", "IT服务"]))
     debt_thr = _value_from(m, "C2_high_debt", "debt_ratio", 60)
     div_thr = _value_from(m, "C4_dividend_stable", "dividend_yield", 3)
     growth_thr = _value_from(m, "C7_growth_endgame", "net_profit_yoy", 30)
@@ -394,9 +415,19 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     _c3_expanding = (any(k in industry_text for k in cap_kw)
                      and capex_expansion_evidence(raw_data)[0])
 
+    _strategic_kw = ("AI芯片", "AI 芯片", "智能芯片", "算力", "半导体", "先进封装", "晶圆", "创新药", "国产替代", "芯片")
+    _is_strategic = any(k in industry_text for k in _strategic_kw)
+
     def _check(cid: str) -> None:
         if pa["broken"] and cid in ("C2_high_debt", "C6_sotp_mixed", "C7_growth_endgame"):
-            return  # 利润锚失效（微利/亏损/极端PE）：禁用利润锚类方法（含债PE/SOTP/成长锚）
+            # 地产开发（万科/保利）的含债EV是主方法，不因利润锚失效被跳过；
+            # 战略稀缺成长（寒武纪/拓维式）允许在利润锚失效时进入 C7 终局。
+            if cid == "C2_high_debt" and _developer:
+                pass
+            elif cid == "C7_growth_endgame" and _is_strategic and pe_ttm is not None and pe_ttm > 80:
+                pass
+            else:
+                return
         if cid == "C8_bank":
             if is_bank_stock(raw_data):
                 _hit("C8_bank", f'行业「{industry}」属银行金融类')
@@ -407,6 +438,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
                     # 消费品牌（伊利）高负债/短期借款不等于偿债困境，作者按分红/稳定盈利估值；
                     # 净利爆发式增长（利通电子 +349%）的成长公司不应用含债PE压成价值股。
                     and not _consumer_brand
+                    and not _contract_mfg
                     and not (np_yoy is not None and np_yoy > 100)):
                 ev = f"资产负债率 {debt_ratio:.0f}% > {debt_thr:.0f}%"
                 if ib_ratio is not None:
@@ -431,7 +463,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
                 evs = "、".join(f"{e.get('date', '?')}{str(e.get('text', ''))[:14]}" for e in s0_major[:3])
                 _hit("C5_event_catalyst", f"stage0 池内重大事件标记: {evs}")
             elif event_hint:
-                _hit("C5_event_catalyst", "公司公告/业绩预告含事件线索（新品/重组/订单等）")
+                _hit("C5_event_catalyst", "公司公告/业绩预告/新闻含事件线索（新品/重组/订单等）")
         elif cid == "C3_capacity_driven":
             if any(k in industry_text for k in cap_kw):
                 _exp_ok, _exp_ev = capex_expansion_evidence(raw_data)
@@ -441,6 +473,8 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
             if (np_yoy is not None and np_yoy > growth_thr
                     and pe_ttm is not None and pe_ttm > pe_growth_thr):
                 _hit("C7_growth_endgame", f"利润增速 {np_yoy:.0f}% 且 PE {pe_ttm:.0f}x")
+            elif _is_strategic and pa["broken"] and pe_ttm is not None and pe_ttm > 80:
+                _hit("C7_growth_endgame", f"战略稀缺赛道且利润锚失效、PE {pe_ttm:.0f}x（终局反推候选）")
         elif cid == "C4_dividend_stable":
             # 2026-12-29 作者案例（伊利）：消费品牌股息率达标、利润小幅下滑（>-25%）仍属分红稳定型，
             # 作者用 分红额÷国债收益率 估值，不因单期利润波动被排除。
@@ -460,8 +494,22 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     for cid in priority:
         _check(str(cid))
 
+    def _select_pb(comp_cls: str, term: bool) -> str:
+        try:
+            from .data_profile import build_profile
+            from .playbooks import select_playbook
+            prof = build_profile(raw_data)
+            return select_playbook(prof, {
+                "company_class": comp_cls, "terminal_growth": term,
+                "capital_intensive": is_capital_intensive(raw_data),
+            })
+        except Exception:
+            from .playbooks import playbook_for_class
+            return playbook_for_class(comp_cls)
+
     if not candidates:
         pa_rules = list((m.get("profit_anchor_broken") or {}).get("rules") or []) if pa["broken"] else []
+        pb = _select_pb("C0_general", False)
         return {
             "company_class": "C0_general",
             "class_name": "利润锚失效（资产/收入锚）" if pa["broken"] else "通用型",
@@ -476,7 +524,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
             "profit_anchor_reasons": pa["reasons"],
             "capital_intensive": is_capital_intensive(raw_data),
             "terminal_growth": False,
-            "playbook": "ASSET_FLOOR" if pa["broken"] else "GENERAL",
+            "playbook": pb,
         }
 
     primary = candidates[0]
@@ -484,15 +532,11 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     if pa["broken"]:
         rules = list((m.get("profit_anchor_broken") or {}).get("rules") or []) + rules
 
-    # 2026-12-29（重构 Phase1）：终局模式不再只能由 LLM 路由产生。
-    # 高 PE（>80）+ 高增长（>50%）+ 战略稀缺赛道（AI芯片/算力/半导体/创新药等）直接标 terminal_growth；
-    # 普通成长仍走 GROWTH_ANCHOR；保证 LLM 路由关闭/失败时寒武纪类也不会被 20/30/40PE 锁死。
-    _strategic_kw = ("AI芯片", "AI 芯片", "智能芯片", "算力", "半导体", "先进封装", "晶圆", "创新药", "国产替代", "芯片")
-    _is_strategic = any(k in industry_text for k in _strategic_kw)
+    # Playbook 选择统一走 select_playbook（单一规则源；不再在此维护第二套分支）
     terminal_growth = bool(
         primary["id"] == "C7_growth_endgame"
         and pe_ttm is not None and pe_ttm > 80
-        and np_yoy is not None and np_yoy > 50
+        and ((np_yoy is not None and np_yoy > 50) or pa["broken"])
         and _is_strategic
     )
     if terminal_growth:
@@ -501,26 +545,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
     else:
         primary_name = primary["name"]
 
-    # Playbook 选择（单一注册表；C1 分正常化盈利/PB，C7 分成长/重资产/终局）
-    try:
-        from .playbooks import playbook_for_class
-        if primary["id"] == "C1_cycle_price":
-            _anps = [_safe(a.get("net_profit")) for a in annual
-                     if _safe(a.get("net_profit")) is not None]
-            _ttm_np = _safe(_dict(finance.get("ttm")).get("net_profit"))
-            _recent_pos = [x for x in _anps[:4] if x > 0]
-            playbook = "CYCLE_PROFIT" if (_ttm_np is not None and _ttm_np <= 0 and len(_recent_pos) >= 2) else "CYCLE_PB"
-        elif primary["id"] == "C7_growth_endgame":
-            if terminal_growth:
-                playbook = "GROWTH_TERMINAL"
-            elif is_capital_intensive(raw_data):
-                playbook = "CAPITAL_INTENSIVE_PB"
-            else:
-                playbook = "GROWTH_ANCHOR"
-        else:
-            playbook = playbook_for_class(primary["id"])
-    except Exception:
-        playbook = "GENERAL"
+    playbook = _select_pb(primary["id"], terminal_growth)
 
     return {
         "company_class": primary["id"],
@@ -587,6 +612,8 @@ def guard_class(choice: str, raw_data: dict) -> tuple[bool, str]:
                    and pe_ttm is not None and pe_ttm > _value_from(m, "C7_growth_endgame", "pe_ttm", 40))
     cap_kw = _kw_from(m, "C3_capacity_driven", [
         "电池", "锂电", "光伏", "元件", "电子化学", "储能", "PCB", "算力", "IT服务"])
+    cap_kw = list(dict.fromkeys(cap_kw + ["PCB", "印制电路板", "算力", "IT服务"]))
+    contract_mfg = _contract_mfg_flag(raw_data, industry_text)
     c3_expanding = any(k in industry_text for k in cap_kw) and capex_expansion_evidence(raw_data)[0]
     gm_extreme = bool(
         gms and gm_now is not None and len(gms) >= 4 and not consumer
@@ -605,6 +632,8 @@ def guard_class(choice: str, raw_data: dict) -> tuple[bool, str]:
     if choice == "C2_high_debt":
         if is_fin:
             return False, "金融类不走 C2"
+        if contract_mfg:
+            return False, "代工制造不走含债PE（立讯案例 10-15PE）"
         if debt is None or debt <= _value_from(m, "C2_high_debt", "debt_ratio", 60):
             return False, f"负债率 {debt} ≤60%"
         if consumer:
@@ -637,7 +666,7 @@ def guard_class(choice: str, raw_data: dict) -> tuple[bool, str]:
               and (profit_stable or (consumer and (np_yoy is None or np_yoy > -25))))
         return ok, f"股息率 {div_yield} 或利润稳定性不满足 C4"
     if choice == "C5_event_catalyst":
-        return event_hint, "无事件/公告线索"
+        return _has_event_hint(raw_data), "无事件/公告线索"
     if choice == "C6_sotp_mixed":
         thr_cnt = _value_from(m, "C6_sotp_mixed", "segments_count", 3)
         thr_sp = _value_from(m, "C6_sotp_mixed", "segment_margin_spread", 15)

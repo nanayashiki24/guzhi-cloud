@@ -67,7 +67,7 @@ def test_recipe_dividend_bond_synthetic():
     caps = rec.scenario_caps
     assert caps and caps["bearCap"] < caps["baseCap"] < caps["bullCap"]
     assert caps["bond_cap"] > caps["baseCap"]  # 低利率下类债锚极高，用利润PE上限约束base
-    assert rec.buy_discount == 0.9 and any("分红" in s for s in rec.formula_steps)
+    assert rec.buy_discount == 0.7 and any("分红" in s for s in rec.formula_steps)
 
 
 def test_recipe_cycle_profit_synthetic():

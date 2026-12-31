@@ -1,54 +1,64 @@
 {
-  "version": "playbooks.v1-2026-12-29",
-  "description": "作者案例驱动的估值 Playbook 注册表（单一规则源；legacy_class 兼容 C0-C8 输出）",
+  "version": "playbooks.v2-2026-12-31",
+  "description": "Case-First 作者案例驱动 Playbook 注册表（单一方法源；legacy_class 兼容 C0-C8 输出）",
   "playbooks": {
     "CYCLE_UNIT": {
       "name": "周期单箱/量价经济型",
       "legacy_class": "C1_cycle_price",
       "description": "周期行业且有可用的产量/单价/成本或单箱经济数据；作者牧原/中远海控案例的数量关系方法",
       "required_inputs": [
+        "op.volume",
+        "op.unit_price",
+        "op.unit_cost",
+        "op.head_value",
         "valuation_history.pb_mrq",
-        "finance.balance.parent_equity",
-        "finance.annual.net_profit"
+        "finance.balance.parent_equity"
       ],
       "search_fields": "近1-2年产量/销量/出栏量/运输量、当前价与近5年价格区间/中周期均价、单位成本/完全成本、单箱收入/成本、头均市值/吨利",
       "derive": "用 (中周期均价−单位成本)×产量 或 单箱收入×箱量×周转率 推中周期利润；必须写算式/期间/来源并标推算/代理",
-      "formula": "数量关系表情景市值 + PB 历史分位交叉验证",
-      "scenario_rule": "bear/base/bull 由经营量与PB锚交叉；顶部惯性允许±50%宽情景",
+      "formula": "出栏/销量×头均市值 OR (单价−完全成本)×销量×0.9→利润×PE；PB历史分位交叉验证",
+      "scenario_rule": "有可验证量价/头均输入时：量价/头均直接算三情景；无证据则不得假算，降级 insufficient/PB交叉",
       "buy_discount": 0.7,
-      "status_rule": "有PB/数量证据为reliable，证据不足为reference_only",
+      "status_rule": "量价或头均证据充分→reliable；缺口/代理类推算→reference_only；关键输入缺失→insufficient_anchor",
       "validator_rules": [
+        "c1_unit_quantity_table",
         "c1_cycle_first_cross_pb"
       ],
       "author_cases": [
         "中远海控2021",
         "牧原2023"
-      ]
+      ],
+      "method_family": "CYCLE_UNIT"
     },
     "CYCLE_PROFIT": {
       "name": "周期正常化盈利型（亏损周期）",
       "legacy_class": "C1_cycle_price",
       "description": "周期行业TTM亏损但近4个完整年度至少2年盈利；使用中周期正常化盈利×周期PE，并以PB破净锚兜底",
       "required_inputs": [
+        "finance.ttm.net_profit",
         "finance.annual.net_profit",
         "finance.balance.parent_equity",
+        "op.volume",
+        "op.unit_price",
+        "op.unit_cost",
         "valuation_history.pb_mrq"
       ],
       "search_fields": "近1-2年产量/销量/出栏量、中周期均价/近5年价格区间、单位成本/完全成本、头均市值或单吨利润",
       "derive": "用 (中周期均价−单位成本)×产量 或 产量×头均市值 推算中周期利润；显式标靠猜/推算，不冒充公司指引",
-      "formula": "正常化盈利(近4年正盈利均值)×8/10/12倍周期PE 与 PB破净锚取较高值（上限3×PB）；总量价表进cross",
-      "scenario_rule": "bear/base/bull=最近4年正盈利均值×8/10/12PE 与PB锚取较高值；证据数量表情景只作cross/敏感性",
+      "formula": "正常化盈利（近4年正盈利均值或证据利润）×周期PE（8/10/12；案例天齐10、海特5-10）；PB只做交叉",
+      "scenario_rule": "盈利周期股按当前/正常化利润×周期PE；证据量价表可作主情景，PB交叉不覆盖利润锚",
       "buy_discount": 0.7,
-      "status_rule": "TTM亏损→reference_only",
+      "status_rule": "TTM亏损/正常化情景→reference_only；有正盈利且有正常化证据→reliable（仍受证据质量约束）",
       "validator_rules": [
-        "c1_cycle_first_cross_pb",
+        "c1_profit_pe_cross",
         "profit_anchor_bounds"
       ],
       "author_cases": [
         "牧原2023",
         "新五丰2023",
         "天齐锂业"
-      ]
+      ],
+      "method_family": "CYCLE_PROFIT"
     },
     "CYCLE_PB": {
       "name": "周期PB历史分位型",
@@ -57,12 +67,13 @@
       "required_inputs": [
         "valuation_history.pb_mrq",
         "finance.balance.parent_equity",
-        "finance.annual.net_profit"
+        "finance.ttm.net_profit",
+        "op.volume"
       ],
       "search_fields": "近1-2年产量/销量、现货/期货价格区间、单位成本、行业库存/供需/运价",
       "derive": "用公开价格/成本/产量推算情景利润并标靠猜；PB×净资产为主锚",
-      "formula": "PB历史分位×归母净资产；利润/单箱经济性交叉",
-      "scenario_rule": "高景气base低于历史中位PB；TTM亏损时PB破净兜底；盈利期可加10PE参考",
+      "formula": "(上年净资产+当年利润)×2-3PB 或 PB历史分位×归母净资产；单箱/量价经济性交叉",
+      "scenario_rule": "高景气/周期恢复用资产+利润PB；低景气用PB历史分位；利润锚只做交叉",
       "buy_discount": 0.7,
       "status_rule": "历史样本不足或TTM亏损且无正盈利→reference_only",
       "validator_rules": [
@@ -71,7 +82,8 @@
       "author_cases": [
         "中远海控2021",
         "中远海特"
-      ]
+      ],
+      "method_family": "CYCLE_PB"
     },
     "HIGH_DEBT": {
       "name": "高负债含债PE型",
@@ -86,43 +98,49 @@
       ],
       "search_fields": "有息负债结构/到期、货币资金与受限资金、合同负债、经营现金流、归母净利",
       "derive": "按 (市值+总负债−货币现金−合同负债)÷归母净利 与 有息负债口径分别复核真实PE、负债消化年数",
-      "formula": "(总市值+总负债−货币资金−合同负债)÷归母净利润；负债消化年数",
-      "scenario_rule": "含债PE不得低于表面PE的合理倍数；TTM盈利公司bullCap≥0.5×归母净资产、baseCap≥3×TTM净利",
+      "formula": "(市值+有息负债−现金)÷归母净利=真实PE；有息负债÷利润=偿债年数；地产开发强制主校验",
+      "scenario_rule": "以真实EV/偿债年数定 caps；不得因利润锚失效跳过地产；代工/消费品牌/成长不被本类吞掉",
       "buy_discount": 0.7,
-      "status_rule": "ROE(TTM)<25%→reference_only",
+      "status_rule": "ROE(TTM)<25%或不满足主透镜输入→reference_only；地产开发优先主透镜",
       "validator_rules": [
         "c2_contains_debt_pe",
+        "c2_ev_caps",
         "c2_profit_floor"
       ],
       "author_cases": [
         "万科2024",
         "格力对照"
-      ]
+      ],
+      "method_family": "HIGH_DEBT_EV"
     },
     "CAPACITY_UNIT": {
       "name": "产能/算力五因子型",
       "legacy_class": "C3_capacity_driven",
       "description": "电池/光伏/元件/PCB/储能/算力等且处于产能扩张期；作者五因子产能×单价×利用率×净利率×PE",
       "required_inputs": [
-        "finance.balance.cip",
-        "finance.cashflow.capex",
-        "finance.ttm.revenue"
+        "op.capacity",
+        "op.unit_price",
+        "op.utilization",
+        "op.net_margin",
+        "op.unit_profit",
+        "op.orders"
       ],
       "search_fields": "现有产能/算力规模(P)/机柜/产线、在建产能与投产时点、利用率、单价/单P价格/单P收入、在手订单/客户、扩产后产量",
       "derive": "若公司披露分部收入、净利和P数，必须用 收入÷P数、净利÷P数 推算单P年化收入/利润并标注口径；再按产能×单价×利用率×净利率",
-      "formula": "产能/数量×单价×利用率→营收×净利率→利润×PE；价格±10%敏感性",
+      "formula": "产能/规模×单价×利用率×净利率×PE（20-40，案例30-40）；单P收入/利润推算；价格±10%敏感性",
       "scenario_rule": "主情景完整列五因子；PE参考20-40，利用率/净利率需证据或标假设；情景带±50%",
       "buy_discount": 0.7,
-      "status_rule": "PE(TTM)>80或FCF<0→reference_only",
+      "status_rule": "五因子关键输入齐备→reliable；缺关键输入→reference_only或insufficient_anchor",
       "validator_rules": [
-        "c3_five_factor_cross",
+        "c3_five_factor_caps",
         "c3_price_sensitivity"
       ],
       "author_cases": [
         "鹏辉能源2025",
         "胜宏科技",
         "利通电子2026"
-      ]
+      ],
+      "method_family": "CAPACITY_UNIT"
     },
     "DIVIDEND_BOND": {
       "name": "分红/国债类债型",
@@ -137,15 +155,16 @@
       "derive": "年度分红总额÷10年期国债收益率；并列利率+100bp压力；用正常化净利×PE交叉",
       "formula": "年分红总额÷10Y国债收益率；+100bp压力情景；正常化盈利×PE交叉",
       "scenario_rule": "类债锚与利润PE锚并列；低利率导致类债锚远高于利润锚时以可验证利润PE为base上限并在cross解释，类债锚保留+100bp压力",
-      "buy_discount": 0.9,
-      "status_rule": "稳定分红为reliable；分红/利润数据缺失→reference_only",
+      "buy_discount": 0.7,
+      "status_rule": "稳定分红为reliable；分红/利润数据缺失→reference_only；类债锚是下限不是目标价",
       "validator_rules": [
         "c4_dividend_bond_cross",
         "c4_rate_stress"
       ],
       "author_cases": [
         "伊利股份2023"
-      ]
+      ],
+      "method_family": "CASH_DIVIDEND"
     },
     "EVENT_TARGET": {
       "name": "事件/新品满兑现型",
@@ -167,35 +186,38 @@
       "author_cases": [
         "北汽蓝谷2024",
         "赛力斯2023"
-      ]
+      ],
+      "method_family": "EVENT_TARGET"
     },
     "SOTP": {
       "name": "平台分部SOTP型",
       "legacy_class": "C6_sotp_mixed",
       "description": "≥3个显著分部且毛利率差>15pp且无单一高增长主业（避免抢C3）；作者南极电商/济川/中铝",
       "required_inputs": [
-        "segments"
+        "segments",
+        "op.segment_profit",
+        "op.segment_growth"
       ],
       "search_fields": "各分部收入、毛利率、分部净利润/资产、增速、在手订单/客户、分部间抵销",
       "derive": "分部收入×可比PE/PS或分部利润×PE加总，扣除总部费用/少数股东权益",
       "formula": "分部利润/收入×分层倍数（现金牛≤12x、成长≤20x、贸易≤1x PB）加总",
       "scenario_rule": "scenarios.main=分部行+归母total；低毛利通道禁用PE；少数股东权益>10%按归母折回",
-      "buy_discount": 0.9,
-      "status_rule": "分部数据缺失→reference_only",
+      "buy_discount": 0.7,
+      "status_rule": "分部利润/收入数据齐备→reliable；缺分部经济数据为reference_only/insufficient_anchor",
       "validator_rules": [
-        "c6_pb_floor",
-        "c6_total_consistency"
+        "sotp_sum_consistency"
       ],
       "author_cases": [
         "南极电商2022",
         "济川药业vs长春高新",
         "中国铝业"
-      ]
+      ],
+      "method_family": "SOTP"
     },
     "GROWTH_ANCHOR": {
       "name": "成长PE锚型",
       "legacy_class": "C7_growth_endgame",
-      "description": "高增长成长（净利增速>30%且PE>40），作者成长股20-40PE口径；非终局",
+      "description": "成长PE锚型：净利增速>30%且PE>40或成长股；20-40PE（非终局，宁德空间模型另有GROWTH_VOLUME）",
       "required_inputs": [
         "finance.ttm.net_profit",
         "finance.annual.net_profit",
@@ -213,21 +235,28 @@
       "author_cases": [
         "宇树科技",
         "宁德时代2021"
-      ]
+      ],
+      "method_family": "GROWTH_ANCHOR"
     },
     "GROWTH_TERMINAL": {
       "name": "成长终局/利润量级情景型",
       "legacy_class": "C7_growth_endgame",
       "description": "微利/高PE战略稀缺成长，或催化证据充分的终局情景；作者寒武纪/拓维：三档利润×50-80PE，全部靠猜",
       "required_inputs": [
-        "highlight.describe"
+        "highlight.describe",
+        "op.profit_bear",
+        "op.profit_base",
+        "op.profit_bull",
+        "op.tam",
+        "op.volume",
+        "op.unit_price"
       ],
       "search_fields": "行业总需求/TAM、渗透率、公司份额、产能/出货量、单价/ASP、单位成本/毛利率、供需缺口/缺货量、近6个月催化",
       "derive": "用 TAM×份额×单价×净利率 或 出货×单价×毛利率 推悲观/中性/乐观三档明年利润；所有假设标靠猜/外部催化/代理",
-      "formula": "三档归母利润×赛道PE(50-80x)→市值；base=中性情景，不做概率折回",
+      "formula": "三档归母利润×50-80PE→市值；base=中性/外部催化，不做概率折回；无证据则insufficient",
       "scenario_rule": "terminal_growth=true；reference_only；PE可高于40但需写依据；不做概率折回，不用现价市值当终局",
       "buy_discount": 0.7,
-      "status_rule": "强制reference_only（区间是概率情景，不是目标价）",
+      "status_rule": "强制reference_only；无证据/三档利润→insufficient_anchor",
       "validator_rules": [
         "terminal_scenario_bounds",
         "forward_profit_normalization"
@@ -236,7 +265,8 @@
         "寒武纪2025",
         "拓维信息",
         "宁德时代终局"
-      ]
+      ],
+      "method_family": "GROWTH_TERMINAL"
     },
     "CAPITAL_INTENSIVE_PB": {
       "name": "硬科技重资产PB型",
@@ -258,7 +288,8 @@
       "author_cases": [
         "中芯国际",
         "半导体四层周期"
-      ]
+      ],
+      "method_family": "CAPITAL_INTENSIVE_PB"
     },
     "BANK_PB": {
       "name": "银行PB+资产质量型",
@@ -266,13 +297,16 @@
       "description": "银行金融类；作者：PB×普通股权益，利润是会计估计不能PE主锚",
       "required_inputs": [
         "finance.balance.parent_equity",
-        "valuation_history.pb_mrq"
+        "valuation_history.pb_mrq",
+        "op.npl_ratio",
+        "op.provision_coverage",
+        "op.nim"
       ],
       "search_fields": "净息差、不良贷款率、拨备覆盖率、关注类贷款、核心一级资本充足率、ROE、每股净资产、分红/派息率",
       "derive": "PB×归母普通股权益（扣优先股/永续债）；不良/拨备/净息差交叉；+100bp利率压力",
-      "formula": "PB×普通股权益；bear 0.3-0.5PB、极端0.1PB仅参考；分红/国债辅助",
+      "formula": "PB×普通股权益（扣其他权益工具）；bear 0.3-0.5PB、极端0.1PB；资产质量交叉",
       "scenario_rule": "cross第一行PB路径；bear隐含PB≤0.5；traps必含资产质量",
-      "buy_discount": 0.9,
+      "buy_discount": 0.7,
       "status_rule": "银行数据缺失或资产质量未知→reference_only",
       "validator_rules": [
         "c8_pb_first_cross",
@@ -281,7 +315,8 @@
       "author_cases": [
         "银行案例",
         "浦发60PE→4PE"
-      ]
+      ],
+      "method_family": "BANK_PB"
     },
     "REVERSE_PE": {
       "name": "市值÷PE反向要求型",
@@ -290,46 +325,52 @@
       "required_inputs": [
         "quote.market_cap",
         "finance.ttm.net_profit",
-        "peers"
+        "peer_pe",
+        "op.peer_pe"
       ],
       "search_fields": "可比公司名称/代码及PE/PB、公司下一年度收入/利润指引、行业增速",
       "derive": "市值÷同业或参考PE→所需净利→÷TTM净利率→所需营收；与TTM/增速对照",
-      "formula": "所需净利=市值÷参考PE；所需营收=所需净利÷净利率；同业PE中位数",
-      "scenario_rule": "作为交叉/高估判断，不单独定目标价；peer PE缺失时用30/50/70参考",
-      "buy_discount": 0.9,
+      "formula": "所需净利=市值÷同业PE中位数；所需营收=所需净利÷净利率；判断现价是否已反映未来",
+      "scenario_rule": "作为交叉/高估判断，不单独定目标价；peer PE缺失→reference_only，不用固定30/50/70硬拍",
+      "buy_discount": 0.7,
       "status_rule": "数据不足→reference_only",
       "validator_rules": [
-        "market_implied_consistency"
+        "reverse_pe_consistency"
       ],
       "author_cases": [
         "赛力斯2023",
         "韦尔vs长春高新"
-      ]
+      ],
+      "method_family": "REVERSE_PE"
     },
     "ASSET_FLOOR": {
       "name": "资产/清算底线型",
       "legacy_class": "C0_general",
-      "description": "破净/微利/资产重估；作者双星新材：净资产/库存归零后折扣",
+      "description": "仅资产重/清算型：作者双星新材净资产−库存归零后再折扣；轻资产高PB亏损股禁止使用",
       "required_inputs": [
-        "finance.balance.parent_equity"
+        "finance.balance.parent_equity",
+        "finance.balance.inventory",
+        "finance.balance.accounts_receivable",
+        "finance.balance.fixed_asset"
       ],
       "search_fields": "净资产、受限资金、存货/应收/固定资产质量、清算折扣、资产处置进展",
       "derive": "归母净资产×(0.5-1.0)或库存归零后折扣；微利/亏损且无赛道→资产底，不给终局bull",
-      "formula": "PB 0.3-1.0×归母净资产；资产质量调整；危机0.1-0.3PB仅参考",
+      "formula": "净资产−库存/应收减值折扣→资产底；资产不重或无库存时不用",
       "scenario_rule": "利润锚失效→reference_only；无正盈利/无代理量→insufficient不要硬拍",
       "buy_discount": 0.7,
-      "status_rule": "归母净资产≤0→insufficient_anchor",
+      "status_rule": "非资产重/清算资格→不得选择；净资产≤0或无硬资产→insufficient_anchor",
       "validator_rules": [
-        "profit_anchor_bounds"
+        "asset_floor_eligibility"
       ],
       "author_cases": [
         "双星新材"
-      ]
+      ],
+      "method_family": "ASSET_FLOOR"
     },
     "GENERAL": {
-      "name": "通用估值型",
+      "name": "通用盈利基线型",
       "legacy_class": "C0_general",
-      "description": "无明确特定分类；作者通用五步+数量关系+交叉验证",
+      "description": "无特定案例族的普通盈利公司；正常化利润×保守PE（10/15/20）；亏损/无数据→insufficient_anchor，禁止万能兜底",
       "required_inputs": [
         "quote.price",
         "finance.ttm.net_profit",
@@ -337,16 +378,83 @@
       ],
       "search_fields": "经营量价、财务、同业PE/PB、分红、订单/周期；按业务选择数量关系",
       "derive": "优先 销量×单价×净利率 / 正常化净利×PE / PB×净资产；至少两条交叉路径",
-      "formula": "通用五步：选锚→假设→三情景→价格状态→验证",
-      "scenario_rule": "无统一PE上限；区间宽度与不确定性匹配；>=4x需解释",
-      "buy_discount": 0.9,
-      "status_rule": "数据不足→reference_only",
+      "formula": "正常化归母净利×10/15/20PE；盈利地板保护，不用资产底替代",
+      "scenario_rule": "盈利且数据充分才可用；caps=正常化利润×10/15/20PE；区间宽度≤3x",
+      "buy_discount": 0.7,
+      "status_rule": "盈利且主输入充分→reliable；亏损/缺数据→insufficient_anchor",
       "validator_rules": [
-        "generic_consistency"
+        "general_profit_baseline"
       ],
       "author_cases": [
         "天齐锂业",
         "general"
+      ],
+      "method_family": "GENERAL_BASELINE"
+    },
+    "CONTRACT_MFG": {
+      "name": "代工制造PE型",
+      "method_family": "CONTRACT_MFG",
+      "legacy_class": "C0_general",
+      "description": "代工/组装/低毛利精密制造；作者立讯：代工10-15PE，优先于高负债C2",
+      "required_inputs": [
+        "finance.ttm.net_profit",
+        "quote.pe_ttm"
+      ],
+      "search_fields": "客户集中度、代工/组装业务占比、毛利率、产能利用率、大客户订单",
+      "derive": "正常化归母净利×10-15PE；不套高负债含债PE",
+      "formula": "利润×10-15PE（代工10-15倍）",
+      "scenario_rule": "bear/base/bull=利润×10/12/15PE",
+      "buy_discount": 0.7,
+      "status_rule": "利润为正且数据充分→reliable；否则reference_only",
+      "validator_rules": [
+        "contract_mfg_pe_range"
+      ],
+      "author_cases": [
+        "立讯精密2021"
+      ]
+    },
+    "GROWTH_VOLUME": {
+      "name": "需求空间量价型",
+      "method_family": "GROWTH_VOLUME",
+      "legacy_class": "C7_growth_endgame",
+      "description": "渗透率/份额驱动成长；作者宁德：总市场×渗透率×份额×单车价值×净利率×PE（空间上限）",
+      "required_inputs": [
+        "op.total_units",
+        "op.penetration",
+        "op.share",
+        "op.unit_value",
+        "op.net_margin"
+      ],
+      "search_fields": "行业总销量、新能源渗透率、公司份额、单车价值量、净利率/毛利率",
+      "derive": "TAM×渗透率×份额×单价→营收×净利率→利润×20PE；空间上限，非目标价",
+      "formula": "总量×渗透率×份额×单车价值×净利率×20PE（案例空间上限）",
+      "scenario_rule": "bear/base/bull 调整渗透率/份额/单车价值；结果标空间上限",
+      "buy_discount": 0.7,
+      "status_rule": "依赖假设/空间上限→reference_only；关键输入缺失→insufficient_anchor",
+      "validator_rules": [
+        "growth_volume_caps"
+      ],
+      "author_cases": [
+        "宁德时代2021"
+      ]
+    },
+    "INSUFFICIENT": {
+      "name": "信息不足/不参与",
+      "method_family": "INSUFFICIENT",
+      "legacy_class": "C0_general",
+      "description": "缺少关键输入或轻资产高PB亏损股没有可验证锚；作者“看不懂不参与”，不硬拍目标价",
+      "required_inputs": [],
+      "search_fields": "关键经营量价/利润/资产质量；补不到则保持不参与",
+      "derive": "不给 caps；只列已披露事实/可验证区间，明确缺口",
+      "formula": "不生成可执行估值；标注信息不足/不参与",
+      "scenario_rule": "无 caps；status=insufficient_anchor；不生成可执行买点",
+      "buy_discount": 0.7,
+      "status_rule": "insufficient_anchor",
+      "validator_rules": [
+        "insufficient_no_buy"
+      ],
+      "author_cases": [
+        "看不懂不参与"
       ]
     }
   }
