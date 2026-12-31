@@ -726,11 +726,12 @@ class Validator:
         if method_class == "C1_cycle_price" and cross:
             pb_id = getattr(self, "_recipe", None).playbook_id if getattr(self, "_recipe", None) is not None else obj.get("playbook")
             first_name = str(cross[0].get("name", "")) if isinstance(cross[0], dict) else ""
-            # 作者天齐/中远海特案例明确用利润×周期PE（CYCLE_PROFIT）；只有 PB/量价主锚时才禁 PE 首锚
-            if pb_id != "CYCLE_PROFIT" and "PE" in first_name.upper() and "PB" not in first_name.upper() and "含债" not in first_name:
+            # 作者天齐/中远海特/牧原案例明确用利润/量价×周期PE（CYCLE_PROFIT/CYCLE_UNIT）；
+            # 只有 PB/量价主锚的 CYCLE_PB 才禁 PE 首锚
+            if pb_id not in ("CYCLE_PROFIT", "CYCLE_UNIT") and "PE" in first_name.upper() and "PB" not in first_name.upper() and "含债" not in first_name:
                 result.add_error(
-                    "周期价格型公司（C1）主锚不得为PE（利润是价格函数无意义），"
-                    "第一验证路径应为 PB×历史分位 或 单箱/头均经济性（CYCLE_PROFIT 周期利润锚除外）")
+                    "周期PB型公司（CYCLE_PB）主锚不得为PE（利润是价格函数无意义），"
+                    "第一验证路径应为 PB×历史分位 或 单箱/头均经济性（CYCLE_PROFIT/CYCLE_UNIT 周期利润锚除外）")
         if method_class == "C6_sotp_mixed":
             for e in c6_pb_floor_errors(obj):
                 result.add_error(e)
