@@ -286,6 +286,17 @@ def _general_recipe(profile, playbook_id: str, class_id: str, raw_data: dict, ev
     d = (profile.derived if profile is not None else {}) if profile is not None else {}
     rec.kpis = {"ttm_net_profit": d.get("ttm_net_profit"), "ttm_revenue": d.get("ttm_revenue"),
                 "pe_ttm": d.get("pe_ttm"), "pb": d.get("pb")}
+    if playbook_id == "GENERAL" and not d.get("profit_anchor_broken"):
+        np0 = _f(d.get("ttm_net_profit"))
+        if np0 and np0 > 0:
+            # 2026-12-31 审计：GENERAL 由 LLM 自由选锚时出现 0.3~1×PB 远低于盈利的异常
+            # （300300 海峡创新：净利1.13亿/净资产2.34亿，被估成0.7~2.34亿=0.6~2×净利）。
+            # 设绝对盈利地板：bear/base/bull ≥ 8/12/16×TTM归母净利；若 LLM 区间更高则保留。
+            rec.kpis["profit_floor_caps"] = {
+                "bearCap": round(np0 * 8.0, 2), "baseCap": round(np0 * 12.0, 2), "bullCap": round(np0 * 16.0, 2),
+            }
+            rec.formula_steps.append(
+                f"盈利地板保护：TTM归母净利{np0}亿×8/12/16PE={round(np0*8,2)}/{round(np0*12,2)}/{round(np0*16,2)}亿（模型低于此则抬升）")
     if playbook_id == "REVERSE_PE":
         from .anchors import compute_market_implied
         mi = compute_market_implied(raw_data or {})

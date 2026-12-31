@@ -931,7 +931,29 @@ class ValuationEngine:
                             logger.info(f"[{code}] Recipe caps 校准: {_rnotes[0]}")
                     except Exception as e:  # noqa: BLE001
                         logger.debug(f"[{code}] Recipe caps 写入失败: {e}")
-                _preserve_caps = bool(cycle_anchors or growth_anchors or heavy_asset_anchors or _recipe_caps_applied)
+                # 2026-12-31：GENERAL 盈利地板保护（仅抬升，不压低 LLM 更高区间）
+                _pf_applied = False
+                if _recipe is not None and isinstance((_recipe.kpis or {}).get("profit_floor_caps"), dict):
+                    try:
+                        _pf = _recipe.kpis["profit_floor_caps"]
+                        _sc = valuation_data.get("scenarios") if isinstance(valuation_data.get("scenarios"), dict) else {}
+                        _cur = {k: _sc.get(k) for k in ("bearCap", "baseCap", "bullCap")}
+                        if all(isinstance(_cur.get(k), (int, float)) and _cur[k] > 0 for k in _cur):
+                            _new = {k: max(float(_cur[k]), float(_pf[k])) for k in ("bearCap", "baseCap", "bullCap")}
+                            if any(_new[k] > float(_cur[k]) * 1.01 for k in _new):
+                                from .recipes import apply_caps_to_data
+                                _an = apply_caps_to_data(valuation_data, {
+                                    "bearCap": round(_new["bearCap"], 2),
+                                    "baseCap": round(_new["baseCap"], 2),
+                                    "bullCap": round(_new["bullCap"], 2),
+                                    "anchor_note": "GENERAL 盈利地板保护：≥8/12/16×TTM归母净利",
+                                }, _recipe.buy_discount)
+                                if _an:
+                                    _pf_applied = True
+                                    logger.info(f"[{code}] GENERAL盈利地板: " + "; ".join(_an[:1]))
+                    except Exception as e:  # noqa: BLE001
+                        logger.debug(f"[{code}] GENERAL盈利地板应用失败: {e}")
+                _preserve_caps = bool(cycle_anchors or growth_anchors or heavy_asset_anchors or _recipe_caps_applied or _pf_applied)
                 _autofix = self._prevalidate_fix(valuation_data, code, preserve_caps=_preserve_caps)
                 if _autofix:
                     logger.info(f"[{code}] 预校正: " + "; ".join(_autofix[:3]))
