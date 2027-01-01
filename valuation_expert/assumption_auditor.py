@@ -545,9 +545,13 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
         elif pp_top == "monopoly_brand" or (units and units[0].get("role") == "core_cashcow" and pp_top in ("monopoly_brand", "toll_spread_processor") and not forensics.get("debtRiskFlag")):
             safety_discount, discount_origin = 0.9, "author_case"
             discount_reason = "成熟现金牛/稳定盈利资产，按牧原/伊利 0.9 折扣纪律"
-        elif pp_top == "commodity_cyclical" and (net_cash or (_f(forensics.get("sustainableProfit")) and (_f(forensics.get("ttmNetProfit")) or 0) < forensics.get("sustainableProfit"))):
+        elif pp_top == "commodity_cyclical" and (
+            net_cash
+            or (_f(forensics.get("sustainableProfit")) and (_f(forensics.get("ttmNetProfit")) or 0) < forensics.get("sustainableProfit"))
+            or ((_f(forensics.get("normalProfitRef")) or 0) > 0 and (_f(forensics.get("ttmNetProfit")) or 0) <= 0)
+        ):
             safety_discount, discount_origin = 0.9, "author_case"
-            discount_reason = "牧原周期底成本龙头口径：保守盈利区间下沿×0.9"
+            discount_reason = "牧原周期底成本龙头口径：正常化盈利区间下沿×0.9（当期周期底亏损不改变参考折扣档）"
         elif pp_top in ("scarce_frontier",) or bp.get("high_elasticity"):
             safety_discount, discount_origin = 0.7, "author_case"
             discount_reason = "高弹性爬坡/单品弹性，按北汽/赛力斯高弹性折扣口径 0.7"

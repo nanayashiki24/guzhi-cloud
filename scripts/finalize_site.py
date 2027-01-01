@@ -122,7 +122,7 @@ API_SCHEMA = {
     "zoneBoundary": "[min, max)，最后一档 [max, 9999]；zones 恒为 击球区/偏低区/偏贵区/极端定价 四键数值数组",
     "buyZoneType": "actionable=高确定性可执行买点；reference=参考买价（作者折扣价，情景含估算或资产底口径，需跟踪验证）；null=无买价",
     "summaryMeta": ["generatedAt", "dataAsOf", "oldestDataTimestamp", "count"],
-    "updateCadence": "每月 28 日全量；每日差异/重试/过期（默认 35 天）补估；API 随站点同一次部署原子更新",
+    "updateCadence": "每周日 06:00（北京时间）全池重估；每日差异/重试/过期（默认 35 天）补估；API 随站点同一次部署原子更新",
     "disclaimer": "仅作估值研究，不构成投资建议；不使用卖方一致预期/评级/目标价。",
 }
 
