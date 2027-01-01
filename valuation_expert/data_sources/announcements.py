@@ -20,12 +20,13 @@ from ..endpoints import get as _ep_get
 from .common import make_session, safe_float
 
 logger = logging.getLogger(__name__)
+_ANN_CACHE_VER = 2  # v2: 定期报告分页三表直抽（旧缓存无 report_tables 自动失效一次）
 
 # 优先抓取的官方一手经营类公告（按重要性排序命中）
 _HIGH_VALUE_KW = (
     ("销售简报", 100), ("产销快报", 100), ("产销数据", 100), ("销售情况", 96),
     ("经营数据", 95), ("月度经营", 95), ("投资者关系活动记录", 92), ("调研活动记录", 92),
-    ("季度报告", 88), ("半年度报告", 84), ("年度报告", 80), ("业绩说明会", 78),
+    ("季度报告", 88), ("半年度报告", 94), ("年度报告", 93), ("业绩说明会", 78),
     ("业绩快报", 90), ("主要经营数据", 95), ("重大合同", 80), ("中标公告", 82), ("预中标", 78),
 )
 _RISK_KW = (
@@ -123,7 +124,7 @@ def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
     if cf and cf.exists():
         try:
             obj = json.loads(cf.read_text(encoding="utf-8"))
-            if time.time() - float(obj.get("_ts") or 0) < 12 * 3600:
+            if obj.get("v") == _ANN_CACHE_VER and time.time() - float(obj.get("_ts") or 0) < 12 * 3600:
                 return list(obj.get("items") or [])
         except Exception:  # noqa: BLE001
             pass
@@ -165,6 +166,9 @@ def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
         for kw, sc in _HIGH_VALUE_KW:
             if kw in title and sc > score:
                 score, kind = sc, kw
+        # 定期报告摘要降权（优先抓正式全文以解析附注三表）
+        if "摘要" in title and any(k in title for k in ("年度报告", "半年度报告", "季度报告")):
+            score -= 12
         # 董事会/监事会决议里重复出现的“关于XX公告”降权
         if "董事会" in title and score < 90:
             score -= 30
@@ -292,7 +296,7 @@ def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
 
     if cf:
         try:
-            cf.write_text(json.dumps({"_ts": time.time(), "items": out}, ensure_ascii=False), encoding="utf-8")
+            cf.write_text(json.dumps({"_ts": time.time(), "v": _ANN_CACHE_VER, "items": out}, ensure_ascii=False), encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
     if out:

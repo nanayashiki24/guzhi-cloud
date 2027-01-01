@@ -86,7 +86,7 @@ def main():
         # B2 选股优先级：
         # 第一梯队（必审）：全部处于可执行击球区的标的 + 带 needsRedTeam==True 的标的；
         # 第二梯队：接近击球区（0.85 <= buyZone/price < 1.0）的高分可靠标的，按 oppScore 补齐至 N。
-        tier1, tier2, tier2_relaxed = [], [], []
+        tier1, tier2, tier2_relaxed, tier3 = [], [], [], []
         _seen_codes = set()
         data_dir = out_dir / "data"
         files = sorted(data_dir.glob("[0-9]" * 6 + ".js")) if data_dir.exists() else []
@@ -112,6 +112,8 @@ def main():
                 tier2.append((-float(sc_v), c0))
             elif st == "reliable" and act and buy and price and (0.80 <= buy / price < 0.85):
                 tier2_relaxed.append((-float(sc_v), c0))
+            elif st == "reliable" and act:
+                tier3.append((-float(sc_v), c0))
         tier1.sort()
         tier2.sort()
         tier2_relaxed.sort()
@@ -119,6 +121,11 @@ def main():
         if len(ordered) < args.top_n:
             _have = set(ordered)
             ordered += [c0 for _, c0 in tier2_relaxed if c0 not in _have]
+        if len(ordered) < args.top_n:
+            # 小样本兜底：仍不足 N 时用剩余可靠可执行标的按 oppScore 补齐，确保红队联调可执行
+            _have = set(ordered)
+            tier3.sort()
+            ordered += [c0 for _, c0 in tier3 if c0 not in _have]
         targets = ordered[:max(1, args.top_n)]
 
     if not targets:
