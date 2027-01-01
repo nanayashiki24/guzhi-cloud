@@ -442,6 +442,19 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
                 _peb_ev = _f((bp.get("pe") or {}).get("base")) or 15.0
                 _pe_hi_ev = _f((bp.get("pe") or {}).get("high")) or 15.0
                 _base_cap_ev = _fp_est * _peb_ev
+            if val_mode == "sotp_pe" and _base_cap_ev <= 0 and _fp_est > 0:
+                # SOTP 的主分部为 T1/T2/T3 量价模型时没有 profit 变量，按规格用非亏损分部 pe.base 均值 × 前瞻归母利润兜底估算
+                _pe_vals = []
+                for _u_ev in units:
+                    if _u_ev.get("role") == "loss_drag" or _u_ev.get("topology") == "T6":
+                        continue
+                    _pf_u = _f((_u_ev.get("pe") or {}).get("base"))
+                    if _pf_u and _pf_u > 0:
+                        _pe_vals.append(_pf_u)
+                if _pe_vals:
+                    _avg_pe = sum(_pe_vals) / len(_pe_vals)
+                    _base_cap_ev = _fp_est * _avg_pe
+                    _pe_hi_ev = max([_f((u.get("pe") or {}).get("high")) or 0.0 for u in units if u.get("pe")] or [_avg_pe * 1.25])
             if _fp_est > 0 and _base_cap_ev > 0:
                 _ev_pe = (_base_cap_ev + _nibd_ev) / max(_fp_est, 0.01)
                 if _ev_pe > _pe_hi_ev * 1.25:
@@ -629,7 +642,7 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
     safety_discount = 0.7
     discount_origin = "system"
     discount_reason = ""
-    # A3 周期底 0.9 硬门槛（V3 规格）：无高债红旗、净有息债/归母净资产≤0.6、近5年毛利中位≥15%、近3年累计FCF>0 同时满足才给 0.9。
+    # A3 周期底 0.9 硬门槛（V3 规格）：无高债红旗、净有息债/归母净资产≤0.75、近5年毛利中位≥15%、近3年累计FCF>0 同时满足才给 0.9。
     # 未达门槛：无债务红旗 → 0.8；有债务红旗 → 0.7。
     _eq_d = _f(forensics.get("parentEquity")) or 0.0
     _nd_d = _f(forensics.get("netIbDebt"))
@@ -638,7 +651,7 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
     _fcf_d = _f(forensics.get("fcf3ySum"))
     _cyc_trough_gate = (
         not bool(forensics.get("debtRiskFlag"))
-        and _lev_d is not None and _lev_d <= 0.60
+        and _lev_d is not None and _lev_d <= 0.75
         and _gm5_d is not None and _gm5_d >= 15.0
         and _fcf_d is not None and _fcf_d > 0
     )
@@ -654,13 +667,19 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
             safety_discount, discount_origin = 0.9, "author_case"
             discount_reason = "成熟现金牛/稳定盈利资产，按牧原/伊利 0.9 折扣纪律"
         elif pp_top == "commodity_cyclical" and (
-            net_cash
-            or (_f(forensics.get("sustainableProfit")) and (_f(forensics.get("ttmNetProfit")) or 0) < forensics.get("sustainableProfit"))
-            or ((_f(forensics.get("normalProfitRef")) or 0) > 0 and (_f(forensics.get("ttmNetProfit")) or 0) <= 0 and _cyc_trough_gate)
+            (net_cash and not forensics.get("debtRiskFlag"))
+            or (
+                _cyc_trough_gate
+                and (
+                    (_f(forensics.get("sustainableProfit")) is not None
+                     and (_f(forensics.get("ttmNetProfit")) or 0) < forensics.get("sustainableProfit"))
+                    or ((_f(forensics.get("normalProfitRef")) or 0) > 0 and (_f(forensics.get("ttmNetProfit")) or 0) <= 0)
+                )
+            )
         ):
             safety_discount, discount_origin = 0.9, "author_case"
-            discount_reason = ("牧原周期底成本龙头口径：正常化盈利区间下沿×0.9（终审硬门槛：非高债红旗、净有息债/归母净资产≤0.70、"
-                               "近5年毛利中位≥15%、近3年累计FCF>0）" if (net_cash or not _cyc_trough_gate) else "牧原周期底成本龙头口径：正常化盈利区间下沿×0.9")
+            discount_reason = ("牧原周期底成本龙头口径：正常化盈利区间下沿×0.9（A3硬门槛：非高债红旗、净有息债/归母净资产≤0.75、"
+                               "近5年毛利中位≥15%、近3年累计FCF>0；净现金且无高债红旗除外）")
         elif pp_top in ("scarce_frontier",) or bp.get("high_elasticity"):
             safety_discount, discount_origin = 0.7, "author_case"
             discount_reason = "高弹性爬坡/单品弹性，按北汽/赛力斯高弹性折扣口径 0.7"
@@ -670,7 +689,7 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
                 discount_reason = "周期股触发高债红旗：折扣收紧至 0.7（未达 0.9 硬门槛）"
             else:
                 safety_discount, discount_origin = 0.8, "system"
-                discount_reason = "周期股未达 0.9 硬门槛（杠杆≤0.6/毛利中位≥15%/FCF>0 未全满足）：取 0.8 中间档"
+                discount_reason = "周期股未达 0.9 硬门槛（杠杆≤0.75/毛利中位≥15%/FCF>0 未全满足）：取 0.8 中间档"
         elif net_cash and rev_yoy is not None and -10 <= rev_yoy <= 20 and not forensics.get("debtRiskFlag"):
             safety_discount, discount_origin = 0.9, "system"
             discount_reason = "净现金且收入平稳（±10~20%内）的低波动公司：系统给 0.9 档"

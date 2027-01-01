@@ -63,3 +63,26 @@ def test_ev_true_pe_debt_penalty_downgrades_high_debt():
     r = audit_blueprint(_bp("oem_contract_mfg", {"low": 10, "base": 12, "high": 15}, profit_base=50.0), fx)
     assert r["status"] == "reference_only"
     assert any("EV_TRUE_PE_DEBT_PENALTY" in str(x) for x in r["rules"])
+
+
+def test_ev_true_pe_sotp_t1_fallback_estimates_base_cap_from_pe_mean():
+    # SOTP 主分部 T1 量价模型（无 profit 变量），EV True-PE 应用非亏损分部 pe.base 均值×前瞻利润兜底校验
+    bp = {
+        "title": "周期量价 SOTP", "pricing_power": "commodity_cyclical", "valuation_mode": "sotp_pe",
+        "business_units": [{
+            "id": "u1", "name": "主业", "topology": "T1", "pricing_power": "commodity_cyclical", "role": "core_cashcow",
+            "variables": [
+                {"id": "u1_vol", "var_role": "qty", "label": "销量", "unit": "万吨", "low": 90, "base": 100, "high": 110, "source_type": "fact_base"},
+                {"id": "u1_price", "var_role": "price", "label": "单价", "unit": "元/吨", "low": 4500, "base": 5000, "high": 5500, "source_type": "fact_base"},
+            ],
+            "pe": {"low": 8.0, "base": 10.0, "high": 12.0},
+        }],
+        "bridge_items": [], "pe": {"low": 8.0, "base": 10.0, "high": 12.0},
+    }
+    fx = {"mcap": 1000.0, "netIbDebt": 500.0, "parentEquity": 800.0, "debtRiskFlag": False,
+          "normalProfitRef": 50.0, "ttmNetProfit": 50.0, "sustainableProfit": 50.0,
+          "latestQuarterRevenueYoy": -5.0, "latestQuarterDeductYoy": -20.0, "roic": 5.0,
+          "annualGrossMarginMedian5": 12.0, "fcf3ySum": -10.0}
+    r = audit_blueprint(bp, fx)
+    assert r["status"] == "reference_only"
+    assert any("EV_TRUE_PE_DEBT_PENALTY" in str(x) for x in r["rules"])

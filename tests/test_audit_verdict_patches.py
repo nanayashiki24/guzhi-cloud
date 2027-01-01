@@ -84,8 +84,10 @@ def test_p1_2_cyclical_trough_discount_hard_gate():
     # A3 硬门槛（V3）：非高债红旗、净有息债/归母净资产≤0.6、毛利中位≥15%、近3年FCF>0 → 0.9
     r = audit_blueprint(_cyc_bp(), _my_fx(netIbDebt=450.0))  # ratio 0.58 ≤0.6
     assert r["safety_discount"] == pytest.approx(0.9)
-    # 高杠杆（>0.6）无高债红旗退回 0.8
-    assert audit_blueprint(_cyc_bp(), _my_fx(netIbDebt=534.89))["safety_discount"] == pytest.approx(0.8)
+    # 杠杆≤0.75（牧原真实 0.69）且毛利/FCF达标 → 0.9
+    assert audit_blueprint(_cyc_bp(), _my_fx(netIbDebt=534.89))["safety_discount"] == pytest.approx(0.9)
+    # 高杠杆（>0.75）无高债红旗退回 0.8
+    assert audit_blueprint(_cyc_bp(), _my_fx(netIbDebt=600.0))["safety_discount"] == pytest.approx(0.8)
     # 高杠杆且有债务红旗退回 0.7
     assert audit_blueprint(_cyc_bp(), _my_fx(netIbDebt=700.0, debtRiskFlag=True))["safety_discount"] == pytest.approx(0.7)
     # 低毛利中位（<15%）退回 0.8

@@ -41,8 +41,14 @@ def test_high_debt_weak_cyclical_gets_only_07():
     r = audit_blueprint(_bp(), _fx(netIbDebt=700.0, annualGrossMarginMedian5=10.0, fcf3ySum=-20.0, debtRiskFlag=True))
     assert r["safety_discount"] == pytest.approx(0.7)
     # 未达门槛但无高债红旗 → 0.8（不拿 0.9）
-    r2 = audit_blueprint(_bp(), _fx(netIbDebt=534.89, annualGrossMarginMedian5=10.0, fcf3ySum=-20.0))
+    r2 = audit_blueprint(_bp(), _fx(netIbDebt=600.0, annualGrossMarginMedian5=10.0, fcf3ySum=-20.0))
     assert r2["safety_discount"] == pytest.approx(0.8)
-    # 杠杆刚好超过 0.6（0.65）也不能拿 0.9
-    r3 = audit_blueprint(_bp(), _fx(netIbDebt=504.0))
+    # 微利下滑（ttm 0.5 < sustainable 3）但高负债+负FCF → 不得短路拿 0.9，应为 0.8
+    r5 = audit_blueprint(_bp(), _fx(ttmNetProfit=0.5, sustainableProfit=3.0, netIbDebt=600.0, fcf3ySum=-20.0))
+    assert r5["safety_discount"] == pytest.approx(0.8)
+    # 杠杆超过 0.75（0.78）不能拿 0.9
+    r3 = audit_blueprint(_bp(), _fx(netIbDebt=600.0))
     assert r3["safety_discount"] == pytest.approx(0.8)
+    # 牧原画像（杠杆 0.69≤0.75，毛利/FCF达标）→ 0.9
+    r4 = audit_blueprint(_bp(), _fx(netIbDebt=534.89))
+    assert r4["safety_discount"] == pytest.approx(0.9)
