@@ -338,6 +338,29 @@ def peers_for(code: str, industry_hint: str = "", limit: int = 5,
 
     if not candidates:
         return []
+    # 龙头优先选头部同行（避免 2000 亿伊利被文本相似度带去几十亿微盘牧场）：
+    # 当本股市值 ≥300 亿时，过滤掉市值不足本股 8% 的微型标的，并对市值 ≥本股 25% 的头部同行给显著加权，再按综合分排序
+    if isinstance(my_mcap, (int, float)) and my_mcap >= 300.0:
+        big_cands = [x for x in candidates if isinstance(x[2], (int, float)) and x[2] >= my_mcap * 0.08]
+        if len(big_cands) >= 3:
+            candidates = big_cands
+        def _leader_key(x):
+            mc_x = x[2] if isinstance(x[2], (int, float)) else 0.0
+            head_bonus = 0.6 if mc_x >= my_mcap * 0.25 else 0.0
+            # 在业务覆盖度相近的前提下，头部市值同业优先（市值分上限 2.2）
+            mc_score = min(2.2, math.log(max(mc_x, 1.0) / max(my_mcap, 1.0) + 1.0) * 2.5)
+            return -(x[0] + head_bonus + mc_score)
+        candidates.sort(key=_leader_key)
+        picked_codes = [x[3] for x in candidates[:max(limit * 2, 8)]]
+        # 保证同行业头部前 5 名（按真实市值）至少进入候选前 5，优先挑业务匹配度最高的 5 家头部
+        top_by_mc = sorted(big_cands, key=lambda x: -(x[2] or 0))[:5]
+        merged_codes = []
+        for x in top_by_mc + candidates:
+            if x[3] not in merged_codes:
+                merged_codes.append(x[3])
+            if len(merged_codes) >= limit:
+                break
+        return merged_codes[:limit]
     candidates.sort(key=lambda x: (-x[0], x[1]))
 
     if not isinstance(my_mcap, (int, float)) or my_mcap <= 0:

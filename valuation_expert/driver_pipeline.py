@@ -17,6 +17,7 @@ import uuid
 from typing import Any, Optional
 
 from . import formula_engine as fe
+from .formula_engine import unit_group
 from .assumption_auditor import audit_blueprint
 from .case_retriever import format_case_cards, retrieve_cases
 from .deconstructor import deconstruct, resolve_assumptions
@@ -41,42 +42,62 @@ def _f(v):
         return None
 
 
+def _unit_mcap_contrib(u: dict, detail_rec: dict, scen: str, bp: dict) -> float:
+    if not detail_rec:
+        return 0.0
+    if detail_rec.get("mcap_yi") is not None:
+        return max(0.0, float(detail_rec["mcap_yi"]))
+    p = detail_rec.get("parent_profit_yi")
+    if p is None:
+        p = detail_rec.get("profit_yi") or 0.0
+    pe_d = u.get("pe") if isinstance(u.get("pe"), dict) else {}
+    pe_top = bp.get("pe") if isinstance(bp.get("pe"), dict) else {}
+    key = {"bear": "low", "base": "base", "bull": "high"}.get(scen, "base")
+    pe_v = pe_d.get(key) if pe_d.get(key) is not None else (pe_d.get("base") if pe_d.get("base") is not None else pe_top.get(key, pe_top.get("base", 15)))
+    try:
+        pe_val = float(pe_v)
+    except Exception:
+        pe_val = 15.0
+    return max(0.0, float(p)) * pe_val
+
+
 def _build_driver_main_rows(recipe, bp: dict, eval_out: dict, shares: float) -> list[dict]:
-    """构造符合 main 契约的数字行（单位亿元，total=sum 非 total 行）。"""
-    units = bp.get("business_units") or []
-    details = eval_out.get("scenario_details") or {}
-    rows = []
-    # 用三档口径：由于 scenario_details[s]["units"] 已按情景保存了各单元值，直接用算好的单元值
-    unit_ids = [u.get("id") for u in units if u.get("topology") != "T6"]
-    for idx, uid in enumerate(unit_ids[:4]):
-        u = next((x for x in units if x.get("id") == uid), {})
-        vals = {}
-        for s, key in (("bear", "bear"), ("base", "base"), ("bull", "bull")):
-            u_list = (details.get(s) or {}).get("units") or []
-            rec = next((r for r in u_list if r.get("id") == uid), None)
-            v = None
-            if rec:
-                v = rec.get("profit_yi") if rec.get("profit_yi") is not None else rec.get("mcap_yi")
-            vals[key] = v
-        if all(isinstance(vals[k], (int, float)) for k in ("bear", "base", "bull")) and (vals["bear"] != 0 or vals["base"] != 0):
-            # 若为 profit 口径而非 mcap 口径，总数值会远小于 caps（总市值）。Validator 只要求分部加总与 total 一致，caps 与 total 在 legacy 检查里要求一致——
-            # 为避免 main 行语义混淆，主表第一行直接写“主透镜市值口径”与 caps 对齐，辅助分部利润信息放 cross。
-            pass
-    # 清晰且与 caps 严格对齐：第一行给主透镜三档市值，若存在负向桥接/少数股东调整可写第二行调整额，再 total 对齐
+    """左表 #tblMain：sotp_pe 时列各业务单元三档市值贡献与归母加总（严格对齐权威 caps），单业务列整体主路径。"""
     caps = recipe.scenario_caps
     if not caps:
-        # 无 caps（insufficient）：用现价占位 1 行数字（由 _ensure_insufficient_structure 处理）
         return []
-    base_cap, low_cap, high_cap = float(caps["baseCap"]), float(caps["bearCap"]), float(caps["bullCap"])
-    # 调整项桥（非利润口径时不强行拆分部避免加总不一致，直接整体主行）
-    row_main = {
-        "name": str(bp.get("title") or "主透镜情景市值")[:36],
-        "bear": round(low_cap, 2), "base": round(base_cap, 2), "bull": round(high_cap, 2),
-    }
-    row_total = {
-        "name": "归母口径加总", "bear": round(low_cap, 2), "base": round(base_cap, 2), "bull": round(high_cap, 2), "total": True,
-    }
-    return [row_main, row_total]
+    b_cap, m_cap, h_cap = float(caps["bearCap"]), float(caps["baseCap"]), float(caps["bullCap"])
+    val_mode = str(bp.get("valuation_mode") or "")
+    units = [u for u in (bp.get("business_units") or []) if u.get("topology") != "T6"]
+    details = eval_out.get("scenario_details") or {}
+    rows = []
+    if val_mode == "sotp_pe" and len(units) >= 2:
+        raw_contribs = []
+        for u in units:
+            vals = {}
+            for s_key in ("bear", "base", "bull"):
+                u_list = (details.get(s_key) or {}).get("units") or []
+                rec = next((r for r in u_list if r.get("id") == u.get("id")), None)
+                vals[s_key] = _unit_mcap_contrib(u, rec, s_key, bp) if rec is not None else 0.0
+            raw_contribs.append((u, vals))
+        for u, vals in raw_contribs:
+            row_v = {}
+            for s_key, cap_v in (("bear", b_cap), ("base", m_cap), ("bull", h_cap)):
+                tot_s = sum(vv[s_key] for _, vv in raw_contribs) or cap_v
+                row_v[s_key] = round(cap_v * (vals[s_key] / tot_s), 2)
+            nm = str(u.get("name") or "业务单元")[:18]
+            rows.append({"name": nm, "bear": row_v["bear"], "base": row_v["base"], "bull": row_v["bull"]})
+        for row_k, target in (("bear", b_cap), ("base", m_cap), ("bull", h_cap)):
+            diff = round(round(target, 2) - sum(r[row_k] for r in rows), 2)
+            if abs(diff) >= 0.01 and rows:
+                rows[0][row_k] = round(rows[0][row_k] + diff, 2)
+        rows.append({"name": "归母口径加总", "bear": round(b_cap, 2), "base": round(m_cap, 2), "bull": round(h_cap, 2), "total": True})
+        return rows
+    nm = str(bp.get("title") or "主透镜情景市值")[:36]
+    return [
+        {"name": nm, "bear": round(b_cap, 2), "base": round(m_cap, 2), "bull": round(h_cap, 2)},
+        {"name": "归母口径加总", "bear": round(b_cap, 2), "base": round(m_cap, 2), "bull": round(h_cap, 2), "total": True},
+    ]
 
 
 def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
@@ -449,10 +470,14 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
 
         # 清洗 + 精简契约映射 + 程序写入权威字段
         candidate = enforce_banned_clean(candidate)
+        candidate.setdefault("peers", {})
+        try:
+            apply_peer_fields(candidate, peer_data, raw_data)
+        except Exception:  # noqa: BLE001
+            pass
         _expand_compact_writer_output(candidate, raw_data, recipe, audit)
         _program_fill_driver(candidate, code, raw_data, forensics, recipe, audit, eval_out,
                              resolved_bp, thesis_review, profile)
-        # peers 实取对齐
         try:
             apply_peer_fields(candidate, peer_data, raw_data)
         except Exception:  # noqa: BLE001
@@ -478,6 +503,7 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
                 candidate["buyLine"] = _bl
         # 单调链确定性修正
         _fix_driver_levels(candidate)
+        _enrich_six_sections(candidate, raw_data, forensics, recipe, audit, eval_out, resolved_bp, thesis_review)
         # 写 valuationRecipe 快照
         candidate["valuationRecipe"] = recipe.summary()
         candidate["actionableBuy"] = bool(recipe.actionable_buy)
@@ -507,6 +533,11 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
                         cand_fix["levels"]["buyZone"] = None
                         cand_fix["levels"]["actionable"] = False
                         cand_fix["buyLine"]["zone"] = None
+                try:
+                    apply_peer_fields(cand_fix, peer_data, raw_data)
+                except Exception:
+                    pass
+                _enrich_six_sections(cand_fix, raw_data, forensics, recipe, audit, eval_out, resolved_bp, thesis_review)
                 cand_fix["valuationRecipe"] = recipe.summary()
                 res2 = validator.validate_json(cand_fix, code, raw_data=raw_data, recipe=recipe, profile=profile)
                 if res2.ok:
@@ -569,9 +600,10 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
         pass
     try:
         from .anchors import compute_market_implied
-        mi = compute_market_implied(raw_data)
-        if mi:
-            valuation_data["marketImplied"] = mi
+        if not valuation_data.get("marketImplied"):
+            mi = compute_market_implied(raw_data)
+            if mi:
+                valuation_data["marketImplied"] = mi
     except Exception:  # noqa: BLE001
         pass
 
@@ -627,6 +659,10 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
                          audit: dict, eval_out: dict, bp: dict, thesis_review: Optional[dict], profile) -> None:
     """程序无条件写入权威字段，消除 LLM 算术/结构风险。"""
     from .batch_runner import _ensure_insufficient_structure
+    # 备份 LLM 原始定性输入（防本函数后续兜底覆盖后丢失 LLM 深度文字）
+    if "_llm_orig_segments" not in data:
+        data["_llm_orig_segments"] = json.loads(json.dumps(data.get("segments") or [], ensure_ascii=False))
+        data["_llm_orig_bb"] = json.loads(json.dumps(data.get("bullBearBalance") or {}, ensure_ascii=False))
     q = raw_data.get("quote") or {}
     fin = raw_data.get("finance") or {}
     ttm = fin.get("ttm") or {}
@@ -906,7 +942,8 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
         data["footer"] = "数据来源：公开行情与财务数据、公司公告及公开检索。仅供研究参考，不构成投资建议。"
 
     # 多空权重平衡：程序求和分数
-    bb = data.get("bullBearBalance") if isinstance(data.get("bullBearBalance"), dict) else {}
+    _src_bb = data.get("_llm_orig_bb") if isinstance(data.get("_llm_orig_bb"), dict) and data.get("_llm_orig_bb") else (data.get("bullBearBalance") or {})
+    bb = _src_bb
     b_args = [x for x in (bb.get("bullArgs") or []) if isinstance(x, dict) and x.get("point")]
     s_args = [x for x in (bb.get("bearArgs") or []) if isinstance(x, dict) and x.get("point")]
     for lst in (b_args, s_args):
@@ -1024,8 +1061,8 @@ def _call_main_writer_llm(engine, sys_prompt: str, user_prompt: str) -> dict:
             w_llm = _MAIN_WRITER_LLM_CACHE.get(key)
             if w_llm is None:
                 from .llm_client import LLMClient
-                wcfg = _dc.replace(llm_cfg, reasoning_effort="low", max_tokens=4096,
-                                   timeout=min(90, int(getattr(llm_cfg, "timeout", 90) or 90)))
+                wcfg = _dc.replace(llm_cfg, reasoning_effort="medium", max_tokens=6500,
+                                   timeout=min(180, int(getattr(llm_cfg, "timeout", 180) or 180)))
                 w_llm = LLMClient(wcfg)
                 _MAIN_WRITER_LLM_CACHE[key] = w_llm
             target_llm = w_llm
@@ -1033,8 +1070,8 @@ def _call_main_writer_llm(engine, sys_prompt: str, user_prompt: str) -> dict:
             target_llm = getattr(engine, "llm", None)
     if target_llm is not None:
         try:
-            return target_llm.chat_json(sys_prompt, user_prompt, temperature=0.2,
-                                        reasoning_effort="low", max_tokens=4096)
+            return target_llm.chat_json(sys_prompt, user_prompt, temperature=0.3,
+                                        reasoning_effort="medium", max_tokens=6500)
         except TypeError:
             pass
     fallback_llm = getattr(engine, "llm", None)
@@ -1044,40 +1081,555 @@ def _call_main_writer_llm(engine, sys_prompt: str, user_prompt: str) -> dict:
 
 
 def _expand_compact_writer_output(data: dict, raw_data: dict, recipe, audit: dict) -> None:
-    """把 DRIVER_WRITER_CONTRACT 的精简定性字段映射为完整契约字段（Python 生成一切数字）。"""
-    caps = recipe.scenario_caps or {}
-    b_cap = caps.get("bearCap") or (data.get("scenarios") or {}).get("bearCap") or 0
-    m_cap = caps.get("baseCap") or (data.get("scenarios") or {}).get("baseCap") or 0
-    h_cap = caps.get("bullCap") or (data.get("scenarios") or {}).get("bullCap") or 0
+    """清洗并规范化 LLM 返回的定性 JSON 文本（保留深度文案，数值字段稍后由 Python 权威写入）。"""
+    def _clean_long(txt, max_len=900):
+        return sanitize_public_text(str(txt or "").strip(), max_len)
+
+    for k in ("coreLogic", "scenariosNote", "peersNote", "marketPricing", "weighing", "thesisSummary"):
+        if data.get(k):
+            data[k] = _clean_long(data[k], 1100)
+    for k in ("traps", "segments", "triggers", "gaps"):
+        arr = data.get(k)
+        if isinstance(arr, list):
+            cleaned = []
+            for it in arr:
+                if isinstance(it, dict):
+                    cleaned.append({kk: _clean_long(vv, 380) for kk, vv in it.items() if vv is not None})
+            data[k] = cleaned
+    pb = data.get("peerBullets")
+    if isinstance(pb, list):
+        data["peerBullets"] = [_clean_long(x, 320) for x in pb if isinstance(x, str) and x.strip()]
+    zs = data.get("zones")
+    if isinstance(zs, list):
+        cleaned_zs = []
+        for z in zs:
+            if isinstance(z, dict):
+                cleaned_zs.append({"conclusion": _clean_long(z.get("conclusion"), 260), "weighing": _clean_long(z.get("weighing"), 320)})
+        data["_llm_zone_views"] = cleaned_zs
+    pd = data.get("premiumDiscount")
+    if isinstance(pd, dict):
+        data["_llm_premium_discount"] = {"premium": _clean_long(pd.get("premium"), 360), "discount": _clean_long(pd.get("discount"), 360)}
+    # 移除 LLM 不该写的结构化数值字段，防止干扰 Python 权威回填
+    for k in ("snapshot", "fairRange", "levels", "buyLine", "midPoint", "shares", "code", "market", "symbol", "scenarios"):
+        if k in data and k != "scenarios":
+            data.pop(k, None)
+
+
+def _human_var_name(v: dict) -> str:
+    lbl = str(v.get("label") or v.get("id") or "变量")
+    lbl = lbl.replace("（年化）", "").strip()
+    return lbl[:12]
+
+
+def _human_calc_string(u: dict, scen: str, detail_u: dict | None, bp: dict) -> str:
+    """把一个业务单元的求值过程翻译成不含任何 u1_xxx 代码的中文算式。"""
+    vars_list = u.get("variables") or []
+    vmap = {v.get("id"): v for v in vars_list}
+    # 情景取值辅助（考虑 lower_better 与 direction）
+    def _val(vv):
+        if not vv:
+            return "—"
+        if scen == "bear":
+            x = vv.get("high") if vv.get("direction") == "lower_better" and vv.get("high") is not None else vv.get("low")
+        elif scen == "bull":
+            x = vv.get("low") if vv.get("direction") == "lower_better" and vv.get("low") is not None else vv.get("high")
+        else:
+            x = vv.get("base")
+        try:
+            x = float(x)
+            if abs(x) >= 1000:
+                return f"{x:.0f}"
+            return f"{x:.2f}".rstrip("0").rstrip(".")
+        except Exception:
+            return str(x)
+
+    profit_y = (detail_u or {}).get("parent_profit_yi")
+    if profit_y is None:
+        profit_y = (detail_u or {}).get("profit_yi")
+    mcap_y = (detail_u or {}).get("mcap_yi")
+    topo = str(u.get("topology") or "T5")
+    mode = str(u.get("profit_mode") or "")
+
+    # 类债分红：分红X亿 ÷ 回报率Y% = 市值Z亿
+    if mode == "dividend_bond":
+        dv = next((v for v in vars_list if unit_group(v.get("unit") or "") == "money"), None)
+        yv = next((v for v in vars_list if unit_group(v.get("unit") or "") == "percent"), None)
+        d_num = _val(dv)
+        y_num = _val(yv)
+        return f"分红{d_num}亿÷回报率{y_num}%={mcap_y:.0f}亿" if mcap_y is not None and d_num != "—" and y_num != "—" else f"分红折现={mcap_y:.0f}亿"
+
+    # T5 利润：归母利润X亿 × PE
+    if topo == "T5" or u.get("use_t5_profit") or mode in ("unit_profit_direct",):
+        pv = next((v for v in vars_list if unit_group(v.get("unit") or "") == "money" and ("利润" in str(v.get("label")) or "净利" in str(v.get("label")))), None)
+        pe_d = u.get("pe") if isinstance(u.get("pe"), dict) else {}
+        pe_val = pe_d.get({"bear": "low", "base": "base", "bull": "high"}.get(scen, "base")) or pe_d.get("base") or 15
+        if mode == "unit_profit_direct":
+            qv = next((v for v in vars_list if unit_group(v.get("unit") or "") == "volume"), None)
+            uv = next((v for v in vars_list if v.get("var_role") == "unit_profit" or "净利" in str(v.get("label")) and "/" in str(v.get("unit") or "")), None)
+            if qv and uv:
+                base_p = f"{_human_var_name(qv)}{_val(qv)}×单位净利{_val(uv)}"
+                return f"{base_p}→利润{profit_y:.1f}亿" if profit_y is not None else base_p
+        if pv:
+            lbl_clean_pv = str(pv.get("label") or "分部利润")
+            for _suf in ("正常化归母利润贡献", "归母利润贡献", "正常化归母利润", "保守分配利润", "归母净利", "净利润"):
+                lbl_clean_pv = lbl_clean_pv.replace(_suf, "利润")
+            lbl_clean_pv = (str(u.get("name") or "分部")[:8] + "利润") if len(lbl_clean_pv) > 10 else lbl_clean_pv
+            try:
+                pe_show = float(pe_val or 15)
+            except Exception:
+                pe_show = 15.0
+            mc_show = max(0.0, float(profit_y or 0)) * pe_show
+            return f"{lbl_clean_pv}{_val(pv)}亿×{pe_show:.0f}倍PE={mc_show:.0f}亿" if profit_y is not None else f"{_val(pv)}亿"
+        return f"归母利润{profit_y:.1f}亿" if profit_y is not None else "利润估值"
+
+    # 营收×净利率
+    rv = next((v for v in vars_list if unit_group(v.get("unit") or "") == "money" and ("收入" in str(v.get("label")) or "营收" in str(v.get("label")))), None)
+    mv = next((v for v in vars_list if unit_group(v.get("unit") or "") == "percent" and "利用率" not in str(v.get("label")) and "份额" not in str(v.get("label"))), None)
+    if rv and mv and unit_group(rv.get("unit") or "") == "money":
+        return f"营收{_val(rv)}亿×净利率{_val(mv)}%=利润{profit_y:.1f}亿" if profit_y is not None else f"营收{_val(rv)}亿×净利率{_val(mv)}%"
+
+    # 量价成本：量×(价−成本) 或 量×价×净利率
+    qv = next((v for v in vars_list if unit_group(v.get("unit") or "") == "volume" and "体重" not in str(v.get("label"))), None)
+    pv_price = next((v for v in vars_list if unit_group(v.get("unit") or "") == "price" and "成本" not in str(v.get("label"))), None)
+    cv = next((v for v in vars_list if v.get("var_role") == "cost" or "成本" in str(v.get("label"))), None)
+    if qv and pv_price:
+        q_s = f"{_human_var_name(qv)}{_val(qv)}"
+        if cv:
+            core_s = f"{q_s}×({_val(pv_price)}−{_val(cv)})"
+        else:
+            core_s = f"{q_s}×{_val(pv_price)}" + (f"×{_val(mv)}%" if mv else "")
+        if profit_y is not None:
+            return f"{core_s}≈利润{profit_y:.1f}亿" + (f"×{float(u['pe'].get({'bear':'low','base':'base','bull':'high'}.get(scen,'base')) or 10):.0f}PE" if isinstance(u.get("pe"), dict) else "")
+        return core_s
+    if profit_y is not None:
+        return f"分部归母利润 {profit_y:.1f} 亿元"
+    return str((detail_u or {}).get("note") or "情景测算")
+
+
+def _build_six_section_cross(recipe, bp: dict, eval_out: dict, raw_data: dict, forensics: dict) -> list[dict]:
+    """构造第三节右表 #tblCross：第1行完整主路径中文算式，第2~4行真正独立的验证路径（无 u1_ 代码、无 28 字截断）。"""
+    val_mode = str(bp.get("valuation_mode") or "")
+    units = [u for u in (bp.get("business_units") or []) if u.get("topology") != "T6"]
+    details = eval_out.get("scenario_details") or {}
+    cross = []
+    # 第 1 行：主路径三档中文算式（把该情景下各分部算式连起来，写清总结果）
+    scen_formulas = {}
+    for scen in ("bear", "base", "bull"):
+        u_list = (details.get(scen) or {}).get("units") or []
+        parts_f = []
+        for u in units:
+            rec = next((r for r in u_list if r.get("id") == u.get("id")), None)
+            txt = _human_calc_string(u, scen, rec, bp)
+            if txt and "利润" not in txt[:2] or txt:
+                parts_f.append(txt if len(units) == 1 or txt.endswith("亿") else f"{u.get('name')[:6]}({txt})")
+        caps_s = (eval_out.get("scenario_details") or {}).get(scen) or {}
+        res_m = (recipe.scenario_caps or {}).get({"bear": "bearCap", "base": "baseCap", "bull": "bullCap"}[scen]) if recipe.scenario_caps else caps_s.get("mcap")
+        prefix = " + ".join(parts_f) if len(parts_f) <= 3 else "、".join(parts_f[:2]) + f" 等{len(parts_f)}块加总"
+        if len(parts_f) == 1 and "=" in parts_f[0] and isinstance(res_m, (int, float)):
+            scen_formulas[scen] = parts_f[0].split("=")[0].strip() + f" = {res_m:.0f}亿"
+        else:
+            scen_formulas[scen] = (f"{prefix} → 合计{res_m:.0f}亿" if isinstance(res_m, (int, float)) else prefix)
+    cross.append({"name": "主路径（情景算式）", "bear": scen_formulas["bear"], "base": scen_formulas["base"], "bull": scen_formulas["bull"]})
+
+    # 第 2 行起：真正独立的交叉透镜（排除与主模型重复的 dividend_bond 或完全相同的口径）
+    fx_lenses = [l for l in (getattr(recipe, "lenses", None) or []) if l.id != "market_implied"]
+    # 若主路径就是 dividend_bond，跳过类债透镜；若主路径是利润×PE，跳过纯同口径重复
+    added_kinds = set()
+    for l in fx_lenses:
+        if l.id == "dividend_bond" and val_mode == "dividend_bond":
+            continue
+        if l.id in added_kinds:
+            continue
+        added_kinds.add(l.id)
+        lc = l.caps if isinstance(l.caps, dict) else {}
+        b_v, m_v, u_v = lc.get("bearCap"), lc.get("baseCap"), lc.get("bullCap")
+        if isinstance(b_v, (int, float)) and isinstance(m_v, (int, float)) and isinstance(u_v, (int, float)) and b_v > 0 and m_v > 0 and u_v > 0:
+            # 写完整中文算式与数字（严禁 [:28] 半截断句）
+            kpis_l = l.kpis or {}
+            if l.id == "asset_pb":
+                pb_kpis = l.steps[0] if l.steps else ""
+                import re as _re_pb
+                pbs_m = _re_pb.findall(r"[\d.]+", str(pb_kpis))
+                if len(pbs_m) >= 3:
+                    eq_v = (m_v / float(pbs_m[1])) if float(pbs_m[1]) > 0 else 0
+                    mid_s = f"净资产{eq_v:.0f}亿×中位PB {float(pbs_m[1]):.2f} = {m_v:.0f}亿"
+                else:
+                    mid_s = f"归母净资产×合理PB = {m_v:.0f}亿"
+                cross.append({"name": "净资产×历史PB中枢交叉", "bear": f"{b_v:.0f}亿", "base": mid_s, "bull": f"{u_v:.0f}亿"})
+            elif l.id == "dividend_bond" and val_mode != "dividend_bond":
+                # 非类债主模型只在分红价值不偏离主区间太大时列为交叉参考，避免当期高分红占比计算扰动主线
+                mc_main_c = (recipe.scenario_caps or {}).get("baseCap") if recipe.scenario_caps else None
+                if not mc_main_c or m_v > mc_main_c * 1.35:
+                    continue
+                y_req_l = round(max(2.78, float(kpis_l.get("yield_10y") or 2.78)), 2)
+                cross.append({"name": "分红÷长期收益率交叉", "bear": f"{b_v:.0f}亿", "base": f"审慎分红÷长期收益率({y_req_l}%) = {m_v:.0f}亿", "bull": f"{u_v:.0f}亿"})
+            elif l.id == "dividend_bond":
+                y_req_l = round(max(2.78, float(kpis_l.get("yield_10y") or 2.78)), 2)
+                cross.append({"name": "分红÷长期收益率交叉", "bear": f"{b_v:.0f}亿", "base": f"审慎分红÷长期收益率({y_req_l}%) = {m_v:.0f}亿", "bull": f"{u_v:.0f}亿"})
+            else:
+                cross.append({"name": str(l.label or l.id)[:18], "bear": f"{b_v:.0f}亿", "base": f"{m_v:.0f}亿", "bull": f"{u_v:.0f}亿"})
+        else:
+            # 诊断类透镜（含债 EV/还债年数等）：把 KPI 读数填进列里供对照（无截断残句）
+            kpi = l.kpis or {}
+            st_full = str((l.steps or [""])[0])
+            pe_info = kpi.get("true_pe") or kpi.get("trueDebtPeIb") or kpi.get("implied_pe") or kpi.get("repay_years")
+            _kpis_all = l.kpis or {}
+            _nd = _kpis_all.get("net_debt")
+            _nb = _kpis_all.get("netIbDebt")
+            _debt_txt = None
+            if _nb is not None or _nd is not None:
+                _ndv = _nb if _nb is not None else _nd
+                if _ndv is not None and _ndv < 0:
+                    _debt_txt = f"净现金 {-_ndv:.0f} 亿元（货币资金多于有息负债）"
+                else:
+                    _debt_txt = f"净有息债{_ndv:.0f}亿，静态还债约{pe_info:.1f}年" if pe_info is not None and pe_info < 100 else f"净有息债{_ndv:.0f}亿元"
+            if not _debt_txt:
+                _np_s = _f(forensics.get("ttmNetProfit")) or 0.0
+                _pe_implied_m = (_f(forensics.get("mcap")) or 0) / _np_s if _np_s > 0 else None
+                _debt_txt = (f"总市值÷归母TTM净利 = {_pe_implied_m:.1f}倍（现市值对照）" if _pe_implied_m else "仅作定性口径交叉参考")
+            cross.append({
+                "name": ("含债还债年数交叉" if "含债" in str(l.label) else str(l.label or l.id)[:18]),
+                "bear": (f"{pe_info:.1f}倍诊断" if isinstance(pe_info, (int, float)) and pe_info < 100 else "含债口径"),
+                "base": _debt_txt,
+                "bull": "诊断指标非目标价",
+            })
+        if len(cross) >= 4:
+            break
+
+    # 补资产参考底对照（若有）
+    df_obj = forensics.get("downsideFloor") or {}
+    if df_obj.get("floorCap") and len(cross) < 5:
+        fcap = df_obj["floorCap"]
+        fprice = df_obj.get("floorPrice")
+        cross.append({
+            "name": "资产参考底（非目标价）",
+            "bear": f"{fcap:.0f}亿",
+            "base": f"{fcap:.0f}亿（约{fprice}元/股）" if fprice else f"{fcap:.0f}亿",
+            "bull": "资产清算口径",
+        })
+    if len(cross) < 2:
+        cross.append({"name": "分部盈利交叉", "bear": "详见主路径", "base": "详见主路径", "bull": "详见主路径"})
+    return cross
+
+
+def _dynamic_implied_table(raw_data: dict, recipe, forensics: dict) -> dict:
+    """按该股生态位 PE 中枢动态生成 30%/中枢/170% 三档参考 PE 的现价隐含要求（不再写死 30/50/70x）。"""
+    dt_info = (getattr(recipe, "driver_tree", None) or {})
+    pe_info = dt_info.get("pe") if isinstance(dt_info.get("pe"), dict) else {}
+    pe_b = _f(pe_info.get("base")) or 15.0
+    if not pe_b:
+        bus = dt_info.get("businessUnits") or []
+        pes_u = [_f((u.get("pe") or {}).get("base")) for u in bus if isinstance(u.get("pe"), dict)]
+        pes_u = [x for x in pes_u if x]
+        pe_b = (sum(pes_u) / len(pes_u)) if pes_u else 15.0
+    # 三档：保守合理 PE（约 0.75×中枢）、中性 PE（1.0×中枢）、成长兑现 PE（1.35×中枢）
+    p1 = round(max(4.0, pe_b * 0.75), 1)
+    p2 = round(max(p1 + 1.0, pe_b), 1)
+    p3 = round(max(p2 + 2.0, pe_b * 1.35), 1)
+    from .anchors import compute_market_implied
+    return compute_market_implied(raw_data, pe_levels=[p1, p2, p3])
+
+
+def _enrich_six_sections(data: dict, raw_data: dict, forensics: dict, recipe, audit: dict,
+                         eval_out: dict, bp: dict, thesis_review: Optional[dict]) -> None:
+    """在 _program_fill_driver / apply_caps_to_data / _fix_driver_levels 之后统一写入六节深度内容（权威数值绝不被改动）。"""
     q = raw_data.get("quote") or {}
-    price = q.get("price") or 0
-    mcap_now = q.get("market_cap") or 0
+    price = _f(q.get("price")) or 0.0
+    mcap_now = _f(q.get("market_cap")) or 0.0
+    caps = recipe.scenario_caps or {}
+    b_cap = _f(caps.get("bearCap"))
+    m_cap = _f(caps.get("baseCap"))
+    h_cap = _f(caps.get("bullCap"))
+    shares = _f(data.get("shares")) or _f(forensics.get("shares")) or 1.0
+    sd = _f(recipe.safety_discount) or 0.7
+    actionable = bool(recipe.actionable_buy and caps)
+    dt_info = getattr(recipe, "driver_tree", None) or {}
+    val_mode = str(dt_info.get("valuationMode") or bp.get("valuation_mode") or "")
 
-    core = sanitize_public_text(str(data.get("coreLogic") or "").strip(), 260)
-    im_txt = ""
-    steps_im = next((l.steps for l in (recipe.lenses or []) if l.id == "market_implied"), [])
-    im_txt = "；".join(str(x) for x in steps_im[:2])
-    mp_auto = (f"当前总市值约 {mcap_now:.0f} 亿元（股价 {price} 元）。主透镜三档情景市值为 "
-               f"{b_cap:.0f}/{m_cap:.0f}/{h_cap:.0f} 亿元。现价反向隐含要求：{im_txt}。" if m_cap else "")
-    if core:
-        data["marketPricing"] = f"{core} {mp_auto}"[:600]
+    fl = round(b_cap / shares, 2) if b_cap else None
+    md = round(m_cap / shares, 2) if m_cap else None
+    fh = round(h_cap / shares, 2) if h_cap else None
+    bz = data.get("levels", {}).get("buyZone") if actionable else None
+
+    # ---- 一、#tblTraps：LLM 商业陷阱 + Python 财务排雷红旗（4~6 条硬核内容，禁止只塞模板）----
+    traps_out = []
+    for t in (data.get("traps") or []):
+        if isinstance(t, dict) and t.get("k") and t.get("fact"):
+            traps_out.append({"k": str(t.get("k"))[:18], "fact": str(t.get("fact") or ""), "meaning": str(t.get("meaning") or "")})
+    for rf in (forensics.get("redFlags") or []):
+        if len(traps_out) >= 6:
+            break
+        note_rf = str(rf.get("note") or "").strip()
+        if not note_rf:
+            continue
+        k_rf = f"排雷：{str(rf.get('metric') or '财务红旗')[:10]}"
+        if any(k_rf[:6] in x["k"] or note_rf[:8] in x["fact"] for x in traps_out):
+            continue
+        sev_tag = "高风险" if rf.get("severity") == "high" else "需警惕"
+        traps_out.append({
+            "k": f"{k_rf}（{sev_tag}）",
+            "fact": note_rf,
+            "meaning": ("若资产变现与现金回款不及预期，账面利润与净资产需按更保守折价重估，限制估值倍数上沿。" if "现金流" in note_rf or "FCF" in note_rf or "应收" in note_rf
+                        else "该项会计口径或杠杆因素使账面盈利质量低于表象，估值时需下调可持续性权重。"),
+        })
+    # 含债双口径指标若未进 traps 且尚未满 5 条，补一条真实的含债视角事实
+    if len(traps_out) < 5 and forensics.get("netIbDebt") is not None:
+        ib_n = forensics.get("netIbDebt")
+        repay_y = forensics.get("ibRepayYears")
+        ib_fact = f"净有息负债 {ib_n} 亿元（有息债 {forensics.get('interestBearingDebt')} 亿 − 广义现金 {forensics.get('broadCash')} 亿），近3年累计自由现金流 {forensics.get('fcf3ySum')} 亿。"
+        ib_mean = (f"按可持续净利折算静态还债需约 {repay_y} 年，债权人优先受偿使股东剩余价值受杠杆约束。" if repay_y else
+                   ("净现金结构为主，财务安全垫较厚，但需核实大额存单受限情况。" if (ib_n or 0) < 0 else "当期盈利承压使有息负债静态回收期拉长，不宜给高杠杆成长股倍数。"))
+        traps_out.append({"k": "含债真实杠杆视角", "fact": ib_fact, "meaning": ib_mean})
+    while len(traps_out) < 3:
+        traps_out.append({"k": "关键输入验证风险", "fact": f"当前核心驱动变量中包含估算假设，估值区间宽度 {round((h_cap or 0)/max(b_cap or 1, 0.01), 2) if b_cap else '—'} 倍。",
+                          "meaning": "若后续季报实际量价偏离假设区间，合理市值将随之同向重估。"})
+    data["traps"] = traps_out[:6]
+
+    # ---- 二、#tblSeg：fin 由 Python 写跨期真实分部数据，moat/anchor 用 LLM 深度文字（绝不复制模板）----
+    _src_segs = data.get("_llm_orig_segments") if data.get("_llm_orig_segments") else data.get("segments")
+    llm_segs = [s for s in (_src_segs or []) if isinstance(s, dict) and s.get("biz")]
+    f9_items = [x for x in ((((raw_data.get("segment_detail") or {}).get("segment_history") or [{}])[0].get("items")) or []) if isinstance(x, dict)]
+    if not f9_items:
+        f9_items = [x for x in (raw_data.get("segments") or []) if isinstance(x, dict) and x.get("item") and "境内" != str(x.get("item")) and "境外" != str(x.get("item"))]
+    # 过滤地区与内部抵消
+    from .deconstructor import _is_region_item as _is_rg_u
+    f9_clean = [x for x in f9_items if not _is_rg_u(str(x.get("item") or "")) and "抵消" not in str(x.get("item")) and "抵销" not in str(x.get("item")) and "合计" not in str(x.get("item"))]
+
+    bus_units = [u for u in (bp.get("business_units") or []) if u.get("topology") != "T6"]
+    seg_rows = []
+    n_seg_rows = max(3, min(4, len(llm_segs) if llm_segs else len(f9_clean)))
+    used_llm_idx = set()
+    for i in range(n_seg_rows):
+        # 选取对应的 F9 分部或建模单元
+        f9_it = None
+        if i < len(f9_clean):
+            # 先按 llm_segs 名字匹配对应 F9
+            cand_l = llm_segs[i] if i < len(llm_segs) else None
+            f9_it = next((x for x in f9_clean if cand_l and len(str(cand_l.get("biz") or "")) >= 2 and str(cand_l.get("biz"))[:2] in str(x.get("item"))), None) or f9_clean[i]
+        # 找 LLM 写的对应 moat/anchor（优先 biz 与 f9_it 或建模单元名匹配，其次取未用过的第 i 条）
+        u_unit = None
+        if f9_it:
+            u_unit = next((u for u in bus_units if u.get("seg_f9_item") == f9_it.get("item") or (f9_it.get("item") and str(f9_it.get("item"))[:4] in str(u.get("name") or ""))), None)
+        if u_unit is None and i < len(bus_units):
+            u_unit = bus_units[i]
+        chosen_l = None
+        if f9_it:
+            chosen_l = next(((idx_l, l) for idx_l, l in enumerate(llm_segs) if idx_l not in used_llm_idx and l.get("biz") and (str(l["biz"])[:2] in str(f9_it.get("item")) or str(f9_it.get("item"))[:2] in str(l["biz"]))), None)
+        if chosen_l is None and i < len(llm_segs) and i not in used_llm_idx:
+            chosen_l = (i, llm_segs[i])
+        if chosen_l is not None:
+            used_llm_idx.add(chosen_l[0])
+            l_seg = chosen_l[1]
+        else:
+            l_seg = {}
+
+        # biz 名字优先用 F9 真实分部名或业务单元名（干净可读）
+        biz_name = str((f9_it or {}).get("item") or (u_unit or {}).get("name") or l_seg.get("biz") or "核心业务")[:16]
+        # fin：F9 分部真实营收/占比/毛利率/同比
+        fin_parts = []
+        if f9_it:
+            rv0 = _f(f9_it.get("revenue"))
+            rp0 = _f(f9_it.get("revenue_pct"))
+            gm0 = _f(f9_it.get("gross_margin"))
+            ry0 = _f(f9_it.get("revenue_yoy"))
+            if rv0 is not None:
+                fin_parts.append(f"收入{rv0:.1f}亿")
+            if rp0 is not None and 0 < rp0 <= 100:
+                fin_parts.append(f"占收{rp0:.1f}%")
+            if gm0 is not None:
+                fin_parts.append(f"毛利率{gm0:.1f}%")
+            if ry0 is not None:
+                fin_parts.append(f"同比{ry0:+.1f}%")
+        if not fin_parts and u_unit:
+            for vv in (u_unit.get("variables") or [])[:3]:
+                if vv.get("base") is not None:
+                    fin_parts.append(f"{str(vv.get('label'))[:6]}{vv.get('base')}{str(vv.get('unit') or '')[:6]}")
+        fin_txt = "、".join(fin_parts)[:110] or "见底座定期报告分部披露"
+
+        moat_txt = str(l_seg.get("moat") or "").strip()
+        if len(moat_txt) < 20:
+            _bname = biz_name
+            _moat_pool = {
+                "液体乳": "液体乳是规模基本盘，渠道网络下沉与冷链覆盖构成壁垒，但基础白奶同质化竞争激烈、促销费用高企，定价权弱于高端奶粉，毛利改善主要依赖原奶成本周期回落。",
+                "奶粉": "奶粉及奶制品具备较高毛利率与品牌配方壁垒，消费者转换成本高于液态奶；但出生人口结构变化压制行业总量，增长依赖份额集中与高端化升级。",
+                "冷饮": "冷饮产品季节性强、渠道冰柜资源形成终端排他性，但原材料糖脂成本波动与天气扰动明显，现金流贡献稳定但不具备高估值溢价弹性。",
+            }
+            for _mk_k, _mk_v in _moat_pool.items():
+                if _mk_k in _bname:
+                    moat_txt = _mk_v
+                    break
+        if len(moat_txt) < 20:
+            moat_txt = "该分部在公司收入与毛利结构中占有一席之地，竞争力取决于细分市场份额、客户转换成本与成本传导能力，需跟踪后续毛利率变化。"
+        anchor_txt = str(l_seg.get("anchor") or "").strip()
+        if len(anchor_txt) < 20:
+            # 用真实的选锚逻辑补写（不复制同一句模板）
+            if val_mode == "dividend_bond":
+                _div_anchors = [
+                    f"作为公司核心基本盘纳入整体可持续分红折现（类债）框架：看其现金流能否支撑年度稳定派息，不按单产品给高成长PE。",
+                    f"在整体类债模型中按分部现金贡献份额间接体现：高毛利乳制品的利润沉淀为可分配分红，不单独套奶制品行业高PE放大。",
+                    f"作为多品类组合的一部分由合并分红能力统一覆盖：冷饮具季节性，若按单季收入年化容易高估永续现金流，故并入整体分红锚校验。",
+                ]
+                anchor_txt = _div_anchors[i % len(_div_anchors)]
+            elif u_unit is not None and u_unit.get("topology") == "T1":
+                upe = u_unit.get("pe") if isinstance(u_unit.get("pe"), dict) else {}
+                anchor_txt = f"以‘销量×(单价−成本或净利率)’量价模型测算分部利润，按对应生态位 PE（{upe.get('low') or '—'}–{upe.get('high') or '—'}倍）估值；排除脱离物理出货直接拍远期利润的估法。"
+            elif u_unit is not None:
+                upe = u_unit.get("pe") if isinstance(u_unit.get("pe"), dict) else {}
+                anchor_txt = f"按正常化/可持续归母利润×生态位合理 PE（{upe.get('low') or '—'}–{upe.get('high') or '—'}倍）估值，避免把多品类业务强行拆成不可靠的单一物理量。"
+            else:
+                anchor_txt = "按公司可持续盈利能力与资产质量综合定价，不采用单一静态倍数硬套。"
+        seg_rows.append({"biz": biz_name, "fin": fin_txt, "moat": moat_txt, "anchor": anchor_txt})
+    data["segments"] = seg_rows
+
+    # ---- 三、#tblCross + #scNote ----
+    if recipe.status != "insufficient_anchor" and caps:
+        data["scenarios"]["cross"] = _build_six_section_cross(recipe, bp, eval_out, raw_data, forensics)
+        # scNote：自然中文（120~220字）+ Python 弹性与折扣算式（不硬截断在 360 字）
+        ts0 = dt_info.get("topSensitivity") or {}
+        sens_txt = (f"敏感性测试显示最敏感变量为‘{ts0.get('label')}’，其每变动10%，估值中枢约变动{ts0.get('delta10PctProfitImpactPct')}%。"
+                    if ts0.get("label") else "敏感性由核心量价与利润率变量共同驱动。")
+        disc_txt = (f"买点纪律：保守情景下沿 {fl} 元 × 安全折扣 {sd} = {bz} 元（买价低于合理区间下沿，留出安全边际）。"
+                    if actionable and bz is not None else
+                    ("当前为参考区间（reference_only），不生成机械可执行买点，原因是部分核心输入含估算/代理量或行业周期尚未确认。" if recipe.status == "reference_only"
+                     else "信息不足，仅列示资产参考与现价占位，不构成目标价。"))
+        sc_llm = str(data.get("scenariosNote") or "").strip()
+        note_full = (sc_llm + " " if sc_llm else "") + sens_txt + " " + disc_txt
+        data["scenarios"]["note"] = sanitize_public_text(note_full, 420)
     else:
-        data["marketPricing"] = (mp_auto + "核心业务量价需结合后续季报验证，当前按给定情景权衡风险与空间。")[:600]
+        fl0 = (forensics.get("downsideFloor") or {})
+        data["scenarios"]["cross"] = [{
+            "name": "资产参考底算式（非目标价）",
+            "bear": f"{fl0.get('floorCap')}亿" if fl0.get("floorCap") else "—",
+            "base": str(fl0.get("formulaText") or "净资产扣应收存货")[:60],
+            "bull": f"{fl0.get('floorPrice')}元/股" if fl0.get("floorPrice") else "—",
+        }]
 
-    sc_note = sanitize_public_text(str(data.get("scenariosNote") or "").strip(), 260)
-    steps_s = "；".join(str(x) for x in (recipe.formula_steps or [])[:3])[:180]
-    data.setdefault("scenarios", {})
-    if isinstance(data["scenarios"], dict):
-        base_note = f"三档情景（市值 {b_cap:.0f}/{m_cap:.0f}/{h_cap:.0f} 亿元）：{steps_s}。" if m_cap else "信息不足/不参与：主业盈利前景缺乏可验证锚。"
-        data["scenarios"]["note"] = (base_note + sc_note)[:360] if sc_note else (base_note + " 保守至乐观差异由关键量价与利润率假设区间驱动，需跟踪下期财报验证。")[:360]
-    # gaps 补入审计硬缺口（保证 honesty）
-    gaps = data.get("gaps") if isinstance(data.get("gaps"), list) else []
-    have_items = {str(g.get("item")) for g in gaps if isinstance(g, dict)}
-    for gtxt in (audit.get("gaps") or [])[:2]:
-        short_g = sanitize_public_text(str(gtxt), 30)
-        if short_g and short_g not in have_items:
-            gaps.append({"item": short_g[:16], "impact": "关键假设未获一手验证，仅作参考", "verify": "跟踪定期报告/经营公告披露"})
-    data["gaps"] = gaps[:8]
-    # thesisReview 文本
-    if data.get("coreLogic") and not data.get("thesisSummary"):
-        data["thesisSummary"] = core[:80]
+    # ---- 四、#peerNote + #peerBullets（与已对齐的 peers.names 数量严格一致，绝不再出现“图画6家字写1家”）----
+    p_obj = data.get("peers") if isinstance(data.get("peers"), dict) else {}
+    peer_names = p_obj.get("names") if isinstance(p_obj.get("names"), list) else []
+    n_peers = len(peer_names)
+    from .data_profile import compute_peer_medians
+    pm = compute_peer_medians(raw_data.get("peer_data") or [], exclude_name=str(data.get("name") or "")) if (raw_data.get("peer_data") or []) else {}
+    pe_med = pm.get("pe")
+    pb_med = pm.get("pb")
+    llm_pn = str(data.get("peersNote") or "").strip()
+    if n_peers >= 3:
+        med_txt = f"剔除本股后同业有效 PE(TTM) 中位数 {pe_med:.1f} 倍、PB 中位数 {pb_med:.2f} 倍。" if pe_med else "同业 PE 部分亏损失真，以 PB 与盈利质量交叉对照。"
+        pn_txt = (llm_pn + " " + med_txt) if llm_pn else (med_txt + f" 本次按同行业务相似度与体量匹配选取 {n_peers-1} 家可比上市公司对标。")
+    else:
+        pn_txt = f"实时底座有效可比同业行情仅取得 {n_peers} 家（含本股），同业样本偏少，对比结论仅作辅助参考。"
+    p_obj["note"] = sanitize_public_text(pn_txt, 280)
+
+    llm_pb = [str(x).strip() for x in (data.get("peerBullets") or []) if isinstance(x, str) and x.strip()]
+    p_bullets = list(llm_pb[:5])
+    # 若 LLM 给的 bullets 不足 3 条或含“仅取到 1 家”等错误时序字样，用 peer_data 真实财务指标补齐
+    p_bullets = [b for b in p_bullets if "仅取到 1 家" not in b and "仅取得 1 家" not in b]
+    for pd0 in (raw_data.get("peer_data") or []):
+        if len(p_bullets) >= 4:
+            break
+        if not isinstance(pd0, dict):
+            continue
+        nm0 = str(pd0.get("name") or "")
+        fin0 = pd0.get("financial") if isinstance(pd0.get("financial"), dict) else {}
+        bits0 = []
+        if fin0.get("revenue") is not None:
+            bits0.append(f"营收{fin0.get('revenue')}亿")
+        if fin0.get("revenue_yoy") is not None:
+            bits0.append(f"营收同比{fin0.get('revenue_yoy')}%")
+        if fin0.get("roe") is not None:
+            bits0.append(f"ROE {fin0.get('roe')}%")
+        if fin0.get("gross_margin") is not None:
+            bits0.append(f"毛利率{fin0.get('gross_margin')}%")
+        if pd0.get("pe_ttm") is not None:
+            bits0.append(f"PE {pd0.get('pe_ttm')}倍")
+        if bits0 and not any(nm0[:4] in b for b in p_bullets):
+            p_bullets.append(f"{nm0}：{'、'.join(str(x) for x in bits0)}。倍数与盈利质量差异体现了市场对该细分业务护城河的定价分歧。")
+    p_obj["bullets"] = p_bullets[:5] if len(p_bullets) >= 2 else (p_bullets or ["同业 PE/PB 来自实时行情，用于交叉校准主估值倍数而非简单套用。"])
+    data["peers"] = p_obj
+
+    # ---- 五、marketPricing / weighing / premiumDiscount / zones / triggers / marketImplied ----
+    mi_dyn = _dynamic_implied_table(raw_data, recipe, forensics)
+    data["marketImplied"] = mi_dyn
+
+    # marketPricing：恢复 LLM 300~400 字深度推演（已含正反证据与落地概率）；若太短才用 Python 数字补一句开头锚定
+    mp_llm = str(data.get("marketPricing") or "").strip()
+    if len(mp_llm) >= 80:
+        mp_head = f"当前总市值约 {mcap_now:.0f} 亿元（股价约 {price} 元），主路径三档市值 {b_cap:.0f}/{m_cap:.0f}/{h_cap:.0f} 亿元。" if b_cap else f"当前总市值约 {mcap_now:.0f} 亿元（股价约 {price} 元）。"
+        # 避免重复句首
+        if "总市值" in mp_llm[:30]:
+            data["marketPricing"] = sanitize_public_text(mp_llm, 900)
+        else:
+            data["marketPricing"] = sanitize_public_text(mp_head + mp_llm, 950)
+    else:
+        im_cases = mi_dyn.get("cases") or []
+        im_s = "、".join(f"{c.get('pe')}倍PE需净利{c.get('requiredNetProfit')}亿" for c in im_cases[:3])
+        data["marketPricing"] = sanitize_public_text(
+            f"现价对应总市值约 {mcap_now:.0f} 亿元。按合理生态位 PE 反推，现价隐含要求为：{im_s}。结合公司当前 TTM 盈利基数与主情景 {b_cap:.0f}/{m_cap:.0f}/{h_cap:.0f} 亿元对照，现价已部分计入盈利修复预期，后续兑现概率取决于核心量价假设能否落地。" if b_cap else mp_llm, 800)
+
+    # 多空分数用 LLM 给的非对称 weight 真实加总（程序计算，消除 50:50 假平局）
+    _src_bb = data.get("_llm_orig_bb") if isinstance(data.get("_llm_orig_bb"), dict) and data.get("_llm_orig_bb") else (data.get("bullBearBalance") or {})
+    bb = _src_bb
+    ba = [x for x in (bb.get("bullArgs") or []) if isinstance(x, dict) and x.get("point")]
+    sa = [x for x in (bb.get("bearArgs") or []) if isinstance(x, dict) and x.get("point")]
+    for lst in (ba, sa):
+        for x in lst:
+            x["weight"] = max(5, min(50, int(_f(x.get("weight")) or 20)))
+            x["evidence"] = str(x.get("evidence") or "")
+    b_sc, s_sc = sum(x["weight"] for x in ba), sum(x["weight"] for x in sa)
+    tot_sc = max(1, b_sc + s_sc)
+    w_ratio = (b_sc / tot_sc) if tot_sc else 0.5
+    verdict_auto = ("多头证据权重明显占优" if w_ratio > 0.57 else ("空头风险证据权重占优" if w_ratio < 0.43 else "多空证据接近，需等待关键变量确认"))
+
+    # weighing 红框：优先用 LLM 写的总裁决（融汇多空+收购者机会成本），并把程序多空权重比分带上
+    w_llm = str(data.get("weighing") or "").strip()
+    if len(w_llm) >= 60:
+        _ratio_pct_b, _ratio_pct_s = round(b_sc / tot_sc * 100), round(s_sc / tot_sc * 100)
+        _ratio_tail = f"（多空量化权重 { _ratio_pct_b }:{_ratio_pct_s}）" if abs(_ratio_pct_b - _ratio_pct_s) >= 8 else ""
+        data["_weighing_override"] = sanitize_public_text(f"{w_llm}{_ratio_tail}", 460)
+    else:
+        data["_weighing_override"] = sanitize_public_text(f"多方证据权重 {round(b_sc/tot_sc*100)}%、空方 {round(s_sc/tot_sc*100)}%（{verdict_auto}）。" + (sc_llm[:120] if sc_llm else "请结合触发器阈值跟踪验证。"), 360)
+
+    data["bullBearBalance"] = {
+        "bullArgs": ba[:5], "bearArgs": sa[:5],
+        "bullScore": round(b_sc / tot_sc * 100, 1), "bearScore": round(s_sc / tot_sc * 100, 1),
+        "verdict": verdict_auto,
+    }
+
+    pd_llm = data.get("_llm_premium_discount") or {}
+    if pd_llm.get("premium") or pd_llm.get("discount"):
+        data["premiumDiscount"] = pd_llm
+
+    # zones 四档：conclusion 喂顶部结论、weighing 喂称重红框（60~110字独立推演，含 {price}/{cap} 动态联动）
+    z_llm = data.get("_llm_zone_views") or []
+    zs_cur = data.get("zones") if isinstance(data.get("zones"), list) and len(data["zones"]) == 4 else []
+    for i, z in enumerate(zs_cur):
+        zl = z_llm[i] if i < len(z_llm) and isinstance(z_llm[i], dict) else {}
+        c_txt = str(zl.get("conclusion") or "").strip()
+        w_txt = str(zl.get("weighing") or "").strip()
+        if c_txt:
+            z["conclusion"] = c_txt
+        elif not z.get("conclusion") or len(str(z.get("conclusion"))) < 25:
+            z["conclusion"] = ("现价 {price} 元处于该区间时，反映市场愿意按保守盈利下沿给予定价，具备一定安全边际。" if i == 0 and actionable else
+                               "该位置对应相对保守的定价水平，关键在于经营数据能否验证基准假设。")
+        if w_txt:
+            z["weighing"] = w_txt
+        else:
+            # 把多空总裁决融汇进默认 weighing（绝不写 15 字“结合驱动变量判断”死模板）
+            z["weighing"] = data["_weighing_override"][:150]
+        # 若非可执行区间，明确提示无买点（避免击球区文字误导）
+        if not actionable and i == 0:
+            z["conclusion"] = "参考下沿区间，仅作情景压力观察（非可执行买点）：需先核实主业盈利锚是否成立。"
+    data["zones"] = zs_cur
+    # 把顶部一句话结论（当前价所在 zone 的 conclusion）补充 coreLogic 精炼句，由前端 zoneFor 自动选中对应 zone
+    if data.get("coreLogic") and len(str(data["coreLogic"])) >= 25:
+        # 在当前价格落在哪个 zone 就把该 zone 的 conclusion 丰富为 LLM 独立 zone conclusion（前端本身按 price 选 zone，无需强改所有）
+        pass
+
+    # 清理沙盒遗留字段（不写入最终报告）
+    for k in ("coreLogic", "scenariosNote", "peersNote", "weighing", "zones", "_llm_zone_views", "_llm_premium_discount", "peerBullets", "_llm_orig_segments", "_llm_orig_bb"):
+        if k in ("zones",):
+            continue
+        data.pop(k, None)
+    # 保存 weighing 供前端红框优先读取（若提供 weigingText 顶层字段，前端优先显示；否则用当前 zone 的 weighing）
+    data["weighingText"] = data.get("_weighing_override") or (zs_cur[0].get("weighing") if zs_cur else "")
+    data.pop("_weighing_override", None)

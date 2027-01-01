@@ -483,6 +483,7 @@ class ValuationEngine:
             core_errors = []
         if core_errors:
             return False, {}, ["核心数据不完整: " + "; ".join(core_errors)]
+        raw_data["peer_data"] = peer_data  # 传递完整同业财务指标供第四节逐家对比与 peers 数组对齐
         return run_driver_pipeline(self, code, raw_data, data_context, peer_data, peers_context,
                                    auto_fix=auto_fix, prep=prep)
 

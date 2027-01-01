@@ -338,7 +338,7 @@ def _peer_revenue_growth_median(peer_data: list[dict] | None) -> Optional[float]
     return round(statistics.median(vals), 2) if vals else None
 
 
-def compute_market_implied(raw_data: dict) -> dict:
+def compute_market_implied(raw_data: dict, pe_levels: tuple | list | None = None) -> dict:
     """现价隐含要求（作者寒武纪式反向推导，输出给页面/LLM，仅作概率推演）。
 
     现价市值 ÷ 参考 PE(30/50/70x) → 所需归母净利 → ÷ TTM 净利率 → 所需营收，
@@ -372,7 +372,9 @@ def compute_market_implied(raw_data: dict) -> dict:
         if p is not None and p > 0 and rev is not None and rev > 0:
             margin = p / rev
             out["ttmNetMargin"] = round(margin * 100.0, 2)
-            for pe_ref in (30, 50, 70):
+            _pes_use = list(pe_levels) if pe_levels else [30, 50, 70]
+            for pe_ref in _pes_use:
+                pe_ref = int(pe_ref) if float(pe_ref).is_integer() else round(float(pe_ref), 2)
                 req_np = mcap / pe_ref
                 req_rev = req_np / margin
                 out["cases"].append({
@@ -380,6 +382,7 @@ def compute_market_implied(raw_data: dict) -> dict:
                     "requiredNetProfit": round(req_np, 2),
                     "requiredRevenue": round(req_rev, 2),
                     "revenueMultiple": round(req_rev / rev, 2),
+                    "profitMultiple": round(req_np / p, 2) if p else None,
                 })
             out["available"] = True
             out["note"] = ("按 TTM 净利率不变反推，仅作概率推演，不是预测、目标价或估值结论；"

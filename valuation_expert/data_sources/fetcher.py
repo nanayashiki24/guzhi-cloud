@@ -100,8 +100,40 @@ class DataFetcher:
             return mapped
 
         try:
-            from ..industry_peers import peers_for
-            peers = peers_for(code, industry_hint=industry_hint or "", market_cap=market_cap)
+            from ..industry_peers import peers_for, load_map
+            peers = list(peers_for(code, industry_hint=industry_hint or "", market_cap=market_cap) or [])
+            # 大市值龙头同业去微盘化：只在同三级/二级行业内选市值达标的真实头部同行（杜绝 2000 亿伊利对标 14 亿牧场）
+            if isinstance(market_cap, (int, float)) and market_cap >= 300.0:
+                m = load_map() or {}
+                _me_m = m.get(code) or {}
+                _t3_m, _t2_m = str(_me_m.get("tdx_l3") or ""), str(_me_m.get("tdx_l2") or "")
+                _same_t3 = [c for c, v in m.items() if c != code and isinstance(v, dict) and _t3_m and v.get("tdx_l3") == _t3_m]
+                _same_t2 = [c for c, v in m.items() if c != code and isinstance(v, dict) and _t2_m and v.get("tdx_l2") == _t2_m]
+                _pool_scope = _same_t3 or _same_t2 or [c for c in m.keys() if c != code]
+                try:
+                    q_rows = self.fetch_peers(_pool_scope[:36])
+                    _qual_t3, _qual_t2 = [], []
+                    for q in q_rows or []:
+                        if not isinstance(q, dict):
+                            continue
+                        qc = str(q.get("code") or "")
+                        mc_q = q.get("market_cap")
+                        if qc and qc != code and isinstance(mc_q, (int, float)) and mc_q >= market_cap * 0.04:
+                            if _same_t3 and qc in _same_t3:
+                                _qual_t3.append((mc_q, qc))
+                            if _t2_m and qc in _same_t2:
+                                _qual_t2.append((mc_q, qc))
+                    _chosen_pool = _qual_t3 if len(_qual_t3) >= 3 else (_qual_t2 if len(_qual_t2) >= 3 else [])
+                    if _chosen_pool:
+                        _chosen_pool.sort(key=lambda x: -x[0])
+                        _sorted_codes = [qc for _, qc in _chosen_pool]
+                        # 兼顾业务匹配：原推导中合格的放前面，其余按市值大小排
+                        _ordered = [c for c in peers if c in _sorted_codes] + [c for c in _sorted_codes if c not in peers]
+                        if len(_ordered) >= 3:
+                            peers = _ordered[:5]
+                            logger.info(f"[{code}] 龙头同业按同子行业实时市值去微盘，选样: {peers}")
+                except Exception as e_q:
+                    logger.debug(f"[{code}] 实时同业市值过滤异常: {e_q}")
             if peers:
                 logger.info(f"[{code}] 同业映射表未覆盖，按行业推导 {len(peers)} 家: {peers}")
                 return peers
