@@ -274,6 +274,14 @@ def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
         _tags_out = list(c["tags"])
         if c.get("transition_signal"):
             _tags_out.append("transition_sig")
+        if _report_tables_info:
+            try:
+                _vp_n = len(_report_tables_info.get("volume_price") or [])
+                _sub_n = len(_report_tables_info.get("subsidiaries") or [])
+                _rc_y = _report_tables_info.get("restricted_cash_yi")
+                logger.info(f"[ann] {code} 定期报告三表直抽：产销量表 {_vp_n} 行 / 子公司 {_sub_n} 家 / 受限现金 {_rc_y}")
+            except Exception:
+                pass
         out.append({
             "title": c["title"][:80], "date": c["date"], "kind": c["kind"],
             "text": text, "tags": _tags_out, "transition_signal": bool(c.get("transition_signal")), "deal_amount_yi": _deal_yi,
