@@ -775,9 +775,9 @@ class Validator:
                 result.add_error(
                     f"midPoint={mid} 与 baseCap/股本={base_px:.2f} 不一致（偏差>15%，"
                     f"基准情景合理价应为中枢）")
-            if isinstance(watch, (int, float)) and abs(watch - mid) / max(mid, 0.01) > 0.10:
+            if isinstance(watch, (int, float)) and abs(watch - mid) / max(mid, 0.01) > 0.05 and not (isinstance(obj.get("levels"), dict) and obj["levels"].get("safetyDiscount")):
                 result.add_warning(
-                    f"watchLine={watch} 与 midPoint={mid} 偏离>10%（作者体系偏低区上沿=基准合理价）")
+                    f"watchLine={watch} 与 midPoint={mid} 偏离>5%")
             if isinstance(buy, (int, float)) and buy > 0 and not (isinstance(obj.get("levels"), dict) and obj["levels"].get("safetyDiscount")):
                 # legacy 路径买点折扣提示（driver_tree 已用 buyCap=保守情景×弹性折扣精确控制）
                 disc = float((obj.get("levels") or {}).get("safetyDiscount") or 0.7)

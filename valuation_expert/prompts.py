@@ -427,114 +427,119 @@ def build_full_system_prompt() -> str:
 
 
 # ================================================================
-#  2027-01-01 DriverTree 通用引擎专用精简提示词（与 legacy 分开）
-#  原则：Python 已完成全部算术，LLM 只写商业解释、预期差对撞与多空权衡，不改任何数字。
+#  2027-01-01 DriverTree 通用引擎专用精简提示词（LLM 只写定性文本，数值与结构化数值字段 100% 程序生成）
 # ================================================================
 
-DRIVER_SYSTEM_PROMPT = """你是 A 股估值分析师，遵循原作者“实战案例优先、语录仅作参考”的估值方法。
-本次估值的数量关系算术树、三档市值、买价区间、状态已由 Python 确定性引擎算好并附在输入末尾。
-你的任务是用清晰、犀利、全部落到具体数字与出处的中文解释这些结果，并指出现价隐含假设与多空权重，绝不重算或改写程序给出的估值结论。
+DRIVER_WRITER_CONTRACT = """请只输出下面这个精简 JSON 对象（不要输出任何其它字段、不要代码块标记、不要 Markdown）：
+{
+  "coreLogic": "110~180字：一句话点明公司赚钱方式、主估值逻辑与现价隐含预期的核心判断（必须引用给定三档市值或变量数字）",
+  "scenariosNote": "90~150字：解释为什么选这个主透镜、三档差异由哪些假设驱动、关键风险是什么",
+  "traps": [
+    {"k": "陷阱1短标题≤10字", "fact": "具体事实与数字≤35字", "meaning": "对估值的影响≤25字"},
+    {"k": "陷阱2短标题≤10字", "fact": "具体事实与数字≤35字", "meaning": "对估值的影响≤25字"},
+    {"k": "陷阱3短标题≤10字", "fact": "具体事实与数字≤35字", "meaning": "对估值的影响≤25字"}
+  ],
+  "segmentsText": [
+    {"biz": "业务/产品名≤14字", "fin": "分部收入/毛利率/利润数字≤32字", "moat": "定价权/壁垒一句话≤22字", "anchor": "该业务估值锚或PE区间≤20字"},
+    {"biz": "...", "fin": "...", "moat": "...", "anchor": "..."},
+    {"biz": "...", "fin": "...", "moat": "...", "anchor": "..."}
+  ],
+  "bullBearBalance": {
+    "bullArgs": [
+      {"point": "看多理由1（含具体数字）≤32字", "weight": 25, "evidence": "依据出处/指标≤22字"},
+      {"point": "看多理由2 ≤32字", "weight": 22, "evidence": "..."},
+      {"point": "看多理由3 ≤32字", "weight": 20, "evidence": "..."},
+      {"point": "看多理由4 ≤32字", "weight": 18, "evidence": "..."},
+      {"point": "看多理由5 ≤32字", "weight": 15, "evidence": "..."}
+    ],
+    "bearArgs": [
+      {"point": "看空理由1（含具体数字）≤32字", "weight": 25, "evidence": "..."},
+      {"point": "看空理由2 ≤32字", "weight": 22, "evidence": "..."},
+      {"point": "看空理由3 ≤32字", "weight": 20, "evidence": "..."},
+      {"point": "看空理由4 ≤32字", "weight": 18, "evidence": "..."},
+      {"point": "看空理由5 ≤32字", "weight": 15, "evidence": "..."}
+    ]
+  },
+  "triggers": [
+    {"t": "下期跟踪指标1≤14字", "confirm": "确认条件（含数值门槛）≤25字", "falsify": "证伪条件（含数值门槛）≤25字", "action": "应对动作≤14字"},
+    {"t": "下期跟踪指标2≤14字", "confirm": "...", "falsify": "...", "action": "..."},
+    {"t": "下期跟踪指标3≤14字", "confirm": "...", "falsify": "...", "action": "..."}
+  ],
+  "zoneViews": {
+    "hit": "价格低于保守买价时的核心判断一句话（20~38字）",
+    "low": "价格处于合理区间下半区时的核心判断（20~38字）",
+    "rich": "价格处于合理区间上半区时的核心判断（20~38字）",
+    "extreme": "价格高于乐观上沿时的风险判断（25~45字，说明靠预期支撑）"
+  },
+  "gaps": [{"item": "数据缺口≤16字", "impact": "影响≤24字", "verify": "如何核实≤24字"}]
+}
 
-## 铁律
-1. 程序给出的 scenarios.bearCap/baseCap/bullCap、levels、buyLine、fairRange、zones 边界、valuationStatus、actionableBuy 为唯一权威，原样回写（程序落盘前也会强制覆盖，改了无效）。
-2. 区分作者实战案例与语录：高负债有净现金时不算偿债风险；周期股高景气不做线性永续外推；代工/加工费不给成长倍数；终局/稀缺替代推演是情景假设必须标“情景假设/靠猜”；买价可以是保守情景×弹性折扣（0.9/0.8/0.7），买价可以低于合理区间下沿。
-3. 所有数字优先引用底座表格和【Python 已算好的结果】，引用联网证据时带上年份与来源；禁止把推算写成已发生事实。
-4. 找不到业务基本面理由时承认“更像流动性/情绪/主题定价”，严禁写“宏观经济波动、行业竞争加剧”之类的万能套话。
-5. 多空理由按作者纪律各尽量列 5 条（不足 5 条也要写 3 条以上，每条必须绑定一个具体数字或事实，weight 给 1~100 的重要性分值）。
-6. 严禁在 JSON 任何字段里出现：原作者笔名、GPT-5.5、模型（语言模型/模型输出/模型生成/AI模型）、skill、软件组件/系统组件、工具调用/调用、WorkBuddy、程序内、换到、估值专家框架、低估可买、持有观望、观察区、观察线、追高赔率转差。
-   替代：光伏组件→光伏下游产品；模型输出→测算结果；调用→援引；复核→核对。
-
-只输出一个 JSON 对象（不要输出任何 JSON 以外的文字、不要 ```json 标记）。
+严禁在任何字符串里出现：原作者笔名、GPT-5.5、模型（语言模型/模型输出/模型生成/AI模型）、skill、软件组件/系统组件、工具调用、调用、WorkBuddy、程序内、换到、估值专家框架、低估可买、持有观望、观察区、观察线、追高赔率转差。
+（替代说法：光伏组件→光伏下游产品；模型输出→测算结果；调用→援引。）
 """
 
 
 def build_driver_system_prompt() -> str:
-    # 复用 DATA_CONTRACT 但去掉其中旧 levels/buyZone 的 0.7 与单调链硬约束说明，换成 DriverTree 契约说明
-    contract = DATA_CONTRACT
-    old_b4 = [l for l in contract.splitlines() if l.startswith("4. buyLine") or l.startswith("6. levels")]
-    for l in old_b4:
-        contract = contract.replace(l + "\n", "")
-    extra_contract = (
-        "4. buyLine：{zone, watch, text(≤24字), watchText(≤40字), zoneNote(≤40字)}，由程序覆盖；若 actionableBuy=false，zone 为 null。\n"
-        "6. levels：{fairLow, fairHigh, watchLine, buyZone, midPoint}，由程序覆盖（买价可低于 fairLow，四档边界 0→buyZone→watchLine→fairHigh→9999）。\n"
-        "16. bullBearBalance（新增可选，程序会核分）：{bullArgs:[{point,weight,evidence}]（≥3条，尽量5条）, bearArgs:[{point,weight,evidence}]（≥3条，尽量5条）}，weight 为 1~100 的整数权重，bullScore/bearScore 由程序求和。\n"
-        "17. thesisSummary（字符串，可选）：一句话总结核心假设兑现/证伪状态（有上期对照时写，无则留空字符串）。\n"
-    )
-    contract = contract.replace("15. footer：", extra_contract + "15. footer：")
-    return DRIVER_SYSTEM_PROMPT + "\n" + contract
+    nl = chr(10)
+    parts = [
+        "你是 A 股估值分析师，按作者‘实战案例优先’的方法论写估值报告的定性解读部分。",
+        "所有数值计算（三档市值、买价区间、分区边界、敏感性、资产参考底）已由 Python 确定性引擎算好并作为权威输入给你，你绝不能修改或重新计算这些数值，也不需要输出任何估值数字字段（snapshot/levels/fairRange/buyLine/scenarios/peers 等由程序生成）。",
+        "你的职责是：把 Python 给出的数字翻译成有商业洞察力、落到具体变量与事实的中文判断，并给出多空权重与下期证伪条件。",
+        "",
+        DRIVER_WRITER_CONTRACT,
+    ]
+    return nl.join(parts)
 
 
 def build_driver_user_prompt(code: str, data_context: str, peers_context: str, recipe,
                              case_cards_text: str, evidence_map: dict, audit: dict,
                              thesis_review: dict | None = None) -> str:
+    nl = chr(10)
     s = recipe.summary() if recipe is not None else {}
+    caps_s = s.get("caps") or {}
     lines = [
-        f"请为 A 股 {code} 撰写估值报告正文（数据日期以底座为准）。",
-        "## 一、Python 引擎已算好的权威结论（不可改动，解释它）",
-        f"- Playbook/拓扑: {s.get('playbook')}；status={s.get('status')}；actionableBuy={s.get('actionableBuy')}；买点折扣 safetyDiscount={s.get('safetyDiscount')}",
-        f"- 权威市值 caps（亿元）: {s.get('caps')}",
-        f"- 主透镜公式与三档推导:",
+        f"请为 A 股 {code} 写定性估值解读（只输出指定的精简 JSON）。",
+        "## 一、Python 权威估值结论（解释它，不要改数字）",
+        f"- status={s.get('status')}（actionableBuy={s.get('actionableBuy')}；false 表示仅参考区间、不生成可执行买点，解释原因即可）",
+        f"- 三档市值 caps（亿元）: bear={caps_s.get('bearCap')} / base={caps_s.get('baseCap')} / bull={caps_s.get('bullCap')}；安全折扣={s.get('safetyDiscount')}",
+        "- 主透镜推导步骤：",
     ]
-    for st in (s.get("formulaSteps") or [])[:10]:
+    for st in (s.get("formulaSteps") or [])[:8]:
         lines.append(f"  · {st}")
-    # 交叉透镜摘要
-    lines.append("## 二、独立交叉透镜（互相制衡，用于 cross 与预期差分析）")
-    for l in (s.get("lenses") or [])[:6]:
-        lines.append(f"- [{l.get('id')}] {l.get('label')}：caps={l.get('caps') or '诊断指标'}；KPI={l.get('kpis')}；步骤={'；'.join((l.get('steps') or [])[:2])[:180]}")
-    # 敏感性与赔率
-    dt = s.get("driverTree") or {}
-    if dt.get("topSensitivity"):
-        ts = dt["topSensitivity"]
-        lines.append(f"- 核心敏感变量（±10% 弹性最大）：{ts.get('label')}（{ts.get('note')}）")
-        for item in (dt.get("sensitivity") or [])[1:5]:
-            lines.append(f"  次要敏感：{item.get('note')}")
+    lines.append("## 二、交叉透镜与敏感性")
+    for l in (s.get("lenses") or [])[:5]:
+        lines.append(f"- [{l.get('id')}] {l.get('label')}：caps={l.get('caps') or '诊断指标'}；KPI={l.get('kpis')}")
+    ts = (s.get("driverTree") or {}).get("topSensitivity")
+    if ts:
+        lines.append(f"- 最敏感变量：{ts.get('note')}")
     if s.get("downsideFloor"):
-        lines.append(f"- 资产参考底 downsideFloor（案例口径，非破产清算价）：{s['downsideFloor'].get('formulaText')} → {s['downsideFloor'].get('floorPrice')} 元/股；{s['downsideFloor'].get('note') or ''}")
+        fl = s["downsideFloor"]
+        lines.append(f"- 资产参考底：{fl.get('formulaText')} → 每股约 {fl.get('floorPrice')} 元（仅资产参考，非目标价）")
     fx = s.get("forensics") or {}
     if fx.get("redFlags"):
-        lines.append("- 财务红旗提示：" + "；".join(f"{f.get('metric')}：{f.get('note')}" for f in fx["redFlags"][:5]))
+        lines.append("- 财务红旗：" + "；".join(str(f.get("note"))[:55] for f in fx["redFlags"][:4]))
     if audit.get("notes"):
-        lines.append("## 三、假设审计结论（写报告与 gaps 时须遵守）")
-        for n in audit["notes"][:8]:
-            lines.append(f"- {n}")
+        lines.append("## 三、假设审计纪律（在 note / gaps 中体现）")
+        for n in audit["notes"][:5]:
+            lines.append(f"- {str(n)[:120]}")
     if audit.get("trigger_hints"):
-        lines.append("- 关键验证条件（务必写进 triggers 的 falsify/confirm）：" + "；".join(audit["trigger_hints"][:4]))
-    if thesis_review and thesis_review.get("items"):
-        lines.append("## 四、上期估值假设对照（thesisReview 程序已判定 verdict）")
-        lines.append(f"上期日期 {thesis_review.get('prevDate')}、上期中枢 {thesis_review.get('prevMidPoint')} 元，程序初判 verdict={thesis_review.get('verdict')}；可在 thesisSummary 写一句总结：")
-        for it in (thesis_review.get("items") or [])[:6]:
-            lines.append(f"- {it}")
-    lines.append("## 五、最同构实战案例")
-    lines.append(case_cards_text[:1500])
+        lines.append("- 关键验证条件（务必写进 triggers）：" + "；".join(audit["trigger_hints"][:3]))
+    if thesis_review and thesis_review.get("summary"):
+        lines.append(f"## 上期假设追踪：{thesis_review.get('summary')}")
+    lines.append("## 四、参考实战案例")
+    lines.append(case_cards_text[:900])
 
-    # 证据摘要（含 quote，供 cross 引用；数值已由 resolve_assumptions 回填并审计）
     ev_lines = []
     for uid, ev in (evidence_map or {}).items():
-        if not isinstance(ev, dict):
-            continue
-        val = ev.get("value")
-        u = ev.get("unit") or ""
-        st = ev.get("source_type") or ""
-        q = str(ev.get("quote") or "")[:110]
-        if val is not None or st:
-            ev_lines.append(f"- [{uid}] {val} {u}（{st}，{ev.get('period') or '期间未注'}）｜原句：{q}")
+        if isinstance(ev, dict) and (ev.get("value") is not None or ev.get("source_type")):
+            ev_lines.append(f"- [{uid}] {ev.get('value')} {ev.get('unit') or ''}（{ev.get('source_type')}）：{str(ev.get('quote') or '')[:70]}")
     if ev_lines:
-        lines.append("## 六、检索与公告证据（引用时核对期间与来源质量）")
-        lines += ev_lines[:14]
-
-    lines.append("## 七、底座数据")
-    lines.append(data_context[:14000])
+        lines.append("## 五、已核验证据")
+        lines += ev_lines[:10]
+    lines.append("## 六、底座核心数据（已精简）")
+    lines.append(str(data_context or "")[:6500])
     if peers_context:
-        lines.append("## 八、同业可比")
-        lines.append(peers_context[:2500])
-
-    lines.append(
-        "## 写作要求\n"
-        "1. scenarios.main 给数字行（业务单元或情景行，行 bear/base/bull 是亿元数字，最后一行 total=true 与 caps 对齐，程序会重算加总）。\n"
-        "2. scenarios.cross 写 3~5 行数量关系表：第一行写主透镜算术（name 含主拓扑关键词如“量价/门店/订单/缺口/分红”），其余写 PB/含债EV或分红/现价反推交叉，"
-        "每行 bear/base/bull 可写含具体数字与算式的简洁文本（如 '53.1元=2910亿/54.8亿股'），但必须与上面 caps 口径一致。\n"
-        "3. scenarios.note 用 120~220 字总结为什么选这条主透镜、三档差多少、与现价相比的核心预期差。\n"
-        "4. marketPricing ≥250 字：先解读现价反推（现价需要多少利润/收入/出货支撑），再判断哪些能兑现、哪些是泡沫。\n"
-        "5. zones 四档 conclusion 与 weighing 各 35~55 字即可（精炼、带 {price} 占位，不要写长篇），actionableBuy=false 时把第一档描述写成参考下沿而非买点；traps 3~4 条、segments 3~4 条精炼，整份 JSON 控制在 7000 字以内。"
-    )
-    return "\n".join(lines)
+        lines.append("## 七、同业行情")
+        lines.append(str(peers_context)[:1500])
+    lines.append("请输出严格符合格式要求的精简 JSON（总字数控制在 1500 字以内）。")
+    return nl.join(lines)

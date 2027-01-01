@@ -323,6 +323,7 @@ class LLMClient:
         user_prompt: str,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> str:
         """发送聊天请求，返回文本响应。
 
@@ -355,7 +356,7 @@ class LLMClient:
 
         # 构建 extra_body（推理强度参数，窗口覆盖优先；兼容 OpenAI / DeepSeek / vLLM 等）
         extra_body = {}
-        effort = sched_params.get("reasoning_effort", self.config.reasoning_effort)
+        effort = reasoning_effort if reasoning_effort is not None else sched_params.get("reasoning_effort", self.config.reasoning_effort)
         if effort:
             extra_body["reasoning_effort"] = effort
 
@@ -480,12 +481,14 @@ class LLMClient:
         system_prompt: str,
         user_prompt: str,
         temperature: Optional[float] = None,
+        reasoning_effort: Optional[str] = None,
+        max_tokens: Optional[int] = None,
     ) -> dict:
         """发送聊天请求并解析 JSON 响应
 
         自动从 Markdown 代码块中提取 JSON。
         """
-        raw = self.chat(system_prompt, user_prompt, temperature=temperature)
+        raw = self.chat(system_prompt, user_prompt, temperature=temperature, reasoning_effort=reasoning_effort, max_tokens=max_tokens)
 
         obj = None
         # 尝试直接解析

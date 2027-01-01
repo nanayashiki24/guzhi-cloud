@@ -86,9 +86,9 @@ def fix(d: dict, company_class: str | None = None,
         lo = max(lo, 0.01)
         bz = buy_zone if isinstance(buy_zone, (int, float)) and buy_zone > 0 else lo
         bz = min(bz, hi)
-        wl = watch if isinstance(watch, (int, float)) and watch >= bz else bz
-        wl = min(wl, hi)
-        md = mid if isinstance(mid, (int, float)) and 0 < mid <= hi else round(lo, 2)
+        md = mid if isinstance(mid, (int, float)) and 0 < mid <= hi else round((lo + hi) / 2, 2)
+        md = min(max(md, bz), hi)
+        wl = md
         levels.update({"fairLow": lo, "fairHigh": hi, "buyZone": bz, "watchLine": wl, "midPoint": md})
         d["midPoint"] = md
         buy["zone"], buy["watch"] = bz, wl

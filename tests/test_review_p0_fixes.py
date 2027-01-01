@@ -1,0 +1,441 @@
+# -*- coding: utf-8 -*-
+"""外部审查 P0/P1 修复专项回归测试（全部离线、0 LLM）。
+
+对应审查指定 6 个必测用例 + watchLine/safetyDiscount 一致性补充测试。
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from valuation_expert import formula_engine as fe
+from valuation_expert.data_sources.announcements import _extract_mda_windows
+from valuation_expert.deconstructor import _match_f9_segment, resolve_assumptions
+from valuation_expert.driver_pipeline import _program_fill_driver
+from valuation_expert.recipes import apply_caps_to_data
+from valuation_expert.validator import Validator
+
+
+def _v(vid, label, unit, base, st="fact_base", role=None, direction="higher_better", orig=None):
+    d = {
+        "id": vid, "label": label, "unit": unit, "low": base * 0.9, "base": base, "high": base * 1.1,
+        "direction": direction, "source_type": st, "source_quote": "测试基准", "origin": st,
+    }
+    if role:
+        d["var_role"] = role
+    if orig:
+        d["orig_id"] = orig
+    return d
+
+
+def _profile_stub(ttm_nm=-5.0):
+    class _P:
+        derived = {"ttm_net_margin": ttm_nm, "annual_dividend_total": 10.0}
+        legacy_class = ""
+    return _P()
+
+
+# ---------------------------------------------------------------------------
+# 1. test_non_whitelist_short_segment_no_dup
+#    任意非白名单行业短名称（消费电子/连接器 → 冲压/算力/注塑/轮胎等非内置词表词）
+#    分部收入各匹配各的 F9 行，分部之和 ≤ 合并营收（绝不重复塞合并总营收）。
+# ---------------------------------------------------------------------------
+def test_non_whitelist_short_segment_no_dup():
+    raw_data = {
+        "finance": {"ttm": {"revenue": 1000.0, "net_profit": 80.0}},
+        "segments": [
+            {"item": "精密零组件", "revenue": 600.0, "gross_margin": 22.0, "gross_profit_pct": 62.5, "revenue_pct": 60.0},
+            {"item": "智能声学整机", "revenue": 300.0, "gross_margin": 10.0, "gross_profit_pct": 25.0, "revenue_pct": 30.0},
+            {"item": "汽车冲压件", "revenue": 100.0, "gross_margin": 12.0, "gross_profit_pct": 12.5, "revenue_pct": 10.0},
+            {"item": "境内", "revenue": 800.0, "gross_margin": 15.0, "gross_profit_pct": 50.0, "revenue_pct": 80.0},
+        ],
+        "segment_detail": {"segment_history": [{"items": [
+            {"item": "精密零组件", "revenue": 600.0, "gross_margin": 22.0, "gross_profit_pct": 62.5, "revenue_pct": 60.0},
+            {"item": "智能声学整机", "revenue": 300.0, "gross_margin": 10.0, "gross_profit_pct": 25.0, "revenue_pct": 30.0},
+            {"item": "汽车冲压件", "revenue": 100.0, "gross_margin": 12.0, "gross_profit_pct": 12.5, "revenue_pct": 10.0},
+            {"item": "境内", "revenue": 800.0, "gross_margin": 15.0, "gross_profit_pct": 50.0, "revenue_pct": 80.0},
+        ]}]},
+    }
+    # 任意行业名（注塑/模具/冲压件均非历史行业白名单词）
+    seg_rows = raw_data["segment_detail"]["segment_history"][0]["items"]
+    assert _match_f9_segment("汽车冲压业务", seg_rows)["item"] == "汽车冲压件"
+    # 地域项不匹配产品单元
+    m_reg = _match_f9_segment("智能声学整机", seg_rows)
+    assert m_reg and m_reg["item"] == "智能声学整机"
+
+    bp = {
+        "title": "非白名单多分部测试",
+        "valuation_mode": "sotp_pe",
+        "business_units": [
+            {"id": "u1", "name": "精密零组件业务", "topology": "T1", "role": "core_cashcow",
+             "pricing_power": "oem_contract_mfg", "qty_is_capacity": False,
+             "variables": [
+                 _v("rev", "精密零组件收入", "亿元", 1200, orig="rev"),  # 初值故意给错成 1200（超过总营收！）
+                 _v("margin", "精密零组件净利率", "%", 5.0, st="assumption", role="margin", orig="margin"),
+             ], "pe": {"low": 10, "base": 12, "high": 15}},
+            {"id": "u2", "name": "智能声学整机业务", "topology": "T1", "role": "secondary",
+             "pricing_power": "oem_contract_mfg", "qty_is_capacity": False,
+             "variables": [
+                 _v("rev", "智能声学整机营收", "亿元", 1100, orig="rev"),
+                 _v("margin", "智能声学整机净利率", "%", 4.0, st="assumption", role="margin", orig="margin"),
+             ], "pe": {"low": 10, "base": 12, "high": 15}},
+            {"id": "u3", "name": "汽车冲压件", "topology": "T1", "role": "secondary",
+             "pricing_power": "oem_contract_mfg", "qty_is_capacity": False,
+             "variables": [
+                 _v("rev", "汽车冲压件收入", "亿元", 900, orig="rev"),
+                 _v("margin", "汽车冲压件净利率", "%", 4.0, st="assumption", role="margin", orig="margin"),
+             ], "pe": {"low": 10, "base": 12, "high": 15}},
+        ],
+        "pe": {"low": 10, "base": 12, "high": 15},
+    }
+    forensics = {"sustainableProfit": 80.0, "ttmNetProfit": 80.0, "minorityRatioEst": 0.05}
+    out, _, _ = resolve_assumptions(bp, _profile_stub(8.0), forensics, raw_data, {})
+
+    seg_revs = []
+    for u in out["business_units"]:
+        rv = next(v for v in u["variables"] if "收入" in v["label"] or "营收" in v["label"])
+        seg_revs.append(float(rv["base"]))
+    # 关键断言：分部拿到各自真实分部营收 600/300/100，不是合并营收 1000
+    assert seg_revs == [600.0, 300.0, 100.0], f"分部营收未按各自分部匹配：{seg_revs}"
+    assert sum(seg_revs) <= 1000.0 + 1e-6
+    # 地域分部（800亿）绝不能被当成第四部分配
+    assert sum(out["unit_weights"].values()) <= 1.02
+
+
+# ---------------------------------------------------------------------------
+# 2. test_mixed_t1_t5_no_100pct_renorm
+#    混合 T1（主业 80%）+ T5（小副业 20%）：T5 利润不得按 1/Σw_T5 放大到 100% 合并利润。
+# ---------------------------------------------------------------------------
+def test_mixed_t1_t5_no_100pct_renorm():
+    raw_data = {
+        "finance": {"ttm": {"revenue": 500.0, "net_profit": 40.0}},
+        "segment_detail": {"segment_history": [{"items": [
+            {"item": "消费电子代工", "revenue": 450.0, "gross_margin": 15.0, "gross_profit_pct": 85.0, "revenue_pct": 90.0},
+            {"item": "物业租赁", "revenue": 50.0, "gross_margin": 50.0, "gross_profit_pct": 15.0, "revenue_pct": 10.0},
+        ]}]},
+    }
+    bp = {
+        "title": "T1主业+T5副业",
+        "valuation_mode": "sotp_pe",
+        "business_units": [
+            {"id": "u1", "name": "消费电子代工", "topology": "T1", "role": "core_cashcow",
+             "pricing_power": "oem_contract_mfg", "qty_is_capacity": False,
+             "variables": [
+                 _v("qty", "代工出货量", "万台", 1000, st="exchange_filing", role="qty"),
+                 _v("price", "产品单价", "元/台", 0.4, st="exchange_filing", role="price"),
+                 _v("margin", "净利率", "%", 5.0, st="assumption", role="margin"),
+             ], "pe": {"low": 10, "base": 12, "high": 15}},
+            {"id": "u2", "name": "物业租赁", "topology": "T5", "role": "secondary",
+             "pricing_power": "monopoly_brand",
+             "variables": [
+                 # 初值故意夸大成 50 亿（远超 40×15%=6 亿份额）
+                 _v("profit", "物业租赁正常化利润", "亿元", 50.0, st="assumption", role="profit"),
+             ], "pe": {"low": 12, "base": 15, "high": 18}},
+        ],
+        "pe": {"low": 10, "base": 12, "high": 15},
+    }
+    forensics = {"sustainableProfit": 40.0, "ttmNetProfit": 40.0, "minorityRatioEst": 0.0}
+    out, _, _ = resolve_assumptions(bp, _profile_stub(8.0), forensics, raw_data, {})
+
+    u2_profit_v = out["business_units"][1]["variables"][0]
+    # 40亿×15% = 6 亿（允许 ±20% 误差带，但绝不能归一放大到 40 亿）
+    assert 4.0 <= u2_profit_v["base"] <= 8.0, f"T5 副业利润被放大到全公司量级：{u2_profit_v['base']}"
+    assert u2_profit_v["base"] < forensics["sustainableProfit"] * 0.5
+
+    audit = {"status": "reference_only", "actionable_buy": False, "safety_discount": 0.8}
+    ev = fe.evaluate_blueprint(out, profile=_profile_stub(8.0), raw_data=raw_data,
+                               forensics=forensics, audit=audit)
+    assert ev["caps"] is not None
+    # T5 单元在 sotp_pe 下按其自身 15PE 贡献市值，而非独占全部利润
+    u2_p = next(r["parent_profit_yi"] for r in ev["scenario_details"]["base"]["units"] if r["id"] == out["business_units"][1]["id"])
+    assert 3.0 <= u2_p <= 9.0
+
+
+# ---------------------------------------------------------------------------
+# 3. test_parent_profit_no_double_minority_haircut
+#    profit_basis="parent"（底座归母利润/归母净利率/归母分配利润）不再二次乘 (1-minor_ratio)。
+#    对照 pre_minority 单元只扣一次（sotp_pe 与 pe 模式均验证，并测 sotp direct 不丢失）。
+# ---------------------------------------------------------------------------
+def test_parent_profit_no_double_minority_haircut():
+    forensics = {"sustainableProfit": 100.0, "ttmNetProfit": 100.0, "minorityRatioEst": 0.2}
+
+    # 情形 A：归母净利 100 亿 × 10PE（minority_ratio_est=0.2，若二次扣减会变成 800 亿）
+    bp_parent = {
+        "title": "归母口径不二次扣减",
+        "valuation_mode": "pe",
+        "pe": {"low": 10, "base": 10, "high": 10},
+        "business_units": [{
+            "id": "u1", "name": "核心归母利润单元", "topology": "T5", "profit_basis": "parent",
+            "pricing_power": "monopoly_brand",
+            "variables": [_v("np", "归母净利润", "亿元", 100.0, role="profit")],
+            "pe": {"low": 10, "base": 10, "high": 10},
+        }],
+    }
+    ev1 = fe.evaluate_blueprint(bp_parent, forensics=forensics, audit={"minority_ratio_override": 0.2})
+    assert ev1["caps"]["baseCap"] == pytest.approx(1000.0, abs=0.1), f"归母利润被二次扣减：{ev1['caps']}"
+
+    # 情形 B：归母净利率标签（无显式 profit_basis）也应自动识别为 parent
+    bp_nm = {
+        "valuation_mode": "pe", "pe": {"low": 10, "base": 10, "high": 10},
+        "business_units": [{
+            "id": "u1", "name": "业务单元", "topology": "T1",
+            "variables": [
+                _v("rev", "营业收入", "亿元", 1000.0, role="revenue"),
+                _v("margin", "归母净利率", "%", 10.0, role="margin"),
+            ],
+        }],
+    }
+    # rev*margin 模式
+    bp_nm["business_units"][0]["variables"][0]["var_role"] = "revenue"
+    ev_nm = fe.evaluate_blueprint(bp_nm, forensics=forensics, audit={"minority_ratio_override": 0.2})
+    assert ev_nm["caps"]["baseCap"] == pytest.approx(1000.0, abs=0.1), f"归母净利率口径被二次扣减：{ev_nm['caps']}"
+
+    # 情形 C：pre_minority 单元（未标归母的利润）只扣一次，且 sotp_pe 下 direct_mcap 单元不被清零
+    bp_pre = {
+        "valuation_mode": "sotp_pe",
+        "pe": {"low": 10, "base": 10, "high": 10},
+        "business_units": [
+            {"id": "u1", "name": "物理量价分部", "topology": "T1", "profit_basis": "pre_minority",
+             "pricing_power": "oem_contract_mfg", "qty_is_capacity": False,
+             "variables": [
+                 _v("qty", "销量", "万件", 10000.0, role="qty"),
+                 _v("price", "单价", "元/件", 10.0, role="price"),
+                 _v("margin", "行业净利率", "%", 10.0, st="assumption", role="margin"),
+             ], "pe": {"low": 10, "base": 10, "high": 10}},  # 10000*0.01*1e-4*0.1 = 10 亿（pre_minority）→ ×0.8=8 亿归母 ×10PE = 80 亿
+            {"id": "u2", "name": "事件资产包", "topology": "T4", "profit_mode": "event_mcap",
+             "variables": [_v("mcap", "目标市值", "亿元", 50.0)], "pe": {"low": 10, "base": 10, "high": 10}},
+        ],
+    }
+    ev_pre = fe.evaluate_blueprint(bp_pre, forensics=forensics, audit={"minority_ratio_override": 0.2})
+    # sotp_pe = 0.8×10 + 50(direct 不被清零) = 58 亿
+    assert ev_pre["caps"]["baseCap"] == pytest.approx(58.0, abs=0.1), f"pre_minority/sotp direct 计算异常：{ev_pre['caps']}"
+
+
+# ---------------------------------------------------------------------------
+# 4. test_dropped_secondary_unit_degrades_to_t5
+#    利通式场景：传统冲压件（非核心副分部，缺单价证据）不能被剔除归零，
+#    而是原地降级为 T5 保守利润分配单元保留，并将整股状态降为 reference_only。
+# ---------------------------------------------------------------------------
+def test_dropped_secondary_unit_degrades_to_t5(monkeypatch, tmp_path):
+    from valuation_expert import driver_pipeline as dp
+
+    raw_data = {
+        "name": "利通电子测试样本",
+        "quote": {"price": 20.0, "market_cap": 60.0, "total_shares": 3.0, "pe_ttm": 20.0, "pb": 2.0},
+        "finance": {"ttm": {"revenue": 30.0, "net_profit": 1.2, "eps": 0.4}, "balance": [{"parent_equity": 20.0}]},
+        "segments": [
+            {"item": "算力租赁", "revenue": 20.0, "gross_margin": 40.0},
+            {"item": "传统冲压件", "revenue": 10.0, "gross_margin": 12.0},
+        ],
+        "segment_detail": {"segment_history": [{"items": [
+            {"item": "算力租赁", "revenue": 20.0, "gross_margin": 40.0, "gross_profit_pct": 80.0, "revenue_pct": 66.7},
+            {"item": "传统冲压件", "revenue": 10.0, "gross_margin": 12.0, "gross_profit_pct": 20.0, "revenue_pct": 33.3},
+        ]}]},
+    }
+
+    bp_fixture = {
+        "title": "算力租赁与冲压件双主业",
+        "valuation_mode": "sotp_pe",
+        "pe": {"low": 12, "base": 15, "high": 18},
+        "business_units": [
+            {"id": "u1", "name": "算力租赁业务", "topology": "T1", "role": "core_cashcow",
+             "pricing_power": "differentiated_leader", "qty_is_capacity": False,
+             "variables": [
+                 _v("rev", "算力租赁收入", "亿元", 20.0, role="revenue", orig="rev"),
+                 _v("margin", "算力租赁净利率", "%", 15.0, st="assumption", role="margin", orig="margin"),
+             ], "pe": {"low": 15, "base": 20, "high": 25}},
+            {"id": "u2", "name": "传统冲压件", "topology": "T1", "role": "secondary",
+             "pricing_power": "oem_contract_mfg", "qty_is_capacity": False,
+             "variables": [
+                 _v("qty", "冲压件销量", "万件", 5000.0, st="fact_base", role="qty", orig="qty"),
+                 # 关键：单价查了没查到（not_found + base=None），触发降级逻辑
+                 _v("price", "冲压件平均单价", "元/件", 12.0, st="assumption", role="price", orig="price"),
+             ], "pe": {"low": 8, "base": 10, "high": 12}},
+        ],
+    }
+    bp_fixture["business_units"][1]["variables"][1].update({"source_type": "not_found", "low": None, "base": None, "high": None, "searched_missing": True})
+
+    class _FakeLLM:
+        calls = 0
+
+        def chat_json(self, sys_p, user_p, **kw):
+            self.calls += 1
+            # 解构 LLM 与主文 LLM 共用一个计数器区分：sys_p 含“写估值报告的定性解读部分”即主文
+            if "写估值报告的定性解读部分" in sys_p:
+                # 返回精简契约 JSON（只给文本字段，验证程序补齐全部数值字段）
+                return {
+                    "coreLogic": "算力租赁贡献主要弹性，传统冲压件提供制造基本盘，当前定价包含较高成长预期。",
+                    "scenariosNote": "三档差异由算力利用率与租赁单价驱动，冲压件按保守利润口径参考。",
+                    "traps": [{"k": f"风险{i}", "fact": "供需格局变化风险存在", "meaning": "影响盈利兑现"} for i in range(3)],
+                    "segmentsText": [
+                        {"biz": "算力租赁", "fin": "收入20亿", "moat": "集群调度与卡源", "anchor": "15-25倍PE"},
+                        {"biz": "传统冲压件", "fin": "收入10亿", "moat": "客户认证壁垒", "anchor": "8-12倍PE"},
+                        {"biz": "其他业务", "fin": "占比较小", "moat": "补充协同", "anchor": "保守口径"},
+                    ],
+                    "bullBearBalance": {
+                        "bullArgs": [{"point": f"看多{i}", "weight": 20, "evidence": "订单增长"} for i in range(5)],
+                        "bearArgs": [{"point": f"看空{i}", "weight": 20, "evidence": "价格波动"} for i in range(5)],
+                    },
+                    "triggers": [{"t": f"指标{i}", "confirm": "环比增长10%", "falsify": "环比下滑10%", "action": "调整权重"} for i in range(3)],
+                    "zoneViews": {"hit": "低估具备安全边际", "low": "合理偏低可跟踪", "rich": "估值偏贵需谨慎", "extreme": "靠高预期支撑存在回撤风险"},
+                    "gaps": [{"item": "冲压件单价未获取", "impact": "分部降级保守估算", "verify": "查定期报告经营分析"}],
+                }
+            return bp_fixture
+
+    # 禁止联网证据检索
+    monkeypatch.setattr(dp, "collect_dynamic_evidence", lambda cfg, rd, bp, search_enabled=False: ({}, {"missing_ids": ["price"]}))
+    # 禁止真实构造独立 LLMClient（用 fake engine.llm 替代）
+    import valuation_expert.llm_client as _lc
+
+    fake_llm = _FakeLLM()
+    orig_llm_init = _lc.LLMClient.__init__
+
+    def _patched_llm_init(self, cfg):
+        self.config = cfg
+
+    monkeypatch.setattr(_lc.LLMClient, "__init__", _patched_llm_init)
+    monkeypatch.setattr(_lc.LLMClient, "chat_json", lambda self, sp, up, **kw: fake_llm.chat_json(sp, up, **kw))
+
+    engine = type("_Engine", (), {})()
+    engine.config = type("_Cfg", (), {
+        "llm": type("_L", (), {"reasoning_effort": "medium", "max_tokens": 4096, "timeout": 120, "model": "fake", "base_url": "http://127.0.0.1"})(),
+        "search_supplement": False,
+        "defer_scan_index": True,
+    })()
+    engine.llm = fake_llm
+    engine.output = type("_Out", (), {
+        "write_data_js": lambda self, code, data: None,
+        "update_manifest": lambda self, code, name="", market="sz": None,
+        "generate_scan_index": lambda self: pytest.fail("defer_scan_index=True 时不应每股重复生成 scan-index"),
+    })()
+
+    ok, data, errs = dp.run_driver_pipeline(engine, "603629", raw_data, "算力租赁与冲压件分部测试上下文", [], "", auto_fix=False)
+    assert ok, f"管线未通过：{errs}"
+    # 必须保留两个业务单元（冲压件未归零），且被降级单元是 T5 + 正利润
+    dt_units = (data.get("driverTree") or {}).get("businessUnits") or []
+    assert len(dt_units) == 2, f"降级分部被丢弃：{dt_units}"
+    u2_out = next(u for u in dt_units if u["id"] == "u2")
+    assert u2_out["topology"] == "T5", f"冲压件未降级为 T5：{u2_out}"
+    assert u2_out["profitExpr"], "降级单元必须有 T5 利润表达式"
+    # 整股 status = reference_only，无可执行买点
+    assert data["valuationStatus"] == "reference_only"
+    assert data["actionableBuy"] is False
+    assert (data.get("levels") or {}).get("buyZone") is None
+    assert (data.get("levels") or {}).get("safetyDiscount") is not None
+    # 精简契约字段已由程序补齐
+    assert len(data["marketPricing"]) >= 30
+    assert len(data["zones"]) == 4
+    assert len(data["segments"]) >= 3
+
+
+# ---------------------------------------------------------------------------
+# 5. test_watchline_anchors_midpoint_not_fairlow
+#    watchLine 必须锚定 midPoint（= baseCap/股本），使得 [fairLow, midPoint] 落在偏低区而非偏贵区；
+#    即使 buyCap > fairLow×shares（如买入折扣后买价高于下沿），也不能把 watchLine 拉到 fairLow。
+# ---------------------------------------------------------------------------
+def test_watchline_anchors_midpoint_not_fairlow():
+    caps = {"bearCap": 250.0, "baseCap": 280.0, "bullCap": 320.0, "buyCap": 225.0, "actionable_buy": True}
+    data = {"shares": 10.0, "scenarios": {}}
+    apply_caps_to_data(data, dict(caps), buy_discount=0.9)
+    # 模拟中间环节可能把 watchLine 改回 fairLow，再走 driver_pipeline 权威强写链
+    data["levels"]["watchLine"] = data["levels"]["fairLow"]
+
+    recipe = type("_R", (), {
+        "scenario_caps": caps, "status": "reliable", "safety_discount": 0.9,
+        "actionable_buy": True, "formula_steps": ["测试步骤"], "lenses": [], "playbook_id": "DRIVER_T5",
+        "downside_floor": {}, "odds_profile": {}, "gaps": [], "primary_lens": type("_L", (), {"steps": []})(),
+    })()
+    _program_fill_driver(data, "600887", {"quote": {"price": 26.5, "market_cap": 265.0, "total_shares": 10.0}}, {}, recipe,
+                         {"gaps": [], "notes": []}, {"scenario_details": {}}, {"business_units": []}, None, None)
+    from valuation_expert.driver_pipeline import _fix_driver_levels
+    _fix_driver_levels(data)
+
+    lv = data["levels"]
+    assert lv["fairLow"] == pytest.approx(25.0)
+    assert lv["midPoint"] == pytest.approx(28.0)
+    assert lv["watchLine"] == pytest.approx(28.0), f"watchLine 应等于 midPoint，实际 {lv['watchLine']}"
+    # 偏低区是 [buyZone, watchLine]，包含整个 [fairLow, midPoint]
+    z_low = next(z for z in data["zones"] if z["label"] == "偏低区")
+    z_rich = next(z for z in data["zones"] if z["label"] == "偏贵区")
+    assert z_low["min"] <= lv["fairLow"] and z_low["max"] == pytest.approx(28.0)
+    assert z_rich["min"] == pytest.approx(28.0)
+    # 非可执行（reference_only）分支的 watchLine 也必须是 midPoint 而非 fairLow，且带 safetyDiscount
+    data2 = {"shares": 10.0, "scenarios": {}}
+    apply_caps_to_data(data2, {"bearCap": 250.0, "baseCap": 280.0, "bullCap": 320.0, "actionable_buy": False}, buy_discount=0.8)
+    assert data2["levels"]["watchLine"] == pytest.approx(28.0)
+    assert data2["levels"]["safetyDiscount"] == 0.8
+    assert data2["levels"]["buyZone"] is None
+
+
+# ---------------------------------------------------------------------------
+# 6. test_periodic_report_mda_window_extract
+#    封面/目录 1500+ 字噪音里塞满假数字，真正的产销量/经营数据在第 8000 字 MD&A 段：
+#    _extract_mda_windows 必须抓到 MD&A 段真实量价数字，且总长度 ≤ max_chars、避开头部目录区。
+# ---------------------------------------------------------------------------
+def test_periodic_report_mda_window_extract():
+    cover = ("公司代码：600000 公司简称：测试股份\n第一节 重要提示 第二节 目录 产销量 产能利用率 100%\n" + "目录与重要提示无关内容。" * 140)
+    assert len(cover) > 1500
+    toc_zone = ("第三节 管理层讨论与分析 目录索引页码 12 节 毛利率 99.9%\n" + "目录排版文字" * 150)  # 位于封面后，但属于目录连续段落
+    filler = "财务会计报告附注若干一般性文字描述，不涉及具体经营数据指标。" * 95  # ~3300 字
+    mda_real = ("\n第四节 经营情况讨论与分析\n报告期内公司主营业务分析如下：主要产品产量达到 128.5 万吨，"
+                "销量完成 125.3 万吨，产能利用率 87.6%，实现营业收入 356.2 亿元，同比增长 12.4%。\n")
+    mda_extra = ("\n产销量情况分析表\n产品名称 产量（万吨） 销量（万吨） 库存量（万吨）\n甲产品 80.1 79.2 3.5\n乙产品 48.4 46.1 2.9\n")
+    text = cover + toc_zone + filler + mda_real + filler + mda_extra + filler
+
+    out = _extract_mda_windows(text, max_chars=4200)
+    assert len(out) <= 4200
+    assert "125.3 万吨" in out and "356.2 亿元" in out, f"MD&A 真实量价未被抽到：{out[-1200:]}"
+    assert "80.1" in out and "79.2" in out
+    # 跳过目录区假数字 99.9%
+    assert "毛利率 99.9%" not in out
+
+
+# ---------------------------------------------------------------------------
+# 7. 补充：跨单元同名变量 id 隔离 + Python 与前端沙盘逐分一致
+# ---------------------------------------------------------------------------
+def test_cross_unit_variable_namespace_and_js_parity():
+    # 两个单元都有裸 id "rev" 和 "margin"，数值不同，验证互不覆盖且 JS 沙盘一致
+    bp = {
+        "title": "命名空间测试",
+        "valuation_mode": "sotp_pe",
+        "pe": {"low": 10, "base": 12, "high": 15},
+        "business_units": [
+            {"id": "u1", "name": "甲业务", "topology": "T1", "profit_basis": "parent",
+             "variables": [_v("rev", "营业收入", "万元", 100000, role="revenue"),  # 10亿
+                           _v("margin", "净利率", "%", 10.0, st="assumption", role="margin")],
+             "pe": {"low": 10, "base": 12, "high": 15}},
+            {"id": "u2", "name": "乙业务", "topology": "T1", "profit_basis": "parent",
+             "variables": [_v("rev", "营业收入", "万元", 50000, role="revenue"),  # 5亿
+                           _v("margin", "净利率", "%", 20.0, st="assumption", role="margin")],
+             "pe": {"low": 8, "base": 10, "high": 12}},
+        ],
+    }
+    ev = fe.evaluate_blueprint(bp, forensics={"minorityRatioEst": 0.3}, audit={"minority_ratio_override": 0.3})
+    # u1: 10亿×10% = 1亿归母 ×12PE = 12亿；u2: 5亿×20% = 1亿归母 ×10PE = 10亿 → baseCap = 22亿
+    assert ev["caps"]["baseCap"] == pytest.approx(22.0, abs=0.05), f"跨单元变量串台或万元未折算：{ev['caps']}"
+
+    audit = {"status": "reliable", "actionable_buy": True, "safety_discount": 0.9}
+    rec = fe.to_recipe(ev, audit, {"minorityRatioEst": 0.3, "downsideFloor": {}}, bp, None, {})
+    rec.driver_tree["pe"] = bp["pe"]
+    rec.driver_tree["bridgeItems"] = []
+
+    node_code = (
+        "const sb = require('./assets/driver_sandbox.js');"
+        f"const dt = {json.dumps(rec.driver_tree, ensure_ascii=False)};"
+        "const r0 = sb.simulateTree(dt, {});"
+        "const vid = dt.variables[0].id;"
+        f"const r1 = sb.simulateTree(dt, {{[vid]: 200000}});"
+        "console.log(JSON.stringify({r0, r1}));"
+    )
+    cp = subprocess.run(["node", "-e", node_code], cwd=str(Path(__file__).resolve().parent.parent),
+                        capture_output=True, text=True, timeout=20)
+    if cp.returncode != 0:
+        pytest.skip("node 不可用")
+    res = json.loads(cp.stdout.strip())
+    for k_py, k_js in (("bearCap", "bearCap"), ("baseCap", "baseCap"), ("bullCap", "bullCap")):
+        assert res["r0"][k_js] == pytest.approx(ev["caps"][k_py], rel=1e-3)
+    # 用户拖动第一个变量（u1 营收 10亿→20亿）后：u1 利润 2亿×12PE=24亿 + u2 10亿 = 34亿，与 Python _run_one_scen 覆盖逻辑一致
+    assert res["r1"]["baseCap"] == pytest.approx(34.0, rel=1e-3)

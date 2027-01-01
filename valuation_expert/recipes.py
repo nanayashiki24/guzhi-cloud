@@ -1230,39 +1230,44 @@ def apply_caps_to_data(data: dict, caps: dict, buy_discount: float = 0.7) -> lis
                 buy = min(max(round(mid * float(buy_discount), 2), low), mid)
             wl = max(buy, low) if buy < low else max(buy, min(mid, low))
             lv = data.get("levels") if isinstance(data.get("levels"), dict) else {}
+            sd_out = round(float(caps.get("safetyDiscount") or buy_discount or 0.7), 3)
             if actionable:
-                # 允许买价低于合理区间下沿：偏低区上沿 watchLine 取 max(buy, fairLow)
-                lv.update({"fairLow": low, "fairHigh": high, "buyZone": buy, "watchLine": round(wl, 2), "midPoint": mid,
-                           "actionable": True, "safetyDiscount": caps.get("safetyDiscount") or buy_discount})
+                # 四档语义自洽（审查 P0-5 修复）：
+                #   击球区 [0, buyZone)（买价=保守下沿×弹性折扣，可低于 fairLow）
+                #   偏低区 [buyZone, midPoint)（含合理区间下半区 [fairLow, midPoint]，上沿锚定中性中枢 midPoint，不坍缩成 fairLow！）
+                #   偏贵区 [midPoint, fairHigh)（合理区间上半区）
+                #   极端定价 [fairHigh, +∞)
+                lv.update({"fairLow": low, "fairHigh": high, "buyZone": buy, "watchLine": mid, "midPoint": mid,
+                           "actionable": True, "safetyDiscount": sd_out})
             else:
                 lv.update({"fairLow": low, "fairHigh": high, "buyZone": None, "watchLine": mid, "midPoint": mid,
-                           "actionable": False, "note": "参考区间，不生成可执行击球区"})
+                           "actionable": False, "safetyDiscount": sd_out, "note": "参考区间，不生成可执行击球区"})
             data["levels"] = lv
             data["midPoint"] = mid
             if actionable:
                 bl = data.get("buyLine") if isinstance(data.get("buyLine"), dict) else {}
-                wl_b = max(buy, low) if buy < low else max(buy, min(mid, low))
-                bl.update({"zone": buy, "watch": round(wl_b, 2), "text": f"≤ {buy} 元",
-                           "watchText": f"≤ {round(wl_b, 2)} 元进入偏低区", "actionable": True})
+                bl.update({"zone": buy, "watch": mid, "text": f"≤ {buy} 元",
+                           "watchText": f"≤ {mid} 元为合理偏低区", "actionable": True})
             else:
                 bl = data.get("buyLine") if isinstance(data.get("buyLine"), dict) else {}
                 bl.update({"zone": None, "watch": mid, "text": "不生成可执行击球区（仅参考区间）",
                            "watchText": f"参考中枢 {mid} 元", "actionable": False})
             data["buyLine"] = bl
-            zones = data.get("zones")
-            if isinstance(zones, list) and len(zones) == 4:
-                if actionable:
-                    wl_z = max(buy, low) if buy < low else max(buy, min(mid, low))
-                    bounds = [(0, buy), (buy, round(wl_z, 2)), (round(wl_z, 2), high), (high, 9999)]
-                    for z, (mn, mx) in zip(zones, bounds):
-                        if isinstance(z, dict):
-                            z["min"], z["max"] = mn, mx
-                else:
-                    # 仅按参考区间给位置分层，不表达可执行买点
-                    bounds = [(0, low), (low, mid), (mid, high), (high, 9999)]
-                    for z, (mn, mx) in zip(zones, bounds):
-                        if isinstance(z, dict):
-                            z["min"], z["max"] = mn, mx
+            z_in = data.get("zones") if isinstance(data.get("zones"), list) else []
+            labels4 = ("击球区", "偏低区", "偏贵区", "极端定价")
+            tones4 = ("green", "blue", "amber", "red")
+            bounds = ([(0, buy), (buy, mid), (mid, high), (high, 9999)] if actionable
+                      else [(0, low), (low, mid), (mid, high), (high, 9999)])
+            new_zones = []
+            for i, (mn, mx) in enumerate(bounds):
+                prev = z_in[i] if i < len(z_in) and isinstance(z_in[i], dict) else {}
+                new_zones.append({
+                    "label": labels4[i], "tone": prev.get("tone") or tones4[i],
+                    "min": mn, "max": mx,
+                    "conclusion": str(prev.get("conclusion") or ("按情景区间跟踪验证" if not actionable else "")),
+                    "weighing": str(prev.get("weighing") or "结合驱动变量与下期验证指标判断"),
+                })
+            data["zones"] = new_zones
         notes.append(f"Recipe caps 应用: {round(bear, 2)}/{round(base, 2)}/{round(bull, 2)}"
                      f"{'' if actionable else ' (仅参考，无买点)'}")
     except Exception as e:  # noqa: BLE001

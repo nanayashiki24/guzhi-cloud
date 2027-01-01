@@ -1535,6 +1535,12 @@ class BatchRunner:
         # driver_tree 模式主循环已内置 1 次结构修复与确定性矫正，批次级不再整批串行重跑（防失败股翻倍耗时）
         max_retries = (self.config.batch.max_retries
                        if getattr(getattr(self.config, "pipeline", None), "mode", "driver_tree") == "legacy" else 0)
+        # 性能优化（审查项）：单股落盘时不再重复全量扫描 data/ 生成 scan-index，每波收尾统一生成一次即可
+        if getattr(getattr(self.config, "pipeline", None), "mode", "driver_tree") != "legacy":
+            try:
+                self.config.defer_scan_index = True
+            except Exception:
+                pass
         try:
             _budget_min = float(os.environ.get("GUZHI_SHARD_BUDGET_MIN", "0") or 0)
             _reserve_s = float(os.environ.get("GUZHI_SHARD_BUDGET_RESERVE_MIN", "10") or 10) * 60

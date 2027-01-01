@@ -371,7 +371,7 @@ def build_unit_expression(unit: dict, global_val_mode: str = "") -> dict:
             lbl = str(v.get("label") or "")
             u = str(v.get("unit") or "")
             for token in cands:
-                if token in k or token in lbl or (token in ("net_margin", "margin") and "%" in u):
+                if token in k or token in lbl:
                     return k
                 if token in ("price", "asp", "unit_price") and any(w in lbl for w in ("单价", "均价", "售价", "价格", "猪价", "奶价", "RevPAR", "单P", "头均", "加工费", "单值")):
                     return k
@@ -498,7 +498,11 @@ def build_unit_expression(unit: dict, global_val_mode: str = "") -> dict:
                 or (price_id == by_role.get("unit_profit"))
                 or (any(k in _plbl for k in ("均净利", "均利润", "单位净利", "单件利润", "单品净利", "单P", "头均利润")) and "净利" in _plbl and not any(k in _plbl for k in ("售价", "均价", "收入")))):
             mode = "unit_profit_direct"
-    margin_id = _find_by_role(("margin", "net_margin", "net_profit_margin"))
+    # 净利率优先取显式 margin 角色或标签含“净利”的 % 变量，严禁把“利用率/渗透率/份额”误当净利率相乘！
+    _pct_vars = [k for k, v in vid_map.items() if unit_group(str(v.get("unit") or "")) == "percent"]
+    margin_id = next((k for k in _pct_vars if vid_map[k].get("var_role") == "margin" or "净利" in str(vid_map[k].get("label")) or k == "margin" or k.endswith("_margin")), None)
+    if margin_id is None:
+        margin_id = next((k for k in _pct_vars if not any(w in str(vid_map[k].get("label")) for w in ("利用率", "渗透率", "份额", "占比", "市占"))), None)
     cost_id = None if margin_id else _find_by_role(("cost", "unit_cost", "full_cost"))
     if cost_id and cost_id == price_id:
         cost_id = None
@@ -606,12 +610,49 @@ def scenario_env(v: dict, scen: str, overrides: Optional[dict[str, float]] = Non
     return x
 
 
+def _resolve_profit_basis(u: dict, unit_profit_ids: dict[str, str]) -> str:
+    """判断业务单元算出的利润是否已属“归母口径（parent）”还是“含少数股东的总利润（pre_minority）”。
+
+    - 单元显式声明 profit_basis 时优先使用；
+    - 若公式直接来自底座归母利润变量（fact_base 来源）或“归母净利/净利率”代理 → parent（不再二次扣少数股东）；
+    - 若是物理量价（销量×单价×净利率 或 销量×(价格−成本)，其中净利率来自合并报表时需区分）：
+      * 销量×单位净利 来自外部毛估（derived_proxy 由归母净利推导）→ parent；
+      * 物理量价来自毛估行业净利率时无法确定归属，保守按 blueprint 显式 minority_ratio_override 扣减一次。
+    """
+    pb = str(u.get("profit_basis") or "").strip()
+    if pb in ("parent", "pre_minority"):
+        return pb
+    # 单元是否由“归母净利”或“归母利润”直接驱动
+    for v in (u.get("variables") or []):
+        lbl = str(v.get("label") or "") + str(v.get("id") or "")
+        if v.get("var_role") in ("profit",) and ("归母" in lbl or v.get("origin") in ("fact_base", "evidence")):
+            return "parent"
+        if v.get("origin") == "derived_proxy" and v.get("var_role") == "unit_profit":
+            return "parent"
+    if u.get("profit_mode") == "unit_profit_direct" and any(v.get("origin") == "derived_proxy" for v in (u.get("variables") or [])):
+        return "parent"
+    # 若含归母净利率标签
+    for v in (u.get("variables") or []):
+        if "归母净利率" in str(v.get("label") or "") and unit_group(str(v.get("unit") or "")) == "percent":
+            return "parent"
+    # 其余（纯物理量价×单价−成本、或行业净利率推算）按“未扣少数股东”口径处理（仅当有 override 或实测占比时扣减一次）
+    return "pre_minority"
+
+
 def evaluate_blueprint(bp: dict, profile=None, raw_data: Optional[dict] = None,
                        forensics: Optional[dict] = None,
                        audit: Optional[dict] = None) -> dict:
-    """对完整 DriverBlueprint 做确定性求值（audit 为已执行的审计结果或 None）。"""
+    """对完整 DriverBlueprint 做确定性求值（audit 为已执行的审计结果或 None）。
+
+    口径纪律：
+    - `minority_ratio_override`（如牧原案例 0.1）只作用于 `pre_minority` 口径单元；未显式指定 override 时，
+      `fact_base`（底座归母净利/归母净利率）来源的单元本身已经是归母口径，不再二次扣减少数股东！
+    - `sotp_pe` 混合 direct_mcap 与 profit 单元时，direct_mcap 部分绝不丢失或清零。
+    - 多单元同名变量 id 在入口处做前缀隔离重写（见 _namespace_unique_ids）。
+    """
     raw_data = raw_data or {}
     audit = audit or {}
+    bp = _namespace_unique_ids(bp)
     units_in = bp.get("business_units") or []
     if not units_in:
         raise FormulaError("blueprint 无 business_units")
@@ -619,161 +660,212 @@ def evaluate_blueprint(bp: dict, profile=None, raw_data: Optional[dict] = None,
     resolved_units = []
     for u in units_in:
         spec = build_unit_expression(u, str(bp.get("valuation_mode") or ""))
-        resolved_units.append({**u, "_spec": spec})
+        resolved_units.append({**u, "_spec": spec, "_basis": _resolve_profit_basis(u, {})})
 
-    minor_ratio = audit.get("minority_ratio")
-    if minor_ratio is None and forensics is not None:
-        minor_ratio = _f_or_none(forensics.get("minorityRatioEst")) or 0.0
-    minor_ratio = float(minor_ratio or 0.0)
+    # 少数股东折算基数：优先显式 override（作者案例指定折算系数，作用 pre_minority 单元）；
+    # 未给 override 时：对 fact_base 归母口径单元不再扣减，对非归母口径（如未说明权益比例的毛估利润）才按实测 minor_ratio 折算。
+    explicit_minor = audit.get("minority_ratio_override")
+    if explicit_minor is None and "minority_ratio" in (audit or {}):
+        # audit 的 minority_ratio 默认取的是 blueprint override 或 forensics 实测——区分两者：
+        explicit_minor = bp.get("minority_ratio_override")
+    minor_ratio_auto = _f_or_none(forensics.get("minorityRatioEst")) if forensics else None
+    minor_ratio_auto = minor_ratio_auto or 0.0
+    explicit_minor_f = float(explicit_minor) if explicit_minor is not None else None
 
-    val_mode = bp.get("valuation_mode") or "pe"  # pe / sotp_pe / direct_mcap
+    val_mode = bp.get("valuation_mode") or "pe"
     bridge_items = bp.get("bridge_items") or []
 
-    env_by_scen: dict[str, dict[str, float]] = {}
-    unit_results: dict[str, dict[str, dict]] = {u["id"]: {} for u in resolved_units}
-    bridge_vals: dict[str, dict[str, float]] = {str(b.get("id") or i): {} for i, b in enumerate(bridge_items)}
-    for scen in SCENARIOS:
-        env: dict[str, float] = {}
-        # 全局共享变量（若有 global_variables）放入命名空间
-        for v in (bp.get("global_variables") or []):
-            env[v["id"]] = scenario_env(v, scen)
-        for b in bridge_items:
-            bid = str(b.get("id") or "")
-            bval = scenario_env(b, scen)
-            bridge_vals[bid][scen] = bval
+    env_by_scen: dict[str, dict[str, Any]] = {}
 
+    def _unit_minor_factor(u: dict) -> float:
+        if u.get("_basis") == "parent":
+            return 1.0  # 已是归母净利，绝不再二次扣减！
+        # pre_minority：优先用显式 override（牧原×0.9）；否则用实测少数股东损益占比（若该单元利润本身不是财报归母口径）
+        if explicit_minor_f is not None:
+            return 1.0 - explicit_minor_f
+        return 1.0 - minor_ratio_auto
+
+    def _run_one_scen(scen: str, overrides: Optional[dict[str, float]] = None) -> dict:
         u_profits: dict[str, float] = {}
-        u_revs: dict[str, float] = {}
+        u_parent_profits: dict[str, float] = {}
         u_direct: dict[str, float] = {}
         u_details = []
         for u in resolved_units:
             uid = u["id"]
             spec = u["_spec"]
+            local_env = {}
             for v in (u.get("variables") or []):
-                # 不同业务单元同名变量需隔离：统一命名空间用 uid__vid，除非顶层直接引用
-                env[f"{uid}__{v['id']}"] = scenario_env(v, scen)
-                env[v["id"]] = scenario_env(v, scen)  # 兼容短名引用（后写覆盖，跨单元重名时优先前缀）
-            # 用前缀环境求值：把表达式里的变量名换成 uid__vid 等价形式
-            expr_use = spec.get("profit_expr") or spec.get("mcap_expr") or "0"
-            local_env = {v["id"]: env[f"{uid}__{v['id']}"] for v in (u.get("variables") or [])}
-            local_env.update({g["id"]: scenario_env(g, scen) for g in (bp.get("global_variables") or [])})
+                local_env[v["id"]] = scenario_env(v, scen, overrides)
+            for g in (bp.get("global_variables") or []):
+                local_env[g["id"]] = scenario_env(g, scen)
             if spec["kind"] == "direct_mcap":
                 m = eval_expr(spec["mcap_expr"], local_env)
                 u_direct[uid] = m
-                u_profits[uid] = None
                 u_details.append({"id": uid, "name": u.get("name"), "mcap_yi": round(m, 2)})
             elif spec["kind"] == "asset_floor":
-                u_profits[uid] = None
                 u_details.append({"id": uid, "name": u.get("name"), "note": "资产参考底，无利润"})
             else:
                 p = eval_expr(spec["profit_expr"], local_env)
                 r = eval_expr(spec["revenue_expr"], local_env) if spec.get("revenue_expr") else None
-                # 业务单元少数股东/亏损拖累负值保留：loss_drag 强制其利润对合并起负向作用（若原算出来为正但 role=loss_drag，保持算出的值，不乱翻号；bridge_items 处理负向扣减）
                 u_profits[uid] = p
+                u_parent_profits[uid] = p * _unit_minor_factor(u)
+                item = {"id": uid, "name": u.get("name"), "profit_yi": round(p, 2),
+                        "parent_profit_yi": round(p * _unit_minor_factor(u), 2), "basis": u.get("_basis")}
                 if r is not None:
-                    u_revs[uid] = r
-                u_details.append({"id": uid, "name": u.get("name"), "profit_yi": round(p, 2),
-                                  **({"revenue_yi": round(r, 2)} if r is not None else {})})
+                    item["revenue_yi"] = round(r, 2)
+                u_details.append(item)
 
-        direct_u_sum = sum(u_direct.values()) if u_direct else 0.0
-        # 汇总（BRIDGE 合并桥）
+        core_profit = sum(u_profits.values())
+        # bridge_items 是否已属归母口径：bridge 明确给的是归母调整项（如总部费用、归母口径投入），不再额外扣少数股东
         b_adjust = 0.0
         for i, b in enumerate(bridge_items):
-            bid = str(b.get("id") or i)
-            sign = -1.0 if (b.get("sign") == -1 or b.get("effect") == "deduct" or (b.get("label") and any(k in str(b["label"]) for k in ("亏损", "投入", "扣减", "补贴")) and b.get("sign") != 1)) else 1.0
-            if b.get("sign") is not None:
-                sign = -1.0 if float(b["sign"]) < 0 else 1.0
-            b_adjust += sign * bridge_vals[bid][scen]
+            bval = scenario_env(b, scen, overrides)
+            sign = -1.0 if (b.get("sign") is not None and float(b["sign"]) < 0) or b.get("effect") == "deduct" else 1.0
+            b_adjust += sign * float(bval)
 
-        core_profit = sum(v for v in u_profits.values() if v is not None)
-        net_operating_profit = (core_profit + b_adjust)
-        # 少数股东折算与联营收益
-        minority_ded = net_operating_profit * minor_ratio
-        assoc_inc = _f_or_none(bp.get("associate_income_yi"))
-        if assoc_inc is None and forensics:
-            assoc_inc = _f_or_none(forensics.get("associateIncomeLatest")) if u_profit_is_small(note="skip") else 0.0
-        # 联营投资收益不默认混入 TTM 累计（口径期不一致易错），仅使用 blueprint 显式给出的 associate_income_yi
+        parent_sum_units = sum(u_parent_profits.values())
         assoc_inc = _f_or_none(bp.get("associate_income_yi")) or 0.0
-        parent_profit = net_operating_profit - minority_ded + assoc_inc
+        # 归母合并利润 = 各单元按口径折算后求和 + 收支桥调整 + 联营收益
+        parent_profit_total = parent_sum_units + b_adjust + assoc_inc
 
-        # 估值市值计算
         mcap = None
         mcap_formula = ""
         if val_mode in ("direct_mcap", "dividend_bond"):
-            mcap = sum(u_direct.values()) if u_direct else (bp.get("direct_mcap_input") or {}).get(scen)
-            if mcap is None:
-                raise FormulaError("direct_mcap 模式未计算出直接目标市值")
+            mcap = sum(u_direct.values())
             mcap_formula = f"目标市值直接汇总 = {_fmt(mcap)} 亿元"
-        elif val_mode in ("sotp_pe", "mixed_direct") or direct_u_sum > 0:
-            if not u_profits and u_direct:
-                tot_d = direct_u_sum * (1.0 - minor_ratio)
-                mcap = tot_d
-                mcap_formula = f"市值单元直接加总 = {_fmt(mcap)} 亿元"
-                if mcap is not None and mcap <= 0:
-                    mcap = None
-                env_by_scen[scen] = {"mcap": mcap, "parent_profit": parent_profit, "core_profit": core_profit,
-                                     "b_adjust": b_adjust, "pe": _pe_val(bp.get("pe") or {}, scen, {}),
-                                     "formula": mcap_formula, "units": u_details}
-                continue
-            tot = direct_u_sum if direct_u_sum else 0.0
-            extra_d_terms = [f"市值直接锚合计 {_fmt(direct_u_sum)}亿"] if direct_u_sum else []
-            terms = extra_d_terms
+        elif val_mode == "sotp_pe":
+            # 分部各自乘各自 PE 加总（直接市值单元 u_direct 不丢；利润单元按各自归母口径折算后的利润乘 PE）
+            parts = []
             tot = 0.0
-            terms = []
             for u in resolved_units:
-                if u.get("_spec", {}).get("kind") != "unit_profit":
-                    continue
-                pp = u_profits[u["id"]]
-                # 分部 PE 可取单元 pe (low/base/high 映射到 bear/base/bull)
-                pe_v = u.get("pe") or {}
-                pe_val = _pe_val(pe_v, scen, bp.get("pe") or {})
-                # loss_drag/pass_through 若利润为负，按 PE 乘负利润会放大负市值：负利润分部在 SOTP 给市值时按 0（另行扣除投入项）或按 pe 取 0？作者南极案例是把亏损/投入做减法，不给负利润乘PE。这里负利润分部按 0 计市值，亏损通过 bridge_items 扣减表达。
-                pp_pos = max(0.0, pp) if pp < 0 else pp
-                tot += pp_pos * pe_val
-                terms.append(f"{u.get('name', u['id'])} {_fmt(pp_pos)}亿×{_fmt(pe_val)}PE")
-            # 合并层面少数股东折算（按净利比例折算加总后市值）
-            tot = tot * (1.0 - minor_ratio)
+                uid = u["id"]
+                if u.get("_spec", {}).get("kind") == "direct_mcap":
+                    mv = u_direct.get(uid, 0.0)
+                    tot += mv
+                    parts.append(f"{u.get('name', uid)} 直接市值 {_fmt(mv)}亿")
+                elif u.get("_spec", {}).get("kind") == "unit_profit":
+                    pp = u_parent_profits.get(uid, 0.0)
+                    pe_val = _pe_val(u.get("pe") or {}, scen, bp.get("pe") or {})
+                    contrib = max(0.0, pp) * pe_val  # 负利润分部给 0 市值，其亏损投入由 bridge_items 负向扣减表达
+                    tot += contrib
+                    parts.append(f"{u.get('name', uid)} {_fmt(pp)}亿×{_fmt(pe_val)}PE")
+            # 合并层面收支桥与联营按整体 PE 折算（与单元并列展示）
+            pe_global = _pe_val(bp.get("pe") or {}, scen, {})
+            if abs(b_adjust) > 1e-6:
+                b_mcap = b_adjust * pe_global
+                tot += b_mcap
+                parts.append(f"收支桥调整 {_fmt(b_adjust)}亿×{_fmt(pe_global)}PE={_fmt(b_mcap)}亿")
+            if abs(assoc_inc) > 1e-6:
+                a_mcap = assoc_inc * pe_global
+                tot += a_mcap
+                parts.append(f"联营收益 {_fmt(assoc_inc)}亿×{_fmt(pe_global)}PE")
             mcap = tot
-            mcap_formula = f"分部/单元市值加总：{' + '.join(terms)} = {_fmt(mcap)} 亿元（扣少数股东 {round(minor_ratio*100,1)}%）"
-        elif u_direct and not any(v is not None for v in u_profits.values()):
-            # 业务单元表达式直接输出市值（如 出栏×头均市值 → 市值亿元）
-            mcap = sum(u_direct.values()) * (1.0 - minor_ratio)
+            mcap_formula = f"SOTP 分部加总：{' + '.join(parts)} = {_fmt(mcap)} 亿元（利润口径含少数股东者已折算）"
+        elif u_direct and not u_profits:
+            mcap = sum(u_direct.values())
             mcap_formula = f"单元直接市值加总 = {_fmt(mcap)} 亿元"
         else:
-            # 默认 pe 模式：合并归母利润 × 整体合理 PE
-            pe_global = bp.get("pe") or {}
-            pe_val = _pe_val(pe_global, scen, {})
-            mcap = parent_profit * pe_val
-            mcap_formula = (f"归母净利 = ({_fmt(core_profit)} 分部利润合计"
-                            f"{' + ' if b_adjust >= 0 else ' − '}{_fmt(abs(b_adjust))} 调整项)"
-                            f" × (1 − 少数股东 {round(minor_ratio*100,1)}%) + 联营 {_fmt(assoc_inc)}"
-                            f" = {_fmt(parent_profit)} 亿元；× {_fmt(pe_val)}PE = {_fmt(mcap)} 亿元")
+            # 默认 pe 模式：合并归母利润（各单元口径已统一折算）× 整体合理 PE；含 direct_mcap 单元则直接加
+            pe_global = _pe_val(bp.get("pe") or {}, scen, {})
+            op_mcap = parent_profit_total * pe_global
+            mcap = op_mcap + sum(u_direct.values())
+            mcap_formula = (f"合并归母净利（口径已统一）= {_fmt(parent_profit_total)} 亿元"
+                            f"（分部归母利润和 {_fmt(parent_sum_units)} + 收支桥 {_fmt(b_adjust)} + 联营 {_fmt(assoc_inc)}）"
+                            f" × {_fmt(pe_global)}PE"
+                            + (f" + 直接市值单元 {_fmt(sum(u_direct.values()))}亿" if u_direct else "")
+                            + f" = {_fmt(mcap)} 亿元")
         if mcap is not None and mcap <= 0:
             mcap = None
-        env_by_scen[scen] = {"mcap": mcap, "parent_profit": parent_profit, "core_profit": core_profit,
-                             "b_adjust": b_adjust, "pe": _pe_val(bp.get("pe") or {}, scen, {}),
-                             "formula": mcap_formula, "units": u_details}
+        return {"mcap": mcap, "parent_profit": parent_profit_total, "core_profit": core_profit,
+                "b_adjust": b_adjust, "pe": _pe_val(bp.get("pe") or {}, scen, {}),
+                "formula": mcap_formula, "units": u_details}
+
+    for scen in SCENARIOS:
+        env_by_scen[scen] = _run_one_scen(scen)
 
     caps = None
     caps_dict = {s: env_by_scen[s]["mcap"] for s in SCENARIOS}
     if all(isinstance(v, (int, float)) and v > 0 for v in caps_dict.values()):
         bear, base, bull = sorted([caps_dict["bear"], caps_dict["base"], caps_dict["bull"]])
-        # 注意：方向映射后 bear 情景算出的市值理论上最低；若因极端组合倒挂，按数值排序对齐 but 记录
         caps = {"bearCap": round(bear, 2), "baseCap": round(base, 2), "bullCap": round(bull, 2)}
 
-    # ---- 敏感性扫描（对合并/主单元叶变量逐一 ±10%）----
-    sens_table = _sensitivity_scan(bp, resolved_units, forensics, minor_ratio, bridge_items, val_mode, caps)
-
+    sens_table = _sensitivity_scan_v2(bp, resolved_units, bridge_items, val_mode, caps, _run_one_scen)
+    mr_show = explicit_minor_f if explicit_minor_f is not None else minor_ratio_auto
     return {
         "caps": caps,
         "caps_by_raw_scenario": {k: (round(v, 2) if isinstance(v, (int, float)) else None) for k, v in caps_dict.items()},
         "scenario_details": env_by_scen,
-        "steps": _build_steps(resolved_units, env_by_scen, caps, minor_ratio),
+        "steps": _build_steps(resolved_units, env_by_scen, caps, mr_show),
         "sensitivity": sens_table,
         "topSensitivity": sens_table[0] if sens_table else None,
-        "minority_ratio_used": round(minor_ratio, 4),
+        "minority_ratio_used": round(mr_show, 4),
         "units": resolved_units,
     }
+
+
+def _namespace_unique_ids(bp: dict) -> dict:
+    """把跨单元重名的变量 id 统一加单元前缀（如 u1_vol / u2_vol），同步重写 custom_expression。
+
+    解决两个单元都叫 id="vol" 时互相覆盖 env、前端沙盘滑块串台的问题。
+    """
+    import copy as _copy
+    import re as _re
+    out = _copy.deepcopy(bp)
+    cnt_by_id: dict[str, int] = {}
+    for u in (out.get("business_units") or []):
+        for v in (u.get("variables") or []):
+            vid = str(v.get("id") or "v")
+            cnt_by_id[vid] = cnt_by_id.get(vid, 0) + 1
+    for u in (out.get("business_units") or []):
+        uid = str(u.get("id") or "u")
+        rename_map: dict[str, str] = {}
+        for v in (u.get("variables") or []):
+            old_id = str(v.get("id") or "v")
+            new_id = f"{uid}_{old_id}" if cnt_by_id.get(old_id, 0) > 1 or not old_id.startswith(f"{uid}_") else old_id
+            # 统一加单元前缀，保证全局唯一（除非已带本单元前缀且全库唯一）
+            if not old_id.startswith(f"{uid}_"):
+                new_id = f"{uid}_{old_id}"
+            if new_id != old_id:
+                rename_map[old_id] = new_id
+                v["id"] = new_id
+        expr = u.get("expression")
+        if expr and rename_map:
+            def _sub(m):
+                tok = m.group(0)
+                return rename_map.get(tok, tok)
+            u["expression"] = _re.sub(r"[A-Za-z_][A-Za-z0-9_]*", _sub, str(expr))
+        u["profit_mode"] = u.get("profit_mode")  # unchanged
+    for b in (out.get("bridge_items") or []):
+        pass
+    return out
+
+
+def _sensitivity_scan_v2(bp, resolved_units, bridge_items, val_mode, caps, run_fn) -> list[dict]:
+    if not caps:
+        return []
+    mcap0 = caps["baseCap"]
+    out = []
+    for u in resolved_units:
+        for v in (u.get("variables") or []):
+            vid = v.get("id")
+            base_v = _f_or_none(v.get("base") if v.get("base") is not None else v.get("value"))
+            if base_v is None or not vid:
+                continue
+            r_up = run_fn("base", {vid: base_v * 1.1})["mcap"]
+            r_dn = run_fn("base", {vid: base_v * 0.9})["mcap"]
+            if r_up is None or r_dn is None or not mcap0:
+                continue
+            d_m = r_up - mcap0
+            d_dn = mcap0 - r_dn
+            impact_pct = max(abs(d_m), abs(d_dn)) / abs(mcap0) * 100.0
+            out.append({
+                "id": vid, "label": v.get("label", vid), "unit": v.get("unit", ""),
+                "delta10PctProfitImpactPct": round(impact_pct, 2),
+                "deltaProfitUp10Yi": round(d_m, 2),
+                "note": f"{v.get('label', vid)} 每变动 10%，估值中枢约变动 {round(impact_pct, 1)}%",
+            })
+    out.sort(key=lambda x: abs(x.get("delta10PctProfitImpactPct") or 0), reverse=True)
+    return out[:8]
 
 
 def _f_or_none(x):
@@ -782,12 +874,8 @@ def _f_or_none(x):
             return None
         f = float(x)
         return f if math.isfinite(f) else None
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
-
-
-def u_profit_is_small(note: str = "") -> bool:
-    return False
 
 
 def _pe_val(pe_v: dict, scen: str, fallback: dict) -> float:
@@ -801,68 +889,6 @@ def _pe_val(pe_v: dict, scen: str, fallback: dict) -> float:
         if isinstance(src, (int, float)):
             return float(src)
     return 15.0
-
-
-def _eval_for_sensitivity(bp, units, forensics, minor_ratio, bridge_items, val_mode, overrides, scen="base") -> Optional[float]:
-    """在 base（或指定）情景下，用 overrides 覆盖指定叶变量求主透镜归母市值。"""
-    u_profits, u_direct, u_rev = {}, {}, {}
-    env_common = {g["id"]: scenario_env(g, scen) for g in (bp.get("global_variables") or [])}
-    b_adjust = 0.0
-    for i, b in enumerate(bridge_items):
-        bid = str(b.get("id") or i)
-        sign = -1.0 if float(b.get("sign") or 1) < 0 else 1.0
-        b_adjust += sign * scenario_env(b, scen)
-    for u in units:
-        spec = u["_spec"]
-        local_env = {v["id"]: (float(overrides[v["id"]]) if v["id"] in overrides else scenario_env(v, scen))
-                     for v in (u.get("variables") or [])}
-        local_env.update(env_common)
-        if spec["kind"] == "direct_mcap":
-            u_direct[u["id"]] = eval_expr(spec["mcap_expr"], local_env)
-        elif spec["kind"] == "unit_profit":
-            u_profits[u["id"]] = eval_expr(spec["profit_expr"], local_env)
-    parent_profit = (sum(v for v in u_profits.values()) + b_adjust) * (1.0 - minor_ratio)
-    if val_mode in ("direct_mcap", "dividend_bond"):
-        return sum(u_direct.values()) if u_direct else None
-    if val_mode == "sotp_pe":
-        tot = 0.0
-        for u in units:
-            if u.get("_spec", {}).get("kind") != "unit_profit":
-                continue
-            pe_val = _pe_val(u.get("pe") or {}, scen, bp.get("pe") or {})
-            tot += max(0.0, u_profits.get(u["id"], 0.0)) * pe_val
-        return tot * (1.0 - minor_ratio)
-    pe_global = bp.get("pe") or {}
-    return parent_profit * _pe_val(pe_global, scen, {})
-
-
-def _sensitivity_scan(bp, units, forensics, minor_ratio, bridge_items, val_mode, caps) -> list[dict]:
-    if not caps:
-        return []
-    mcap0 = caps["baseCap"]
-    out = []
-    for u in units:
-        for v in (u.get("variables") or []):
-            vid = v.get("id")
-            base_v = _f_or_none(v.get("base") if v.get("base") is not None else v.get("value"))
-            if base_v is None:
-                continue
-            up_m = _eval_for_sensitivity(bp, units, forensics, minor_ratio, bridge_items, val_mode, {vid: base_v * 1.1}, "base")
-            dn_m = _eval_for_sensitivity(bp, units, forensics, minor_ratio, bridge_items, val_mode, {vid: base_v * 0.9}, "base")
-            if up_m is None or dn_m is None:
-                continue
-            # 净利（或目标市值）随该变量的变化弹性：以三档平均或利润端计算。对 PE 恒定情形，市值弹性≈利润弹性。
-            d_m = up_m - mcap0
-            d_m_dn = mcap0 - dn_m
-            impact_pct = (max(abs(d_m), abs(d_m_dn)) / abs(mcap0) * 100.0) if mcap0 else None
-            out.append({
-                "id": vid, "label": v.get("label", vid), "unit": v.get("unit", ""),
-                "delta10PctProfitImpactPct": round(impact_pct, 2) if impact_pct is not None else None,
-                "deltaProfitUp10Yi": round(d_m, 2),
-                "note": f"{v.get('label', vid)} 每变动 10%，估值中枢约变动 {round(impact_pct, 1) if impact_pct is not None else '—'}%",
-            })
-    out.sort(key=lambda x: abs(x.get("delta10PctProfitImpactPct") or 0), reverse=True)
-    return out[:8]
 
 
 def _build_steps(units, env_by_scen, caps, minor_ratio) -> list[str]:
@@ -1069,6 +1095,8 @@ def to_recipe(eval_out: dict, audit: dict, forensics: dict, bp: dict, profile, r
             {
                 "id": u.get("id"), "name": u.get("name"), "role": u.get("role"),
                 "topology": u.get("topology"), "pricingPower": u.get("pricing_power"),
+                "profitBasis": u.get("_basis") or "pre_minority",
+                "profitMode": u.get("profit_mode") or "",
                 "profitExpr": (u.get("_spec") or {}).get("profit_expr"),
                 "revenueExpr": (u.get("_spec") or {}).get("revenue_expr"),
                 "mcapExpr": (u.get("_spec") or {}).get("mcap_expr"),

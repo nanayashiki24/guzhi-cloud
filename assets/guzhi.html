@@ -195,23 +195,41 @@
     return out;
   }
 
-  function scenarioVal(v, scen) {
-    var x = (scen === "bear") ? v.low : (scen === "bull") ? v.high : v.base;
-    x = Number(x);
-    if (v.direction === "lower_better") {
+  function moneyUnitFactor(unit) {
+    var u = String(unit || "").replace(/\s+/g, "");
+    if (u.indexOf("/") >= 0 || u.indexOf("%") >= 0) return 1.0;
+    if (u.indexOf("亿") === 0) return 1.0;
+    if (u.indexOf("千万") === 0) return 1e7 / 1e8;
+    if (u.indexOf("百万") === 0) return 1e6 / 1e8;
+    if (u.indexOf("十万") === 0) return 1e5 / 1e8;
+    if (u.indexOf("万") === 0) return 1e4 / 1e8;
+    if (u.indexOf("千") === 0) return 1e3 / 1e8;
+    if (u === "元" || u.indexOf("元") === 0) return 1.0 / 1e8;
+    return 1.0;
+  }
+
+  function scenarioVal(v, scen, overrides) {
+    var hasOv = overrides && Object.prototype.hasOwnProperty.call(overrides, v.id);
+    var x = hasOv ? Number(overrides[v.id]) : Number((scen === "bear") ? v.low : (scen === "bull") ? v.high : v.base);
+    if (!isFinite(x)) return 0;
+    if (!hasOv && v.direction === "lower_better") {
       if (scen === "bear") x = Number(v.high);
       else if (scen === "bull") x = Number(v.low);
+    }
+    var uStr = String(v.unit || "").replace(/\s+/g, "");
+    var isMoney = uStr.indexOf("/") < 0 && uStr.indexOf("%") < 0
+      && (uStr.indexOf("亿元") >= 0 || uStr.indexOf("万元") >= 0 || uStr === "元" || uStr === "亿" || uStr === "万");
+    if (!v.unitAlreadyYi && isMoney) {
+      x = x * moneyUnitFactor(v.unit);
     }
     return isFinite(x) ? x : 0;
   }
 
-  // 输入 driverTree + 用户覆盖的变量值 {varId: newBase}，返回试算结果
+  // 输入 driverTree + 用户覆盖的变量值 {varId: newBase}，返回试算结果（与 Python profit_basis 口径一致）
   function simulateTree(dt, overrides) {
     overrides = overrides || {};
     if (!dt) return null;
     var units = dt.businessUnits || [];
-    var flat = {};
-    // 按 unit 作用域把滑块值映射回各 BusinessUnit variables
     var byUid = {};
     (dt.variables || []).forEach(function (v) {
       var scope = v.unitScope || (units[0] && units[0].id);
@@ -222,58 +240,70 @@
     var bridgeItems = dt.bridgeItems || [];
     var valMode = dt.valuationMode || "pe";
 
+    function isParentBasis(u, list) {
+      if (u.profitBasis === "parent" || u.profitBasis === "pre_minority") return u.profitBasis === "parent";
+      if (u.profitMode === "unit_profit_direct") {
+        return list.some(function (v) { return v.sourceType === "derived_proxy"; });
+      }
+      return list.some(function (v) {
+        var lbl = (v.label || "") + (v.id || "");
+        if ((v.sourceType === "fact_base" || v.role === "profit") && lbl.indexOf("归母") >= 0) return true;
+        if (lbl.indexOf("归母净利率") >= 0) return true;
+      });
+    }
+
     function calcFor(scen) {
-      var uProfits = [], uDirect = [];
+      var uProfits = [], uParent = [], uDirect = [], uByIdProfit = {};
       units.forEach(function (u) {
         var list = byUid[u.id] || [];
         var env = {};
         list.forEach(function (v) {
-          var val = scenarioVal(v, scen);
-          if (scen === "base" && Object.prototype.hasOwnProperty.call(overrides, v.id)) val = Number(overrides[v.id]);
-          env[v.id] = val;
+          env[v.id] = scenarioVal(v, scen, overrides);
         });
         if (u.profitExpr) {
-          try { uProfits.push(evalExpr(u.profitExpr, env)); } catch (e) {}
+          try {
+            var pv = evalExpr(u.profitExpr, env);
+            uProfits.push(pv);
+            uByIdProfit[u.id] = pv;
+            var mf = isParentBasis(u, list) ? 1 : (1 - minorRatio);
+            uParent.push(pv * mf);
+            u._lastParentP = pv * mf;
+          } catch (e) {}
         } else if (u.mcapExpr) {
-          try { uDirect.push(evalExpr(u.mcapExpr, env)); } catch (e) {}
+          try { uDirect.push(evalExpr(u.mcapExpr, env)); u._lastDirectM = uDirect[uDirect.length - 1]; } catch (e) {}
         }
       });
       var bAdj = 0;
       bridgeItems.forEach(function (b) {
-        var vv = (scen === "bear") ? Number(b.low) : (scen === "bull") ? Number(b.high) : Number(b.base);
-        if (!isFinite(vv)) vv = 0;
-        var sign = (Number(b.sign) < 0) ? -1 : 1;
+        var sign = (Number(b.sign) < 0 || b.effect === "deduct") ? -1 : 1;
+        var vv = scenarioVal({ id: b.id, low: b.low, base: b.base, high: b.high, unit: b.unit || "亿元", direction: b.direction }, scen, overrides);
         bAdj += sign * vv;
       });
       var mcap = null;
       if (valMode === "direct_mcap" || valMode === "dividend_bond") {
         if (uDirect.length) mcap = uDirect.reduce(function (a, b) { return a + b; }, 0);
+      } else if (valMode === "sotp_pe") {
+        var tot = 0;
+        units.forEach(function (u) {
+          var peKey = (scen === "bear") ? "low" : (scen === "bull") ? "high" : "base";
+          if (u.profitExpr && u._lastParentP != null) {
+            var peV = (u.pe && u.pe[peKey] != null) ? u.pe[peKey] : (u.pe && u.pe.base ? u.pe.base : 15);
+            tot += Math.max(0, u._lastParentP) * Number(peV);
+          } else if (u.mcapExpr && u._lastDirectM != null) {
+            tot += u._lastDirectM;
+          }
+        });
+        var pe = dt.pe || {};
+        var peG = (scen === "bear" ? pe.low : (scen === "bull" ? pe.high : pe.base)) || pe.base || 12;
+        tot += bAdj * Number(peG);
+        tot += Number(dt.associateIncomeYi || 0) * Number(peG);
+        mcap = tot;
       } else {
-        var core = uProfits.reduce(function (a, b) { return a + b; }, 0);
-        var parentP = (core + bAdj) * (1 - minorRatio) + Number(dt.associateIncomeYi || 0);
-        if (valMode === "sotp_pe") {
-          // 若 sotp 模式但前端只有 profitExpr，按各单元 PE 近似
-          var tot = 0;
-          units.forEach(function (u) {
-            var list = byUid[u.id] || [];
-            var env = {};
-            list.forEach(function (v) { env[v.id] = scenarioVal(v, scen); });
-            if (u.profitExpr && u.pe) {
-              try {
-                var pv = evalExpr(u.profitExpr, env);
-                var peKey = (scen === "bear") ? "low" : (scen === "bull") ? "high" : "base";
-                var peV = (u.pe[peKey] != null) ? u.pe[peKey] : u.pe.base;
-                tot += Math.max(0, pv) * Number(peV);
-              } catch (e) {}
-            }
-          });
-          mcap = tot * (1 - minorRatio);
-        } else {
-          var pe = dt.pe || {};
-          var peVal = (scen === "bear" ? pe.low : (scen === "bull" ? pe.high : pe.base));
-          if (peVal == null) peVal = pe.base || 15;
-          mcap = parentP * Number(peVal);
-        }
+        var parentPTot = uParent.reduce(function (a, b) { return a + b; }, 0) + bAdj + Number(dt.associateIncomeYi || 0);
+        var pe = dt.pe || {};
+        var peVal = (scen === "bear" ? pe.low : (scen === "bull" ? pe.high : pe.base));
+        if (peVal == null) peVal = pe.base || 15;
+        mcap = parentPTot * Number(peVal) + uDirect.reduce(function (a, b) { return a + b; }, 0);
       }
       return (mcap != null && isFinite(mcap) && mcap > 0) ? mcap : null;
     }
@@ -614,8 +644,11 @@
       var _status = d.valuationStatus || "";
       var _insufficient = (_status === "insufficient_anchor");
       var _nonActionable = (d.actionableBuy === false || _status === "reference_only");
+      var _sd = (d.levels && d.levels.safetyDiscount) ? d.levels.safetyDiscount : 0.7;
+      var _isDriver = (d.driverTree || (d.valuationRecipe && d.valuationRecipe.mode === "driver_tree"));
+      var _reliableTxt = _isDriver ? ("可靠估值（主营驱动算术树，可执行买点=保守下沿×" + _sd + "）") : "可靠估值（作者案例公式）";
       var _statusTxt = _insufficient ? "信息不足 · 不参与（缺可验证锚，不生成估值区间与买点）"
-        : (_nonActionable ? "仅参考区间（情景/假设驱动，不生成可执行击球区）" : "可靠估值（作者案例公式，可执行买点=中枢×0.7）");
+        : (_nonActionable ? "仅参考区间（情景/假设驱动，不生成可执行击球区）" : _reliableTxt);
       $("heroSub").innerHTML = esc("估值专家 · 数据更新至 " + (d.dataTimestamp || "未标注") + "；现价为页面打开时实时获取，结论随现价联动。"
         + (_status ? "估值状态：" + _statusTxt + "。" : ""));
       if (_insufficient) {

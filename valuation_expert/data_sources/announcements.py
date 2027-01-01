@@ -56,6 +56,59 @@ def _cache_file(code: str) -> Optional[Path]:
         return None
 
 
+_MDA_ANCHOR_RE = __import__("re").compile(
+    r"(?:管理层讨论与分析|经营情况讨论与分析|主营业务分析概述|主营业务分析|产销量情况分析表|产能情况|产能利用率|"
+    r"门店变动|新开门店|RevPAR|平均房价|入住率|间夜|算力规模|出栏|主要产品产量|产销量)"
+)
+_TOC_LINE_RE = __import__("re").compile(r"(?:\.\.\.|…\s*…|第[一二三四五六七八九十]+节\s*[\u4e00-\u9fa5]{2,20}\s+\d{1,4}(?:\s|$))")
+
+
+def _extract_mda_windows(text: str, max_chars: int = 4200) -> str:
+    """定期报告 MD&A 经营数据锚点窗口抽取：
+    - 跳过封面、重要提示与目录（从 2200 字符之后找锚点，且过滤含页码连点/目录行的伪命中）；
+    - 优先选择周围 600 字内阿拉伯数字出现 ≥3 次（真正含经营数据表格/量价段）的命中；
+    - 取最多 3 个不重叠窗口，每处 [m.start()-180, m.start()+1050]，总长受 max_chars 约束。
+    """
+    s = str(text or "")
+    head_part = s[:900]
+    candidates = []
+    for m in _MDA_ANCHOR_RE.finditer(s, 2200):
+        a0 = max(0, m.start() - 180)
+        b0 = min(len(s), m.start() + 1050)
+        around = s[a0:b0]
+        # 目录行过滤：锚点所在行含大量连续点号或“第X节 … 数字页码”结构
+        line_s = max(0, s.rfind("\n", 0, m.start()) + 1)
+        line_e = s.find("\n", m.end())
+        line_e = len(s) if line_e < 0 else line_e
+        cur_line = s[line_s:line_e]
+        if _TOC_LINE_RE.search(cur_line) or cur_line.count("...") >= 1 or len(cur_line) < 24 and "第" in cur_line and "节" in cur_line:
+            continue
+        # 附近数字密度（排除年份 202x/19xx）
+        nums = [n for n in re.findall(r"\d[\d,]*\.?\d*", around) if not (1900 <= int(n.replace(",", "").split(".")[0] or 0) <= 2099 and len(n) == 4)]
+        digit_score = len(nums)
+        # 越靠前且含“第X节/章 ... 讨论与分析”正文章节标题的越优先
+        bonus = 0
+        if re.search(r"第[三四五六七八九十]+节[^\n]{0,20}(?:管理层讨论与分析|经营情况讨论与分析)", around[:500]):
+            bonus = 15
+        candidates.append((m.start(), a0, b0, digit_score + bonus))
+    # 先按位置顺序遍历，但若前 2 个命中几乎无数字（目录残留），跳过它选后面的正文命中
+    rich_hits = [c for c in candidates if c[3] >= 6] or candidates
+    hits = []
+    last_end = -1
+    for _, a, b, _ in rich_hits:
+        if a < last_end:
+            continue
+        hits.append(s[a:b])
+        last_end = b
+        if len(hits) >= 3:
+            break
+    if not hits:
+        return s[:2600]
+    sep = (chr(10) * 2) + "……" + (chr(10) * 2)
+    out = head_part + (chr(10) * 2) + "（以下为管理层讨论与分析经营数据段落摘录）" + (chr(10) * 2) + sep.join(hits)
+    return out[:max_chars]
+
+
 def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
                         timeout: float = 12.0, use_cache: bool = True) -> list[dict]:
     """拉近 N 天公告并提取关键经营类公告正文（每条截 2600 字纯文本）。
@@ -149,11 +202,15 @@ def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
                 if r2.status_code == 200:
                     raw_t = ((r2.json() or {}).get("data") or {}).get("notice_content") or ""
                     text = _clean_html_text(raw_t)
-                    # 聚焦经营数据段落：截掉尾部“风险提示/指定媒体”等模板套话
-                    m_end = re.search(r"\n(?:[一二三四五六七八九十]+、)?(?:风险提示|备查文件)", text)
-                    if m_end and m_end.start() > 200:
-                        text = text[: m_end.start()]
-                    text = text[:2600]
+                    # 切片策略：定期报告前 2600 字全是封面/目录/重要提示，物理量价在“管理层讨论与分析”段，
+                    # 用锚点窗口抽取 3 处不重叠命中（每处 ±1050 字），简报类直接取前 2600 字。
+                    if any(k in c["kind"] for k in ("季度报告", "半年度报告", "年度报告")) and len(text) > 4000:
+                        text = _extract_mda_windows(text, max_chars=4200)
+                    else:
+                        m_end = re.search(r"\n(?:[一二三四五六七八九十]+、)?(?:风险提示|备查文件)", text)
+                        if m_end and m_end.start() > 200:
+                            text = text[: m_end.start()]
+                        text = text[:2600]
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"[ann] {code} 正文获取失败 {type(e).__name__}")
         # 跳过没有任何正文的（除非是很新的标题，供红队识别规划口径）

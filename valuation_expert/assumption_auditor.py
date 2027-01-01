@@ -486,6 +486,7 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
         "discount_origin": discount_origin,
         "discount_reason": discount_reason,
         "minority_ratio": round(minor_ratio, 4),
+        "minority_ratio_override": mr_explicit,
         "rules": rules,
         "notes": notes,
         "gaps": gaps,

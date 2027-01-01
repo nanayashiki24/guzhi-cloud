@@ -776,7 +776,7 @@ def collect_dynamic_evidence(config, raw_data: dict, blueprint: dict, llm=None,
     saw_corrupted = False
     for attempt in range(2):
         q = base_q if attempt == 0 else (
-            base_q + f"\n\n[重试 {uuid.uuid4().hex[:8]}] 上次返回格式不是合法 JSON 或内容损坏，请严格只输出不超过 {min(len(query_vars), 5)} 个元素的 JSON 数组，每条 quote 不超过 60 字。"
+            base_q + chr(10) + f"【重试修正】请严格按短行协议逐行输出（严禁 JSON 数组、代码块或 HTML 标签）：每行 [变量ID] 数值 单位（期间）｜出处｜原文含该数字的一句摘录，最多 {min(len(query_vars), 5)} 行，查不到写 [变量ID] 未查到。"
         )
         try:
             meta["llm_calls"] += 1
