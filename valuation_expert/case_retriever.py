@@ -63,7 +63,7 @@ def retrieve_cases(topology_hint: str = "", pricing_power_hint: str = "",
     for c in ranked:
         if scores.get(c.id, 0) <= 0 and len(picked) >= 1:
             break
-        if c.target_type != "stock":
+        if c.target_type not in ("stock", "hk_stock"):
             continue
         picked.append(c)
         if len(picked) >= top_k:
@@ -97,7 +97,7 @@ def retrieve_cases_pre_deconstruct(raw_data: dict, forensics: dict, top_k: int =
     5) 大客户集中制造/低毛利组装（毛利率<18%） → 立讯；
     6) 单季扣非高增>40% + 产能扩张 → 利通/胜宏/新五丰。
     """
-    cases = [c for c in load_cases(include_supplementary=True) if c.target_type == "stock"]
+    cases = [c for c in load_cases(include_supplementary=True) if c.target_type in ("stock", "hk_stock")]
     by_id = {c.id: c for c in cases}
     scores: dict[str, float] = {}
 

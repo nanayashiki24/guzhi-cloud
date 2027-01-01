@@ -36,6 +36,8 @@ def test_light_asset_loss_tech_retrieves_sensetime_or_cambricon():
           "latestQuarterRevenueYoy": 20.0}
     ids = _ids(retrieve_cases_pre_deconstruct(raw, fx, top_k=3))
     assert any(x in ids for x in ("sensetime_2024", "cambricon_2025")), ids
+    # 商汤 target_type=hk_stock 必须被放行（修复 bce5549 中只认 stock 导致 100% 漏检的 Bug）
+    assert "sensetime_2024" in ids, ids
 
 
 def test_deconstruct_prompt_carries_cases_and_analog_note():
