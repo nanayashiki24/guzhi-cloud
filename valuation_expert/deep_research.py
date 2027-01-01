@@ -154,7 +154,8 @@ def apply_red_team_verdict(report: dict, rt: dict, cross_rank_txt: Optional[str]
         _ref_buy = round(_bear_rt * _sd_rt / _sh_rt, 2) if (_bear_rt and _sh_rt) else round(float(fl or md or 0) * _sd_rt, 2)
         if not _ref_buy or _ref_buy <= 0:
             _ref_buy = round(float(md or fl or 1.0), 2)
-        lv.update({"buyZone": _ref_buy, "actionable": False, "watchLine": md, "note": "经独立空头红队证伪降级为参考买价（保留折扣后参考价，取消可执行买点）"})
+        lv.update({"buyZone": _ref_buy, "actionable": False, "watchLine": md, "buyZoneType": "reference",
+                   "note": "经独立空头红队证伪降级为参考买价（保留折扣后参考价，取消可执行买点）"})
         report["levels"] = lv
         report["actionableBuy"] = False
         report["valuationStatus"] = "reference_only"

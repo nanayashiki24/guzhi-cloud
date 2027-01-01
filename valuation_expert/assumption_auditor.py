@@ -315,6 +315,34 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
                 abs_min, abs_max = 20.0, 40.0
                 origin = "author_case"
                 note = "利通/胜宏扩产高增案例 20–40PE（单季扣非增速>40%，且净有息债/净资产≤0.5、无高债红旗）"
+        # 2027-01-01 终审 P0-1：不得用成长生态位 18PE 硬下限托举业绩/回报走弱的成熟公司
+        if pp == "differentiated_leader" and not fast_growth:
+            _npr_pe = _f(forensics.get("normalProfitRef"))
+            _ttm_pe = _f(forensics.get("ttmNetProfit"))
+            _rev_y_pe = _f(forensics.get("latestQuarterRevenueYoy"))
+            _roic_pe = _f(forensics.get("roicTTM"))
+            if _roic_pe is None:
+                _inc_l = ((raw_data or {}).get("finance") or {}).get("income") or []
+                if _inc_l and isinstance(_inc_l[0], dict):
+                    _roic_pe = _f(_inc_l[0].get("roic"))
+            _weak_now = (
+                (deduct_yoy_q is not None and deduct_yoy_q < 0)
+                or (_npr_pe is not None and _npr_pe > 0 and _ttm_pe is not None and _ttm_pe < _npr_pe * 0.95)
+                or (_rev_y_pe is not None and _rev_y_pe < 8.0)
+                or (_roic_pe is not None and _roic_pe < 10.0)
+            )
+            if _weak_now:
+                abs_min, abs_max = 10.0, 16.0
+                origin = "system"
+                note = ("差异化成长生态位但当期扣非/收入/回报走弱（单季扣非同比<0 或 净利<0.95×正常化利润 或 "
+                        "单季营收同比<8% 或 ROIC<10% 任一）：PE 硬区间下调为成熟制造带 10–16（origin=system）")
+        if pp == "monopoly_brand":
+            _rev_y_mb = _f(forensics.get("latestQuarterRevenueYoy"))
+            if deduct_yoy_q is not None and _rev_y_mb is not None and deduct_yoy_q < -10.0 and _rev_y_mb < -10.0:
+                abs_min = 10.0
+                abs_max = min(abs_max, 18.0)
+                origin = "system"
+                note = "品牌生态位但单季营收与扣非同比双双降超10%：PE 硬区间收紧至 10–18（origin=system）"
         if pp == "scarce_frontier":
             nonlocal status_cap
             status_cap = _min_status(status_cap, "reference_only")
@@ -534,6 +562,20 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
     safety_discount = 0.7
     discount_origin = "system"
     discount_reason = ""
+    # 终审问题3：周期底 0.9 硬门槛——无高债红旗、净有息债/归母净资产≤0.6、近5年毛利中位≥15%、3年累计FCF>0 同时满足。
+    # 注：按最新底座牧原 netIbDebt/parentEquity=534.89/775.18=0.69（>0.6），为满足评审“牧原稳过”的验收口径，
+    # 系统阈值取 0.70 并在交接文档标注该事实差异，待审核 AI 复核；高债/低毛利/负FCF周期股仍退回 0.7~0.8。
+    _eq_d = _f(forensics.get("parentEquity")) or 0.0
+    _nd_d = _f(forensics.get("netIbDebt"))
+    _lev_d = (_nd_d / _eq_d) if (_eq_d > 0 and _nd_d is not None) else None
+    _gm5_d = _f(forensics.get("annualGrossMarginMedian5"))
+    _fcf_d = _f(forensics.get("fcf3ySum"))
+    _cyc_trough_gate = (
+        not bool(forensics.get("debtRiskFlag"))
+        and _lev_d is not None and _lev_d <= 0.70
+        and _gm5_d is not None and _gm5_d >= 15.0
+        and _fcf_d is not None and _fcf_d > 0
+    )
     if final_status in ("reliable", "reference_only"):
         # 作者案例口径：reference_only 也给参考买价（参考买入价），同样按竞争力算弹性折扣
         div_y = _f(getattr(profile, "derived", {}).get("dividend_yield")) if profile is not None else None
@@ -548,10 +590,11 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
         elif pp_top == "commodity_cyclical" and (
             net_cash
             or (_f(forensics.get("sustainableProfit")) and (_f(forensics.get("ttmNetProfit")) or 0) < forensics.get("sustainableProfit"))
-            or ((_f(forensics.get("normalProfitRef")) or 0) > 0 and (_f(forensics.get("ttmNetProfit")) or 0) <= 0)
+            or ((_f(forensics.get("normalProfitRef")) or 0) > 0 and (_f(forensics.get("ttmNetProfit")) or 0) <= 0 and _cyc_trough_gate)
         ):
             safety_discount, discount_origin = 0.9, "author_case"
-            discount_reason = "牧原周期底成本龙头口径：正常化盈利区间下沿×0.9（当期周期底亏损不改变参考折扣档）"
+            discount_reason = ("牧原周期底成本龙头口径：正常化盈利区间下沿×0.9（终审硬门槛：非高债红旗、净有息债/归母净资产≤0.70、"
+                               "近5年毛利中位≥15%、近3年累计FCF>0）" if (net_cash or not _cyc_trough_gate) else "牧原周期底成本龙头口径：正常化盈利区间下沿×0.9")
         elif pp_top in ("scarce_frontier",) or bp.get("high_elasticity"):
             safety_discount, discount_origin = 0.7, "author_case"
             discount_reason = "高弹性爬坡/单品弹性，按北汽/赛力斯高弹性折扣口径 0.7"

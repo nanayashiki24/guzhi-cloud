@@ -88,27 +88,46 @@ def build_deterministic_report(code: str, raw_data: dict, forensics: dict, profi
     fl_obj = forensics.get("downsideFloor") or {}
     floor_cap = _f(fl_obj.get("floorCap"))
     floor_price = _f(fl_obj.get("floorPrice"))
-    # 现价占位区间（与原版 insufficient_anchor 口径完全一致：fairLow=fairHigh=现价，明确标注仅现价占位不构成估值）
-    _bz_asset = round(float(floor_price), 2) if isinstance(floor_price, (int, float)) and floor_price > 0 else round(price, 2)
-    _hi_asset = max(round(price, 2), _bz_asset)
+    # 2027-01-01 终审 P0-2：无正资产底三级阶梯（reference / crisis_floor / none），不以现价 100% 兜底
+    from .buy_floor import resolve_insufficient_buy_reference
+    _bps_det = None
+    if isinstance(b0.get("parent_equity"), (int, float)) and shares and shares > 0:
+        _bps_det = float(b0["parent_equity"]) / shares
+    _bz_asset, _bz_type = resolve_insufficient_buy_reference(price, floor_price, _bps_det)
+    _hi_asset = round(max(round(price, 2), round(_bz_asset * 1.05, 2), round(_bz_asset + 0.01, 2)), 2)
     if _hi_asset <= _bz_asset:
-        _hi_asset = round(_bz_asset * 1.05, 2) if isinstance(floor_price, (int, float)) and floor_price > 0 else round(price, 2)
+        _hi_asset = round(_bz_asset + 0.01, 2)
+    _z2_det = round(max(_hi_asset * 1.5, _hi_asset + 0.01), 2)
+    if _bz_type == "reference":
+        _fr_det_text = f"资产底参考买价 {_bz_asset} 元（未来盈利不作预测）"
+        _cap_det_text = f"资产参考底约 {floor_cap:.0f} 亿元" if floor_cap else "资产参考底"
+        _note_lv_det = "资产底参考买价（未来盈利不作预测，非高确定性买点）"
+    elif _bz_type == "crisis_floor":
+        _fr_det_text = f"危机底参考价 {_bz_asset} 元（无正资产底，未来盈利不作预测）"
+        _cap_det_text = "无正资产底，按危机情形 0.1PB 上限口径"
+        _note_lv_det = "危机底参考价（无正资产底，0.1PB 上限口径，非买点）"
+    else:
+        _fr_det_text = f"资不抵债：无正资产底，参考占位 {_bz_asset} 元"
+        _cap_det_text = "资不抵债，无正净资产"
+        _note_lv_det = "无正资产底（资不抵债），0.01 元仅占位"
     lv = {
         "fairLow": _bz_asset, "fairHigh": _hi_asset, "buyZone": _bz_asset, "watchLine": _bz_asset,
         "midPoint": _bz_asset, "actionable": False, "safetyDiscount": 0.7,
-        "note": "资产底参考买价（未来盈利不作预测，非高确定性买点）" if isinstance(floor_price, (int, float)) and floor_price > 0 else "信息不足/不参与：现价仅作参考占位",
+        "buyZoneType": _bz_type, "note": _note_lv_det,
     }
     zones = [
         {"label": "击球区", "tone": "green", "min": 0, "max": _bz_asset,
-         "conclusion": f"参考买价 ≤ {_bz_asset} 元（按资产参考底/现价占位给出，非高确定性买点）。",
+         "conclusion": (f"参考买价 ≤ {_bz_asset} 元（按资产参考底给出，非高确定性买点）。" if _bz_type == "reference"
+                        else (f"危机底参考价 ≤ {_bz_asset} 元（无正资产底，仅危机情形极端参考，非买点）。" if _bz_type == "crisis_floor"
+                              else f"无正资产底，{_bz_asset} 元仅占位（不构成买点）。")),
          "weighing": f"核心原因：{info['reason']}。基本面风险出清或盈利验证前，低吸需以资产质量研究为前提。"},
         {"label": "偏低区", "tone": "blue", "min": _bz_asset, "max": _hi_asset,
          "conclusion": "参考区间，需按资产质量与现金流跟踪验证，不构成机械买入信号。",
          "weighing": "需等待连续定期报告证明亏损收窄或估值泡沫消化后再重新评估。"},
-        {"label": "偏贵区", "tone": "amber", "min": _hi_asset, "max": round(_hi_asset * 1.5, 2),
+        {"label": "偏贵区", "tone": "amber", "min": _hi_asset, "max": _z2_det,
          "conclusion": "从收购者视角看，当前价格缺乏已兑现现金流或净资产的充分支撑。",
          "weighing": "若持有仓位，应把后续财报的现金流和负债变化作为去留的硬约束而非押注故事。"},
-        {"label": "极端定价", "tone": "red", "min": round(_hi_asset * 1.5, 2), "max": 9999,
+        {"label": "极端定价", "tone": "red", "min": _z2_det, "max": 9999,
          "conclusion": "若股价进一步脱离资产底和可实现盈利上行，支撑价格的将主要是流动性与预期博弈。",
          "weighing": "高波动题材阶段回撤速度往往快于业绩改善速度，严禁用补仓摊平代替证伪止损。"},
     ]
@@ -150,11 +169,12 @@ def build_deterministic_report(code: str, raw_data: dict, forensics: dict, profi
             "note": "本页由 Layer 0 确定性排雷与现价反向诊断生成（0 次文字推演调用），不作盈利目标价。",
         },
         "fairRange": {"low": _bz_asset, "high": _hi_asset,
-                      "lowCap": round(float(fl_obj.get("floorCap") or _bz_asset * shares), 2) if floor_cap else round(mcap, 2),
-                      "highCap": round(mcap, 2),
-                      "text": f"资产底参考买价 {_bz_asset} 元（未来盈利不作预测）" if floor_cap else f"{round(price, 2)} 元（仅现价占位，不构成估值）",
-                      "capText": (f"资产参考底约 {floor_cap:.0f} 亿元" if floor_cap else "信息不足/不参与")},
-        "buyLine": {"zone": _bz_asset, "watch": _bz_asset, "text": f"参考买价 ≤ {_bz_asset} 元（非高确定性买点）", "watchText": "资产底/现价参考", "actionable": False},
+                      "lowCap": round(float(fl_obj.get("floorCap") or _bz_asset * shares), 2) if (floor_cap and _bz_type == "reference") else round(_bz_asset * shares, 2),
+                      "highCap": round(_hi_asset * shares, 2),
+                      "text": _fr_det_text, "capText": _cap_det_text},
+        "buyLine": {"zone": _bz_asset, "watch": _bz_asset,
+                    "text": (f"资产底参考 ≤ {_bz_asset} 元" if _bz_type == "reference" else (f"危机底参考 ≤ {_bz_asset} 元" if _bz_type == "crisis_floor" else f"无正资产底：{_bz_asset} 元仅占位")),
+                    "watchText": "仅极端参考/占位", "actionable": False},
         "midPoint": _bz_asset, "levels": lv, "zones": zones,
         "traps": [
             {"k": "利润锚失效或透支", "fact": f"{info['reason']}；现价总市值 {mcap:.0f} 亿元，PE(TTM) {q.get('pe_ttm') or '亏损'} 倍。",

@@ -285,53 +285,73 @@ def _ensure_insufficient_structure(data: dict, raw_data: dict, forensics: dict =
         sc["anchor_note"] = "信息不足/不参与：caps 为现价市值占位，不构成估值"
         data["scenarios"] = sc
     if isinstance(price, (int, float)) and price > 0:
+        def _n(v):
+            try:
+                x = float(v)
+                return x if x == x else None
+            except (TypeError, ValueError):
+                return None
         fl = {}
         if isinstance(forensics, dict):
             fl = forensics.get("downsideFloor") or {}
         if not fl and isinstance(data.get("downsideFloor"), dict):
             fl = data["downsideFloor"]
-        fl_price = fl.get("floorPrice") if isinstance(fl.get("floorPrice"), (int, float)) and fl.get("floorPrice") > 0 else None
-        if fl_price:
-            bz = round(float(fl_price), 2)
-            hi = max(round(price, 2), round(bz * 1.05, 2))
-            data["midPoint"] = bz
-            data["fairRange"] = {"low": bz, "high": hi,
-                                 "lowCap": round(fl.get("floorCap") or bz * data.get("shares", 1), 2),
-                                 "highCap": round(mcap, 2) if isinstance(mcap, (int, float)) else None,
-                                 "text": f"资产底参考买价 {bz} 元（未来盈利不作预测）",
-                                 "capText": f"资产参考底约 {fl.get('floorCap'):.0f} 亿元" if fl.get("floorCap") else "资产参考底"}
-            data["levels"] = {"fairLow": bz, "fairHigh": hi, "buyZone": bz, "watchLine": bz,
-                              "midPoint": bz, "actionable": False, "safetyDiscount": 0.7,
-                              "note": "资产底参考买价（未来盈利不作预测，非高确定性买点）"}
-            data["buyLine"] = {"zone": bz, "watch": bz, "text": f"资产底参考买价 ≤ {bz} 元",
-                               "watchText": "未来盈利暂不预测，按资产底参考", "actionable": False}
-            data["zones"] = [
-                {"label": "击球区", "tone": "green", "min": 0, "max": bz, "conclusion": "现价跌至资产参考底以下才具清算折扣保护，非高确定性买点", "weighing": "需先核实资产质量与减值风险"},
-                {"label": "偏低区", "tone": "blue", "min": bz, "max": hi, "conclusion": "资产底与现价之间的参考区，按资产质量与现金流跟踪", "weighing": "未来盈利暂不预测"},
-                {"label": "偏贵区", "tone": "amber", "min": hi, "max": round(hi * 1.5, 2), "conclusion": "高于资产底参考区间，须以防减值与经营恢复验证", "weighing": "谨防资产减值继续侵蚀净资产"},
-                {"label": "极端定价", "tone": "red", "min": round(hi * 1.5, 2), "max": 9999, "conclusion": "若继续上行将由预期与流动性驱动，缺乏资产底支撑", "weighing": "高波动阶段严控下行风险"},
-            ]
+        bps = _n(snap.get("bps"))
+        if bps is None:
+            fin_b = (raw_data or {}).get("finance") or {}
+            bal_b = (fin_b.get("balance") or [{}])[0] if isinstance(fin_b.get("balance"), list) and fin_b.get("balance") else {}
+            eq_b = _n(bal_b.get("parent_equity"))
+            if eq_b is not None and isinstance(shares, (int, float)) and shares > 0:
+                bps = eq_b / float(shares)
+        from .buy_floor import resolve_insufficient_buy_reference
+        bz, bz_type = resolve_insufficient_buy_reference(price, fl.get("floorPrice"), bps)
+        sh = float(shares) if isinstance(shares, (int, float)) and shares > 0 else 1.0
+        hi = round(max(round(price, 2), round(bz * 1.05, 2), round(bz + 0.01, 2)), 2)
+        if hi <= bz:
+            hi = round(bz + 0.01, 2)
+        z2 = round(max(hi * 1.5, hi + 0.01), 2)
+        if bz_type == "reference":
+            fr_text = f"资产底参考买价 {bz} 元（未来盈利不作预测）"
+            cap_txt = f"资产参考底约 {fl.get('floorCap'):.0f} 亿元" if fl.get("floorCap") else "资产参考底"
+            low_cap = round(fl.get("floorCap") or bz * sh, 2)
+            note_lv = "资产底参考买价（未来盈利不作预测，非高确定性买点）"
+            bl_text = f"资产底参考买价 ≤ {bz} 元"
+            watch_txt = "未来盈利暂不预测，按资产底参考"
+            z_concl0 = "现价跌至资产参考底以下才具清算折扣保护，非高确定性买点"
+        elif bz_type == "crisis_floor":
+            fr_text = f"危机底参考价 {bz} 元（无正资产底，未来盈利不作预测）"
+            cap_txt = "无正资产底，按危机情形 0.1PB 上限口径"
+            low_cap = round(bz * sh, 2)
+            note_lv = "危机底参考价（无正资产底，0.1PB 上限口径，非买点）"
+            bl_text = f"危机底参考 ≤ {bz} 元"
+            watch_txt = "无正资产底，仅危机情形极端参考"
+            z_concl0 = "危机情形极限参考区（0.1PB 上限），非高确定性买点"
         else:
-            bz = round(price, 2)
-            data["midPoint"] = bz
-            data["fairRange"] = {"low": bz, "high": bz,
-                                 "lowCap": round(mcap, 2) if isinstance(mcap, (int, float)) else None,
-                                 "highCap": round(mcap, 2) if isinstance(mcap, (int, float)) else None,
-                                 "text": f"{bz} 元（仅现价占位，不构成估值）",
-                                 "capText": "信息不足/不参与"}
-            data["levels"] = {"fairLow": bz, "fairHigh": bz, "buyZone": bz, "watchLine": bz,
-                              "midPoint": bz, "actionable": False, "safetyDiscount": 0.7,
-                              "note": "信息不足/不参与：现价仅作参考占位，非高确定性买点"}
-            data["buyLine"] = {"zone": bz, "watch": bz, "text": f"参考现价 ≤ {bz} 元（不构成买点）",
-                               "watchText": "仅参考现价", "actionable": False}
-            data["zones"] = [
-                {"label": "击球区", "tone": "green", "min": 0, "max": bz, "conclusion": "信息不足/不参与，现价仅作参考占位", "weighing": "缺可验证锚"},
-                {"label": "偏低区", "tone": "blue", "min": bz, "max": bz, "conclusion": "不参与", "weighing": "仅现价参考"},
-                {"label": "偏贵区", "tone": "amber", "min": bz, "max": bz, "conclusion": "不参与", "weighing": "仅现价参考"},
-                {"label": "极端定价", "tone": "red", "min": bz, "max": 9999, "conclusion": "不参与", "weighing": "仅现价参考"},
-            ]
+            fr_text = f"资不抵债：无正资产底，参考占位 {bz} 元"
+            cap_txt = "资不抵债，无正净资产"
+            low_cap = round(bz * sh, 2)
+            note_lv = "无正资产底（资不抵债），0.01 元仅占位"
+            bl_text = f"无正资产底：{bz} 元仅占位"
+            watch_txt = "资不抵债，仅占位防除零"
+            z_concl0 = "无正资产底，仅占位不参与"
+        data["midPoint"] = bz
+        data["fairRange"] = {"low": bz, "high": hi, "lowCap": low_cap, "highCap": round(hi * sh, 2),
+                             "text": fr_text, "capText": cap_txt}
+        data["levels"] = {"fairLow": bz, "fairHigh": hi, "buyZone": bz, "watchLine": bz,
+                          "midPoint": bz, "actionable": False, "safetyDiscount": 0.7,
+                          "buyZoneType": bz_type, "note": note_lv}
+        data["buyLine"] = {"zone": bz, "watch": bz, "text": bl_text, "watchText": watch_txt, "actionable": False}
+        data["zones"] = [
+            {"label": "击球区", "tone": "green", "min": 0, "max": bz, "conclusion": z_concl0,
+             "weighing": "需先核实资产质量与减值风险"},
+            {"label": "偏低区", "tone": "blue", "min": bz, "max": hi,
+             "conclusion": "参考区间，按资产质量与现金流跟踪", "weighing": "未来盈利暂不预测"},
+            {"label": "偏贵区", "tone": "amber", "min": hi, "max": z2,
+             "conclusion": "高于参考底区间，须以防减值与经营恢复验证", "weighing": "谨防资产减值继续侵蚀净资产"},
+            {"label": "极端定价", "tone": "red", "min": z2, "max": 9999,
+             "conclusion": "若继续上行将由预期与流动性驱动，缺乏资产底支撑", "weighing": "高波动阶段严控下行风险"},
+        ]
         data["actionableBuy"] = False
-
 
 def compute_valuation_status(data: dict, classification: dict | None = None,
                              raw_data: dict | None = None) -> dict:

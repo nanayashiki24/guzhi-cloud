@@ -41,6 +41,7 @@
       "fairRange": [12.3, 44.0],
       "midPoint": 23.3,
       "buyZone": 16.3,
+      "actionableBuyZone": 16.3,
       "buyZoneType": "actionable",
       "watchLine": 23.3,
       "zones": {
@@ -61,11 +62,14 @@
 说明：
 - `price` / `marketCap` / `peTTM` / `pb` 是估值时点快照（非实时行情）；实时行情请自行拉取。
 - `zoneOfPrice` 是按快照价落入的档位；按实时价判断时用 `zones` 自行比较。**边界约定**：`[min, max)` 左闭右开，等于 buyZone 落入偏低区、等于 watchLine 落入偏贵区、等于 fairHigh 落入极端定价；最后一档 `极端定价` 为 `[max, 9999]`。买价允许低于合理区间下沿（弹性折扣口径：buyCap = 保守情景市值 × safetyDiscount，0.9/0.8/0.7），此时四档依次为 `[0, buyZone)` 击球区、`[buyZone, watchLine)` 偏低区、`[watchLine, fairHigh)` 偏贵区、`[fairHigh, +∞)` 极端定价。
-- **API 结构与向后兼容保证（2027-01-01 修订）**：`zones` **恒为四键对象** `{"击球区":[min,max],"偏低区":[...],"偏贵区":[...],"极端定价":[...]}`，每个值必为两个数值；`fairRange` 恒为 `[low, high]` 数值二元组；`midPoint` / `watchLine` 恒为数值；`buyZone` 恒为数值（无可靠区间时至少取现价/资产底作参考价，**绝不输出 0 或 null 破坏调用方除法**）；`actionableBuy` 恒为布尔值；`zoneOfPrice` 恒落在四档之一（快照价有效时）。
+- **API 结构与向后兼容保证（2027-01-01 修订）**：`zones` **恒为四键对象** `{"击球区":[min,max],"偏低区":[...],"偏贵区":[...],"极端定价":[...]}`，每个值必为两个数值且四段均非零宽；`fairRange` 恒为 `[low, high]` 数值二元组；`midPoint` / `watchLine` 恒为数值；`buyZone` 恒为正数值（**绝不输出 0 或 null 破坏调用方除法**）；`actionableBuy` 恒为布尔值；`zoneOfPrice` 恒落在四档之一（快照价有效时）。
+- **`actionableBuyZone`（2027-01-01 终审 P0-2 新增，零歧义可执行买价）**：仅当 `valuationStatus=reliable` 且 `actionableBuy=true` 时为可执行买价数值（等于 `buyZone`）；其余所有情况恒为 `null`。下游接入方判断“可执行击球区”应使用 `actionableBuy === true` 或 `actionableBuyZone != null`，不要仅用 `buyZone != null`（因参考买价也可能有数值）。
 - **参考买价（`buyZoneType` 字段）**：作者语料案例（商汤案例 L8898：未来市值无法预测时仍按资产底 207 亿给出“参考买入价”）与牧原/伊利弹性折扣案例表明，非可靠区间不代表不给买价锚。因此：
-  - `buyZoneType="actionable"`：`valuationStatus=reliable` 且 `actionableBuy=true`，为高确定性可执行买点；
-  - `buyZoneType="reference"`：`reference_only`（情景含估算假设）或 `insufficient_anchor`（以资产参考底 `downsideFloor.floorPrice` 作为参考买入价）时给出的“参考买价”，`actionableBuy=false`，调用方应展示为“参考买价（非高确定性买点）”而非机械买入信号；
-  - 仅当公司连现价/资产底都无法取数时 `buyZoneType` 才为 `null`（正常上市股票不会出现）。
+  - `buyZoneType="actionable"`：`valuationStatus=reliable` 且 `actionableBuy=true`，为高确定性可执行买点（对应 `actionableBuyZone` 有数值）；
+  - `buyZoneType="reference"`：`reference_only`（`bearCap × 弹性折扣 ÷ 股本` 的参考买价）或 `insufficient_anchor` 有正资产参考底（`downsideFloor.floorPrice > 0`，商汤口径直接使用资产底、不二次打折）时给出，`actionableBuy=false`、`actionableBuyZone=null`；
+  - `buyZoneType="crisis_floor"`：`insufficient_anchor` 且 `floorPrice <= 0` 但每股净资产 `bps > 0` 时，按“破净不是底、危机情形参考 0.1PB”取危机极限底 `max(0.01, min(bps×0.1, price×0.25))`，`actionableBuy=false`、`actionableBuyZone=null`；**严禁用现价 100% 兜底**；
+  - `buyZoneType="none"`：`bps <= 0`（资不抵债）时取 `0.01` 仅作结构占位（防下游除零，正常股价不会落入），`actionableBuy=false`、`actionableBuyZone=null`；
+  - 仅旧数据缺字段时 `buyZoneType` 可能为 `null`，此时按 `actionableBuy` 与 `valuationStatus` 保守判断。
 - `valuationStatus` 是估值可信度状态（2026-12-28 起）：`reliable`（正常）/ `reference_only`（利润锚失效、高负债低 ROE、或成长/产能终局依赖，区间仅参考）/ `insufficient_anchor`（归母净资产≤0 等无可靠锚，区间不可用）。`reference_only`/`insufficient_anchor` 时调用方不应把区间当目标价、也不应把击球区当买入信号。
 - `prRatio` 是市赚率 PR=PE(TTM)/ROE(TTM)（语料收录口径，PR≈1 为合理，仅作交叉诊断）；`earningsPower` 字段含 `roeTTM/prRatio/note`。
 - 2026-12-31 Case-First 新增字段（向后兼容）：`playbook`（作者案例方法族，如 CYCLE_UNIT/CYCLE_PROFIT/CASH_DIVIDEND/CAPACITY_UNIT/HIGH_DEBT/CONTRACT_MFG/SOTP/EVENT_TARGET/ASSET_FLOOR/BANK_PB/INSUFFICIENT 等）、`methodFamily`、`actionableBuy`（false 时 `buyZone` 为空，区间仅参考）、`valuationRecipe`（主/辅助透镜、公式步骤、caps、gaps）、`evidenceUsed`（证据输入及来源/质量）。`valuationStatus` 现由 Recipe 统一判定；`reference_only`/`insufficient_anchor` 或 `actionableBuy=false` 时调用方不得把区间/买点当买入信号。

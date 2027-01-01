@@ -732,7 +732,11 @@ class Validator:
             frv = fr.get(fr_key) if isinstance(fr, dict) else None
             if isinstance(frv, (int, float)) and frv <= 0:
                 result.add_error(f"fairRange.{fr_key}={frv} 非法（股价区间必须为正数）")
-        if isinstance(shares, (int, float)) and shares > 0:
+        _rc_pre = getattr(self, "_recipe", None)
+        _skip_fr_cap = bool(_rc_pre is not None and (
+            getattr(_rc_pre, "status", None) == "insufficient_anchor"
+            or not getattr(_rc_pre, "scenario_caps", None)))
+        if isinstance(shares, (int, float)) and shares > 0 and not _skip_fr_cap:
             for cap_key, fr_key in (("bearCap", "low"), ("bullCap", "high")):
                 cap = sc.get(cap_key)
                 frv = fr.get(fr_key)

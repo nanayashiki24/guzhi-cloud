@@ -13,8 +13,8 @@ on:
         description: "指定代码（逗号分隔，可选；留空=全池）"
         default: ""
       shard_size:
-        description: "每片股票数（单账号 cg2api + 联网搜索约4分钟/只，需在290分钟预算内，建议 50）"
-        default: "50"
+        description: "每片股票数（单账号 cg2api 串行，80 只约 150 分钟，在 300 分钟预算内；减少分片排队开销）"
+        default: "80"
       limit:
         description: "只取前 N 只（调试用，0=不限）"
         default: "0"

@@ -1235,6 +1235,7 @@ def apply_caps_to_data(data: dict, caps: dict, buy_discount: float = 0.7) -> lis
             # 作者案例口径：参考区间给参考买价（actionable=False 但 buyZone 数值非空），与 zones 击球区上沿完全一致
             lv.update({"fairLow": low, "fairHigh": high, "buyZone": buy, "watchLine": mid, "midPoint": mid,
                        "actionable": bool(actionable), "safetyDiscount": sd_out,
+                       "buyZoneType": ("actionable" if actionable else "reference"),
                        "note": ("可执行击球区" if actionable else "参考买价区间（情景含估算假设，需跟踪验证，非高确定性买点）")})
             data["levels"] = lv
             data["midPoint"] = mid

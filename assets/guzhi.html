@@ -373,7 +373,18 @@
       $("mExpNote").innerHTML = esc("中枢 " + (d.levels.watchLine != null ? d.levels.watchLine : "—") + " 元至合理上沿 " + (d.levels.fairHigh != null ? d.levels.fairHigh : "—") + " 元之间为偏贵区");
       $("mBuy").innerHTML = esc(_bzVal != null && isFinite(Number(_bzVal)) ? ("≤ " + fmt(_bzVal) + " 元") : "—");
       var _bn = $("mBuyNote");
-      if (_bn) { _bn.innerHTML = _insufficient ? "资产底参考买价" : (_nonActionable ? "参考买价（非高确定性买点）" : "高确定性买点"); _bn.style.display = _nonActionable || _insufficient ? "" : "none"; }
+      if (_bn) {
+        var _bzt = (d.levels && d.levels.buyZoneType) ? d.levels.buyZoneType : "";
+        if (_insufficient) {
+          if (_bzVal == null || !isFinite(Number(_bzVal))) _bn.innerHTML = "无可靠资产底，不设买价";
+          else if (_bzt === "crisis_floor") _bn.innerHTML = "危机底参考价（0.1PB上限，非买点）";
+          else if (_bzt === "none") _bn.innerHTML = "无正资产底，0.01元仅占位";
+          else _bn.innerHTML = "资产底参考买价";
+        } else {
+          _bn.innerHTML = _nonActionable ? "参考买价（非高确定性买点）" : "高确定性买点";
+        }
+        _bn.style.display = (_nonActionable || _insufficient) ? "" : "none";
+      }
       $("mMid").innerHTML = "<span class=\"mid-read\">怎么读这张表：主合理区间 = 公司值多少钱的估计带；击球区 = 市场定价低于目前公开数据合理定价；偏低区 = 合理偏低；偏贵区 = 合理偏贵；极端定价 = 市场定价高于目前公开数据合理定价。</span>" + "参考口径：中间价格/中枢 = " + esc(d.midPoint || "—") + " 元，仅作为过程量，不作为第二个并列价格区间。";
 
       fillTable("tblTraps", d.traps, ["k", "fact", "meaning"]);

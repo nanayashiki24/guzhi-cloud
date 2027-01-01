@@ -39,6 +39,7 @@ import sys
 import time
 from pathlib import Path
 from valuation_expert.utils import atomic_write_text
+from valuation_expert.buy_floor import resolve_insufficient_buy_reference
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -68,7 +69,7 @@ def _parse_stock_js(path: Path) -> dict | None:
         fr = d.get("fairRange") or {}
         vr = d.get("valuationRecipe") if isinstance(d.get("valuationRecipe"), dict) else {}
         status = d.get("valuationStatus") or vr.get("status") or "reliable"
-        actionable_flag = bool(d.get("actionableBuy") if d.get("actionableBuy") is not None else vr.get("actionableBuy", status == "reliable"))
+        actionable_flag = bool(d.get("actionableBuy") if d.get("actionableBuy") is not None else vr.get("actionableBuy", status == "reliable")) and status == "reliable"
 
         # 取有效价格锚（全部为 float 数值）
         def _num(v, fallback):
@@ -84,26 +85,45 @@ def _parse_stock_js(path: Path) -> dict | None:
         if not isinstance(buy_raw, (int, float)) and isinstance((d.get("buyLine") or {}).get("zone"), (int, float)):
             buy_raw = (d.get("buyLine") or {}).get("zone")
         buy_v = round(float(buy_raw), 2) if isinstance(buy_raw, (int, float)) and buy_raw > 0 else None
-        if buy_v is None:
-            # 向后兼容兜底：旧报告无 buyZone 时也给数值参考（现价或合理下沿，标记 buyZoneType=reference），绝不返回 0/空
-            _fb = price if isinstance(price, (int, float)) and price > 0 else base_lo
-            if isinstance(_fb, (int, float)) and _fb > 0:
-                buy_v = round(float(_fb), 2)
-
-        # 四档区间连续对齐：击球区 [0, buyZone 或 fairLow]、偏低区 [z0, z1]、偏贵区 [z1, z2]、极端定价 [z2, 9999]
-        if buy_v is not None:
-            z1_min, z1_max = buy_v, max(buy_v, mid_v) if status != "insufficient_anchor" else base_hi
-            z0_max = buy_v
+        # bps 用于无正资产底时的危机极限底（0.1PB 上限）计算
+        bps_v = snap.get("bps") if isinstance(snap.get("bps"), (int, float)) else None
+        if bps_v is None:
+            _eq_s = snap.get("equityParent")
+            _sh_s = d.get("shares") or snap.get("totalShares")
+            if isinstance(_eq_s, (int, float)) and isinstance(_sh_s, (int, float)) and _sh_s > 0:
+                bps_v = _eq_s / _sh_s
+        _fl_obj = d.get("downsideFloor") if isinstance(d.get("downsideFloor"), dict) else {}
+        _fl_p = _fl_obj.get("floorPrice") if isinstance(_fl_obj.get("floorPrice"), (int, float)) else None
+        _type_from_js = str(levels.get("buyZoneType") or "")
+        if status == "insufficient_anchor":
+            # 2027-01-01 终审 P0-2：三级阶梯，严禁用现价 100% 兜底
+            buy_v, buy_type = resolve_insufficient_buy_reference(price, _fl_p, bps_v)
+            if _type_from_js in ("reference", "crisis_floor", "none"):
+                buy_type = _type_from_js
+        elif buy_v is None:
+            # reference_only/reliable 旧报告无 buyZone 时用合理下沿×0.9 或下沿兜底（绝不为 0/null）
+            _fb = base_lo if isinstance(base_lo, (int, float)) and base_lo > 0 else (price or 0.01)
+            buy_v = round(max(0.01, float(_fb) * (0.9 if status == "reference_only" else 1.0)), 2)
+            buy_type = "actionable" if (actionable_flag and status == "reliable") else "reference"
         else:
-            z0_max = base_lo
-            z1_min, z1_max = base_lo, mid_v
-        z1_max = max(z1_min, z1_max)
-        z2_min = max(z1_max, base_hi if status != "insufficient_anchor" else z1_max)
-        z2_max = max(z2_min, round(z2_min * 1.0, 2)) if status == "insufficient_anchor" else max(z2_min, max(base_hi, mid_v))
-        # 保证严格单调连续：z0=[0,z0_max], z1=[z0_max,z1_max], z2=[z1_max,z2_max], z3=[z2_max,9999]
-        z0_max = round(max(0.01, z0_max), 2)
-        z1_max = round(max(z0_max, z1_max), 2)
-        z2_max = round(max(z1_max, z2_max), 2)
+            if _type_from_js in ("actionable", "reference"):
+                buy_type = _type_from_js
+            else:
+                buy_type = "actionable" if (actionable_flag and status == "reliable") else "reference"
+
+        # 四档区间连续对齐（insufficient_anchor 保证四个区间都非零宽）
+        z0_max = round(max(0.01, buy_v if buy_v is not None else base_lo), 2)
+        if status == "insufficient_anchor":
+            z1_max = round(max(z0_max, base_hi if base_hi > z0_max else round(z0_max * 1.05, 2)), 2)
+            if z1_max <= z0_max:
+                z1_max = round(z0_max * 1.05, 2)
+            z2_max = round(max(z1_max * 1.5, z1_max + 0.01), 2)
+        else:
+            z1_max = round(max(z0_max, mid_v), 2)
+            z2_max = max(z1_max, max(base_hi, mid_v))
+            if z2_max <= z1_max:
+                z2_max = round(z1_max * 1.05, 2)
+            z2_max = round(z2_max, 2)
         zones = {
             "击球区": [0, z0_max],
             "偏低区": [z0_max, z1_max],
@@ -125,7 +145,7 @@ def _parse_stock_js(path: Path) -> dict | None:
         fair_range_out = [round(base_lo, 2), round(base_hi, 2)]
         mid_out = round(mid_v, 2) if isinstance(mid_v, (int, float)) else None
         watch_out = _num(levels.get("watchLine"), z1_max)
-        buy_type = ("actionable" if actionable_flag else "reference") if buy_v is not None else None
+
 
         recipe_compact = None
         if vr:
@@ -152,6 +172,7 @@ def _parse_stock_js(path: Path) -> dict | None:
             "fairRange": fair_range_out,
             "midPoint": mid_out,
             "buyZone": buy_v,
+            "actionableBuyZone": (buy_v if (actionable_flag and status == "reliable") else None),
             "watchLine": round(watch_out, 2) if isinstance(watch_out, (int, float)) else z1_max,
             "zones": zones,
             "zoneOfPrice": zone_of,

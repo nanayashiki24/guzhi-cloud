@@ -371,6 +371,7 @@ def compute_forensics(raw_data: dict, profile=None) -> dict:
         "businessChangeFlags": biz_change_signals[:5],
         "hasHighBusinessChange": any(x.get("severity") == "high" for x in biz_change_signals),
         "mcap": mcap, "shares": shares, "price": price, "parentEquity": equity,
+        "roicTTM": round(roic, 2) if roic is not None else None,
         "sustainableProfit": round(np_sus, 4) if np_sus is not None else None,
         "normalProfitRef": norm_np_ref,
         "normalProfitRefNote": norm_np_origin,

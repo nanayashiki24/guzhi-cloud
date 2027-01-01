@@ -68,7 +68,12 @@ def _assert_api_invariants(item: dict):
     assert fr[0] <= fr[1], fr
     assert isinstance(item["actionableBuy"], bool), f"actionableBuy 必须 bool: {item['actionableBuy']!r}"
     assert item["zoneOfPrice"] in ("击球区", "偏低区", "偏贵区", "极端定价"), item["zoneOfPrice"]
-    assert item["buyZoneType"] in ("actionable", "reference", None)
+    assert item["buyZoneType"] in ("actionable", "reference", "crisis_floor", "none", None)
+    assert "actionableBuyZone" in item, "API 缺少 actionableBuyZone 零歧义字段"
+    if item.get("actionableBuy") and item.get("valuationStatus") == "reliable":
+        assert item["actionableBuyZone"] == pytest.approx(item["buyZone"], abs=0.011)
+    else:
+        assert item["actionableBuyZone"] is None
     if item["buyZone"] is not None:
         assert item["buyZone"] > 0
         assert item["buyZone"] == pytest.approx(zones["击球区"][1], abs=0.011)
@@ -92,6 +97,7 @@ def test_api_invariants_for_reliable_reference_and_insufficient(tmp_path):
     ins["buyLine"] = {"zone": None, "watch": None}
     ins["zones"] = []
     ins["snapshot"]["price"] = 5.0
+    ins["snapshot"]["bps"] = 7.8   # 无正资产底但 bps>0 → 0.1PB危机底 min(0.78, 1.25)=0.78
     _write_stock_js(tmp_path, "600003", ins)
 
     dest = ga.generate(dest=tmp_path / "api" / "v1" / "guzhi.json", out_dir=tmp_path)
@@ -102,7 +108,12 @@ def test_api_invariants_for_reliable_reference_and_insufficient(tmp_path):
     assert payload["items"]["600002"]["buyZone"] == pytest.approx(7.2)
     assert payload["items"]["600002"]["buyZoneType"] == "reference"
     assert payload["items"]["600001"]["buyZoneType"] == "actionable"
-    assert payload["items"]["600003"]["buyZoneType"] == "reference"  # 无买价数据的旧 insufficient 报告也给出数值参考价（现价占位）
+    assert payload["items"]["600003"]["buyZoneType"] == "crisis_floor"  # 无正资产底：0.1PB危机底 0.78，严禁现价兜底
+    assert payload["items"]["600003"]["buyZone"] == pytest.approx(0.78)
+    assert payload["items"]["600003"]["buyZone"] < 5.0
+    assert payload["items"]["600003"]["actionableBuyZone"] is None
+    assert payload["items"]["600002"]["actionableBuyZone"] is None
+    assert payload["items"]["600001"]["actionableBuyZone"] == pytest.approx(7.2)
 
 
 def test_apply_caps_reference_only_has_reference_buy_and_four_zones():

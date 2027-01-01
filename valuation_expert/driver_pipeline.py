@@ -702,9 +702,15 @@ def _fix_driver_levels(data: dict):
                     if isinstance(z, dict):
                         z["min"], z["max"] = mn, mx
         elif data.get("valuationStatus") == "insufficient_anchor" and isinstance(bz0, (int, float)) and bz0 > 0:
-            # insufficient 但按商汤资产底给了参考买价：只写 buyLine.zone 与 levels.buyZone，zones 标签仍作参考说明
+            # insufficient：按 buyZoneType 区分资产底参考/危机底/占位
+            _bzt0 = str(lv0.get("buyZoneType") or "")
             bl0["zone"] = bz0
-            bl0["text"] = f"资产底参考买价 ≤ {bz0} 元"
+            if _bzt0 == "crisis_floor":
+                bl0["text"] = f"危机底参考 ≤ {bz0} 元"
+            elif _bzt0 == "none":
+                bl0["text"] = f"无正资产底：{bz0} 元仅占位"
+            else:
+                bl0["text"] = f"资产底参考买价 ≤ {bz0} 元"
         if isinstance(wl0, (int, float)) and wl0 > 0:
             bl0["watch"] = wl0
         bl0["actionable"] = False
@@ -831,29 +837,68 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
         data["valuationStatus"] = "insufficient_anchor"
         data["actionableBuy"] = False
         lv_ins = data.get("levels") if isinstance(data.get("levels"), dict) else {}
-        # 作者商汤案例（L8898）：未来市值无法预测时，仍以资产清算底作“参考买入价”（商汤 207 亿 vs 254 净资产约 0.81 折；此处资产底已扣应收存货故不再额外打折）
+        from .buy_floor import resolve_insufficient_buy_reference
+        _sh_ins = _f(data.get("shares")) or _f(forensics.get("shares")) or 1.0
+        _bps_ins = _f((data.get("snapshot") or {}).get("bps"))
+        if _bps_ins is None:
+            _eq_ins = _f(forensics.get("parentEquity"))
+            _bps_ins = (_eq_ins / _sh_ins) if (_eq_ins is not None and _sh_ins > 0) else None
         fl_cap_ins = _f(fl.get("floorCap"))
         fl_price_ins = _f(fl.get("floorPrice"))
         _fl_cap_txt = f"{fl_cap_ins:.0f}" if fl_cap_ins else "—"
-        if fl_price_ins and fl_price_ins > 0 and fl_price_ins <= max(price * 2.5, fl_price_ins):
-            bz_asset = round(fl_price_ins, 2)
-            _ins_hi = max(round(price, 2), bz_asset)
-            lv_ins.update({"buyZone": bz_asset, "fairLow": bz_asset, "fairHigh": _ins_hi, "watchLine": bz_asset, "midPoint": bz_asset})
-            data["fairRange"] = {"low": bz_asset, "high": _ins_hi,
-                                 "lowCap": round(fl_cap_ins or bz_asset * data["shares"], 2), "highCap": round(mkt_cap_now(data, raw_data), 2),
-                                 "text": f"资产底参考买价 {bz_asset} 元（未来盈利不作预测）",
-                                 "capText": f"资产参考底约 {fl_cap_ins:.0f} 亿元" if fl_cap_ins else "资产参考底"}
-            data["midPoint"] = bz_asset
-            zs_ins = data.get("zones") if isinstance(data.get("zones"), list) and len(data.get("zones")) == 4 else [
-                {"label": l0, "tone": t0} for l0, t0 in zip(("击球区", "偏低区", "偏贵区", "极端定价"), ("green", "blue", "amber", "red"))]
-            for z0, (mn0, mx0), lbl0 in zip(zs_ins, [(0, bz_asset), (bz_asset, _ins_hi), (_ins_hi, round(_ins_hi * 1.5, 2)), (round(_ins_hi * 1.5, 2), 9999)], ("击球区", "偏低区", "偏贵区", "极端定价")):
-                z0.update({"label": lbl0, "min": mn0, "max": mx0})
-            data["zones"] = zs_ins
-            data["buyLine"] = {"zone": bz_asset, "watch": bz_asset, "text": f"资产底参考 ≤ {bz_asset} 元", "watchText": "未来市值不可预测，仅资产底参考", "actionable": False}
-            data["scenarios"]["note"] = (f"未来市值暂无法可靠预测（参考商汤案例：前景有期望但不明朗时不拍目标价，只按资产底算参考买价）。"
-                                         f"参考买入价锚：{fl.get('formulaText') or '净资产扣应收存货'} = {_fl_cap_txt} 亿元，折合每股 {bz_asset} 元；跌至该资产底附近才有清算折扣保护，当前价格仅作风险对照。")
-        lv_ins["safetyDiscount"] = float(getattr(recipe, "safety_discount", None) or 0.7)
+        # 2027-01-01 终审 P0-2：三级阶梯（资产底 reference / 0.1PB crisis_floor / 0.01 none），严禁现价 100% 兜底
+        bz_asset, bz_type = resolve_insufficient_buy_reference(price, fl_price_ins, _bps_ins)
+        # 严格保证 fairHigh > buyZone，杜绝 [bz, bz] 零宽分区
+        _ins_hi = round(max(round(price, 2), round(bz_asset * 1.05, 2), round(bz_asset + 0.01, 2)), 2)
+        if _ins_hi <= bz_asset:
+            _ins_hi = round(bz_asset + 0.01, 2)
+        lv_ins.update({"buyZone": bz_asset, "fairLow": bz_asset, "fairHigh": _ins_hi, "watchLine": bz_asset,
+                       "midPoint": bz_asset, "actionable": False, "buyZoneType": bz_type,
+                       "safetyDiscount": float(getattr(recipe, "safety_discount", None) or 0.7),
+                       "note": ("资产底参考买价（未来盈利不作预测，非高确定性买点）" if bz_type == "reference"
+                                else ("危机底参考价（无正资产底，0.1PB 上限口径，非买点）" if bz_type == "crisis_floor"
+                                      else "无正资产底（资不抵债），0.01 元仅占位"))})
         data["levels"] = lv_ins
+        data["midPoint"] = bz_asset
+        if bz_type == "reference":
+            _cap_txt = f"资产参考底约 {fl_cap_ins:.0f} 亿元" if fl_cap_ins else "资产参考底"
+            _fr_text = f"资产底参考买价 {bz_asset} 元（未来盈利不作预测）"
+            _low_cap = round(fl_cap_ins if fl_cap_ins else bz_asset * _sh_ins, 2)
+            _note_ins = (f"未来市值暂无法可靠预测（参考商汤案例：前景有期望但不明朗时不拍目标价，只按资产底算参考买价）。"
+                         f"参考买入价锚：{fl.get('formulaText') or '净资产扣应收存货'} = {_fl_cap_txt} 亿元，折合每股 {bz_asset} 元；"
+                         "跌至该资产底附近才有清算折扣保护，当前价格仅作风险对照。")
+            _bl_text = f"资产底参考 ≤ {bz_asset} 元"
+        elif bz_type == "crisis_floor":
+            _cap_txt = f"无正资产底，危机情形 0.1PB 上限口径 {bz_asset} 元"
+            _fr_text = f"危机底参考价 {bz_asset} 元（无正资产底，未来盈利不作预测）"
+            _low_cap = round(bz_asset * _sh_ins, 2)
+            _note_ins = (f"归母净资产扣应收存货后 ≤ 0（{fl.get('formulaText') or '无正营运资产底'}），不适用商汤资产底参考价；"
+                         f"按“破净不是底、危机情形参考 0.1PB”口径取危机极限底 {bz_asset} 元（0.1×每股净资产与现价 25% 孰低），"
+                         "仅作极端风险参考，非高确定性买点。")
+            _bl_text = f"危机底参考 ≤ {bz_asset} 元"
+        else:
+            _cap_txt = "资不抵债，无正净资产"
+            _fr_text = f"资不抵债：无正资产底，参考占位 {bz_asset} 元"
+            _low_cap = round(bz_asset * _sh_ins, 2)
+            _note_ins = (f"公司每股净资产 ≤ 0（资不抵债），无正资产参考底；为保持数据结构完整仅以 {bz_asset} 元作参考占位，"
+                         "任何正常股价都不会落入该区间，严禁据此买入。")
+            _bl_text = f"无正资产底：{bz_asset} 元仅占位"
+        data["fairRange"] = {"low": bz_asset, "high": _ins_hi,
+                             "lowCap": _low_cap, "highCap": round(_ins_hi * _sh_ins, 2),
+                             "text": _fr_text, "capText": _cap_txt}
+        _z2_ins = round(max(_ins_hi * 1.5, _ins_hi + 0.01), 2)
+        zs_ins = data.get("zones") if isinstance(data.get("zones"), list) and len(data.get("zones")) == 4 else [
+            {"label": l0, "tone": t0} for l0, t0 in zip(("击球区", "偏低区", "偏贵区", "极端定价"), ("green", "blue", "amber", "red"))]
+        for z0, (mn0, mx0), lbl0 in zip(zs_ins, [(0, bz_asset), (bz_asset, _ins_hi), (_ins_hi, _z2_ins), (_z2_ins, 9999)], ("击球区", "偏低区", "偏贵区", "极端定价")):
+            z0.update({"label": lbl0, "min": mn0, "max": mx0})
+        data["zones"] = zs_ins
+        data["buyLine"] = {"zone": bz_asset, "watch": bz_asset, "text": _bl_text,
+                           "watchText": "未来盈利不可预测，仅极端参考" if bz_type != "reference" else "未来市值不可预测，仅资产底参考",
+                           "actionable": False}
+        data["scenarios"]["note"] = _note_ins
+        data["scenarios"]["cross"] = [{"name": "资产参考底/危机底（案例口径参考，非目标价）",
+                                       "bear": bz_asset, "base": bz_asset,
+                                       "bull": (fl_low.get("floorPrice") or bz_asset)}]
     else:
         apply_caps_to_data(data, dict(caps), buy_discount=recipe.safety_discount or 0.7)
         # 注意 apply_caps_to_data 对 main 的缩放：整体口径 playbook != SOTP 时会规范化为整体行，这里直接写干净两行
@@ -1486,7 +1531,7 @@ def _enrich_six_sections(data: dict, raw_data: dict, forensics: dict, recipe, au
         note_rf = str(rf.get("note") or "").strip()
         if not note_rf:
             continue
-        k_rf = f"排雷：{str(rf.get('metric') or '财务红旗')[:10]}"
+        k_rf = _redflag_label(str(rf.get("code") or ""), str(rf.get("metric") or ""))
         if any(k_rf[:6] in x["k"] or note_rf[:8] in x["fact"] for x in traps_out):
             continue
         sev_tag = "高风险" if rf.get("severity") == "high" else "需警惕"
@@ -1500,7 +1545,14 @@ def _enrich_six_sections(data: dict, raw_data: dict, forensics: dict, recipe, au
     if len(traps_out) < 5 and forensics.get("netIbDebt") is not None:
         ib_n = forensics.get("netIbDebt")
         repay_y = forensics.get("ibRepayYears")
-        ib_fact = f"净有息负债 {ib_n} 亿元（有息债 {forensics.get('interestBearingDebt')} 亿 − 广义现金 {forensics.get('broadCash')} 亿），近3年累计自由现金流 {forensics.get('fcf3ySum')} 亿。"
+        try:
+            _ib_txt = f"{float(ib_n):.2f}"
+            _ibd_txt = f"{float(forensics.get('interestBearingDebt') or 0):.2f}"
+            _cash_txt = f"{float(forensics.get('broadCash') or 0):.2f}"
+            _fcf_txt = f"{float(forensics.get('fcf3ySum') or 0):.2f}"
+        except Exception:
+            _ib_txt, _ibd_txt, _cash_txt, _fcf_txt = str(ib_n), str(forensics.get("interestBearingDebt")), str(forensics.get("broadCash")), str(forensics.get("fcf3ySum"))
+        ib_fact = f"净有息负债 {_ib_txt} 亿元（有息债 {_ibd_txt} 亿 − 广义现金 {_cash_txt} 亿），近3年累计自由现金流 {_fcf_txt} 亿。"
         ib_mean = (f"按可持续净利折算静态还债需约 {repay_y} 年，债权人优先受偿使股东剩余价值受杠杆约束。" if repay_y else
                    ("净现金结构为主，财务安全垫较厚，但需核实大额存单受限情况。" if (ib_n or 0) < 0 else "当期盈利承压使有息负债静态回收期拉长，不宜给高杠杆成长股倍数。"))
         traps_out.append({"k": "含债真实杠杆视角", "fact": ib_fact, "meaning": ib_mean})
@@ -1744,7 +1796,16 @@ def _enrich_six_sections(data: dict, raw_data: dict, forensics: dict, recipe, au
             z["weighing"] = data["_weighing_override"][:150]
         # 若非可执行区间，明确提示无买点（避免击球区文字误导）
         if not actionable and i == 0:
-            z["conclusion"] = f"参考买价 ≤ {z.get('max')} 元（情景含估算假设，非高确定性买点）：需先核实主业盈利锚是否成立。"
+            if recipe.status == "insufficient_anchor":
+                _bzt_z = str((data.get("levels") or {}).get("buyZoneType") or "")
+                if _bzt_z == "crisis_floor":
+                    z["conclusion"] = f"危机底参考价 ≤ {z.get('max')} 元（无正资产底，仅危机情形极端参考，非买点）。"
+                elif _bzt_z == "none":
+                    z["conclusion"] = f"无正资产底，{z.get('max')} 元仅占位（不构成买点）。"
+                else:
+                    z["conclusion"] = f"资产底参考买价 ≤ {z.get('max')} 元（未来盈利不预测，仅参考非买点）。"
+            else:
+                z["conclusion"] = f"参考买价 ≤ {z.get('max')} 元（情景含估算假设，非高确定性买点）：需先核实主业盈利锚是否成立。"
     data["zones"] = zs_cur
     # 把顶部一句话结论（当前价所在 zone 的 conclusion）补充 coreLogic 精炼句，由前端 zoneFor 自动选中对应 zone
     if data.get("coreLogic") and len(str(data["coreLogic"])) >= 25:
@@ -1840,3 +1901,39 @@ def mkt_cap_now(data: dict, raw_data: dict) -> float:
 
 def lv0_bz(data: dict):
     return (data.get("levels") or {}).get("buyZone") or "—"
+
+
+
+_REDFLAG_LABELS = {
+    "FCF_NEG_DEBT_UP": "排雷：自由现金流为负且负债上升",
+    "WC_HEAVY_CASH_WEAK": "排雷：应收存货占压现金",
+    "GM_Q_JUMP": "排雷：单季毛利率异常跳变",
+    "ROE_LEVERAGE_DRIVEN": "排雷：高ROE靠杠杆放大",
+    "INVEST_INCOME_HIGH": "排雷：投资收益占比偏高",
+    "MINORITY_LEAK": "排雷：少数股东权益漏损",
+    "GOODWILL_HIGH": "排雷：商誉占净资产偏高",
+    "GOV_PLEDGE_REDUCE": "排雷：股东质押/减持公告",
+}
+
+
+def _redflag_label(code: str, metric: str = "") -> str:
+    """2027-01-01 终审 P1-3：排雷标题用标准中文映射，禁止把内部英文键名截断暴露到页面。"""
+    c = str(code or "").strip()
+    if c in _REDFLAG_LABELS:
+        return _REDFLAG_LABELS[c]
+    m = str(metric or "")
+    if "fcf" in m or "debt" in m:
+        return "排雷：自由现金流与负债异常"
+    if "ar" in m or "inventory" in m or "inv" in m or "wc" in m:
+        return "排雷：应收存货占压现金"
+    if "goodwill" in m:
+        return "排雷：商誉占净资产偏高"
+    if "minority" in m:
+        return "排雷：少数股东权益漏损"
+    if "invest" in m:
+        return "排雷：投资收益占比偏高"
+    if "gm" in m or "margin" in m:
+        return "排雷：毛利率异常波动"
+    if "roe" in m or "roic" in m:
+        return "排雷：高回报靠杠杆放大"
+    return "排雷：财务指标异常"
