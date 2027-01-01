@@ -94,7 +94,18 @@ def is_bank_stock(raw_data: dict) -> bool:
     return False
 
 
-_CONTRACT_MFG_KW = ("代工", "组装", "精密制造", "消费电子", "EMS", "ODM", "电子制造", "客户集中")
+# 2027-01-01：去掉“消费电子”（立讯/歌尔等品牌或零部件公司也常被这样描述，误把消费电子公司当代工）；
+# 立讯仍可由“精密制造/组装”命中。补 OEM/电子制造服务/整机装配。
+_CONTRACT_MFG_KW = ("代工", "组装", "精密制造", "EMS", "ODM", "OEM", "电子制造", "电子制造服务", "整机装配", "客户集中")
+
+
+def is_developer_industry(industry: str, l3_list=()) -> bool:
+    """地产开发判定收紧：只看一级行业与申万三级行业，不看概念/板块文本（避免“持有地产物业”等误判）。"""
+    ind = str(industry or "")
+    l3 = " ".join(str(x) for x in (l3_list or []))
+    if any(k in ind for k in ("房地产", "地产")):
+        return True
+    return any(k in l3 for k in ("房地产开发", "地产开发", "园区开发", "商业地产", "产业地产"))
 
 
 def _contract_mfg_flag(raw_data: dict, industry_text: str) -> bool:
@@ -347,7 +358,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
         ib_ratio = ib / total_liab
         ib_ratio_eff = (ib / effective_liab) if (effective_liab and effective_liab > 0) else ib_ratio
         op_liab_dominant = ib_ratio_eff < 0.35
-    _developer = any(k in industry_text for k in ("房地产", "地产", "园区开发"))
+    _developer = is_developer_industry(industry, _hl.get("industry_l3"))
     _contract_mfg = _contract_mfg_flag(raw_data, industry_text)
     _event_signal = _has_event_hint(raw_data)
     pa = profit_anchor_status(raw_data)
@@ -601,7 +612,7 @@ def guard_class(choice: str, raw_data: dict) -> tuple[bool, str]:
     ib_ratio = (ib / eff_liab) if (eff_liab and eff_liab > 0) else None
     consumer = any(k in industry_text for k in (
         "白酒", "食品", "饮料", "调味", "乳品", "啤酒", "保健", "化妆品", "超级品牌"))
-    developer = any(k in industry_text for k in ("房地产", "地产", "园区开发"))
+    developer = is_developer_industry(str(profile.get("industry") or ""), hl.get("industry_l3"))
     np_yoy, profit_stable = _growth_metrics(income, annual)
     price = _safe(quote.get("price"))
     div_yield = _dividend_yield(raw_data, price)

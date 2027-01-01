@@ -155,7 +155,8 @@ def select_playbook(profile, classification: Optional[dict] = None) -> str:
     if cls == "C4_dividend_stable":
         return "DIVIDEND_BOND"
     if cls == "C6_sotp_mixed":
-        return "SOTP" if (d.get("segment_count") or 0) >= 2 else "GENERAL"
+        # 分部加总必须有正利润口径可对照（Recipe 层还会做分部利润/TTM 净利量级门禁）
+        return "SOTP" if ((d.get("segment_count") or 0) >= 2 and ttm_np is not None and ttm_np > 0) else "GENERAL"
     if cls == "C2_high_debt":
         return "HIGH_DEBT"
     # C0 / 未分类：按作者案例的“有数据才算，没有就不参与”
@@ -171,7 +172,8 @@ def select_playbook(profile, classification: Optional[dict] = None) -> str:
         if not d.get("liquidation_eligible"):
             return "INSUFFICIENT"
         return "ASSET_FLOOR"
-    if (d.get("segment_count") or 0) >= 2 and (d.get("segment_gross_margin_spread") or 0) >= 15:
+    if (ttm_np is not None and ttm_np > 0 and (d.get("segment_count") or 0) >= 2
+            and (d.get("segment_gross_margin_spread") or 0) >= 15):
         return "SOTP"
     if ttm_np is not None and ttm_np > 0:
         return "GENERAL"

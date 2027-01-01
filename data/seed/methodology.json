@@ -527,7 +527,7 @@
     "C6_sotp_mixed"
   ],
   "priority_note": "C8>C2>C1 前置：银行金融类行业词判定最客观；高负债次之；周期价格型再次。C2>C1 前置：高负债判定最客观（数字阈值）且胜率最高；C6 兜底（任何公司都可用SOTP验证）",
-  "methodology_version": "1.16-playbooks-2026-12-29",
+  "methodology_version": "1.17-fix-round-2027-01-01",
   "changelog": [
     {
       "version": "1.1-corpus-2026-12",
@@ -598,6 +598,11 @@
       "version": "1.14-llm-routing-terminal-2026-12",
       "date": "2026-12-28",
       "note": "阶段2：新增 LLM 方法论路由（行业+同花顺看点+底座+规则候选定性，硬护栏兜底）；拆“利润锚失效”——赛道成长型微利走 C7 终局反推（寒武纪式、靠猜、reference_only），衰退/壳型仍走 PB 资产锚"
+    },
+    {
+      "version": "1.17-fix-round-2027-01-01",
+      "date": "2027-01-01",
+      "note": "全量体检修复轮：证据取数日期剥离/量纲白名单/未查到短路/拼接损坏检测（schema 5）；周期PB独立+正常化盈利锚逐档取高；HIGH_DEBT 回归含债EV诊断口径；caps 量级门禁与现市值 3 倍门禁；SOTP 分部利润量级门禁；Recipe caps 存在时 validator 豁免旧分类硬规则；买点折扣统一 0.7；前端/API/审计适配 insufficient_anchor 与非买点；预检多轮等待重试"
     }
   ],
   "profit_anchor_broken": {
@@ -667,5 +672,5 @@
       }
     ]
   },
-  "version": "1.16-playbooks-2026-12-29+case-first-2026-12-31"
+  "version": "1.17-fix-round-2027-01-01"
 }

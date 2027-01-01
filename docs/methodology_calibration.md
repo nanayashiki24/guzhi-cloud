@@ -25,7 +25,7 @@
 ## 2026-12-25：进一步贴近原作者语料
 
 - 新增 `valuation_expert/references/author-methodology-core.md`，在每次估值时始终优先加载作者总纲（好公司≠好股票、能力圈、安全边际/数倍空间、高负债ROE>25%、破净不是底、分红不等于价值、卖出三原则等）。
-- 买点体系对齐原作者 M3：`midPoint = watchLine = baseCap / 总股本`；`buyZone = midPoint × 0.7（周期/高负债/产能/事件/成长）` 或 `× 0.9（分红稳定/银行/平台混合/通用）`，且不低于 `fairLow`；`_prevalidate_fix` 之后用 `apply_author_buy_levels` 对齐，并新增对应单测。
+- 买点体系对齐原作者 M3：`midPoint = watchLine = baseCap / 总股本`；`buyZone = midPoint × 0.7`（统一口径，2027-01-01 按作者案例库校准：北汽蓝谷目标低端×0.7、赛力斯 0.68–0.7；原分红/银行/通用的 0.9 来自语录层表述，不作准则），且不低于 `fairLow`；`_prevalidate_fix` 之后用 `apply_author_buy_levels` 对齐，并新增对应单测。
 - 参考文档抽取逻辑修复：保留“核心目标→建议骨架”之间的全部章节（包含同业比较的跨财年/TTM 对齐），之后单独保留“避坑”；优先加载作者总纲。
 - `methodology.json` 新增 M6（好公司≠好股票）、M7（卖出三原则）、M8（能力圈/可验证性），版本 `1.2-author-levels-2026-12`。
 
@@ -119,3 +119,16 @@
 - 新增 `scripts/eval_author_cases.py` + `data/seed/author_case_fixtures.json`（19 条作者案例结构化断言），以及 `tests/test_author_case_eval.py`、`tests/test_recipes_evidence.py`。
 - 实测本地：600887 伊利 → DIVIDEND_BOND 合理区间 18.86~36.15 元（中枢 29.87，接近作者 28-33 元）；002714 牧原 → CYCLE_PROFIT 21.54~32.31 元（正常化盈利锚 + 数量关系表）；603629 利通电子 → CAPACITY_UNIT（搜索得到 38,000P、单P年化净利 3.34 万元/P）；688256 寒武纪 → GROWTH_TERMINAL（2000~6000 亿终局情景）。
 - 版本：`methodology.json` `1.16-playbooks-2026-12-29`。当前改动仍为本地分支，未推送；云端全量任务仍运行在 `fa09990`。
+
+## 2027-01-01：全量体检修复轮（云端 41/300 失败复盘 + 外部审查合并）
+
+- **证据层（evidence.py，schema 5）**：取数前剥离日期/期间/年份；字段量纲白名单（产能只收物理单位、百分比必须带 %、单价必须带“元/单位”）；“未查到/未披露/暂无公开”且无合法数值一律记 unanswered 不生成条目；P/千P→万P、元/P→万元/P/年、/半年·/月年化；“亏损 N 亿”取负；1990–2035 四位整数视为年份不作销量。research 文本拼接损坏检测（重复/重叠行 >25%）：最多重试一次、损坏结果不写缓存、`corrupted` 标记透传给主 LLM；`render_evidence_context` 始终附原文摘要。
+- **周期 PB 独立（anchors/recipes）**：`compute_cycle_pb_anchors` 只返回纯 PB 口径（历史分位 / 亏损破净 ≤1.0×PB），中周期正常化盈利锚独立返回；CYCLE_PB Recipe 对两者**逐档取高并注明**（作者牧原 2023 口径）。透镜去重：与主透镜 caps 相同的透镜不再重复列。
+- **HIGH_DEBT 回归诊断口径**：作者案例没有给出 EV→权益的确定性换算，删除“利润×真实PE−净负债”自创 caps；含债 EV/真实 PE/偿债年数作为诊断透镜与 KPI（`equity_if_true_pe_10_15` 仅对照），caps 用利润×保守 PE（8/12/16），地产开发一律 reference_only。
+- **门禁**：`_sanity_caps`（中枢与现市值/净资产相差 30 倍即丢弃→insufficient）；中枢高于现市值 3 倍不标 reliable；SOTP 只有搜索分部利润与 TTM 净利比值在 0.25~4 内才给 caps（避免飞亚达/双成类空拍）；`_clamp_width` 几何对称压缩（3x → ±1.73x）；CONTRACT_MFG 保留作者 10–15PE（立讯案例为准），FCF<0 且有息负债/市值>35% 时补含债 EV 透镜与风险提示；estimate 级证据只能 reference_only（无买点）；整体估值 playbook 的 `scenarios.main` 不再等比摊分部（消除伪 SOTP）。
+- **batch_runner 写入顺序**：Recipe 是 caps 唯一权威——旧锚（周期 PB/成长锚/重资产 PB）只在 Recipe 构建失败时才写；name/shares/market/symbol 由底座程序回填；`ensure_lens_cross_rows` 保证 C1 CYCLE_PB 首锚为 PB 口径、C2 cross 含含债路径。
+- **validator 豁免口径**：Recipe 有确定性 caps（reliable/reference_only）或无 caps（占位）时，旧的“按分类拍倍数”硬规则（利润锚失效 PB 封顶、C2 盈利地板、SOTP PB 地板、C7 成长上限、银行 bear PB、首锚名称检查）不再作为硬错误；Recipe 无 caps 走 LLM 自给 caps 时旧规则照常。禁用词“观察线”不再误伤“可观察线索”。
+- **买点折扣单一来源**：统一 0.7（`fix_consistency.fix(buy_discount=…)`、`apply_author_buy_levels`、playbook 注册表、prompts、validator 一致）；原分红/银行/通用的 0.9 来自语录层表述，按案例库统一。
+- **前端/API/审计**：scan 页新增“参考下沿以下（非买点）”“信息不足”两个灰档与 playbook/状态标签；单股页对 insufficient 显示“信息不足·不参与”、reference_only 显示“仅参考区间”；API `insufficient_anchor` 时 `zoneOfPrice/fairRange/midPoint/buyZone` 为 null；审计按状态分布统计。
+- **跑道**：shard 预检 `--llm-rounds 3 --llm-round-wait 45`（网关 ConnectTimeout 不再直接放弃 100 只），步骤超时 4→8 分钟。离线回归脚本 `scripts/regress_pipeline.py`（真实底座 + 伪 LLM 回显 Recipe caps）覆盖 41 只失败股 + 飞亚达 + 深天马。
+- 版本：`methodology.json` 待随云端全量重跑更新为 `1.17-fix-round-2027-01-01`。

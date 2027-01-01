@@ -128,6 +128,25 @@ class StockProfile:
         return "|".join(parts)
 
 
+def compute_peer_medians(peer_data, exclude_name: str = "") -> dict:
+    """同业 PE/PB 中位数（单一口径）：只取 0<PE<200、0<PB<50 的有效样本，剔除本股。"""
+    pes, pbs = [], []
+    for p in _l(peer_data):
+        if not isinstance(p, dict):
+            continue
+        if exclude_name and str(p.get("name") or "").strip() == exclude_name:
+            continue
+        v = _f(p.get("pe_ttm") if p.get("pe_ttm") is not None else p.get("pe"))
+        if v is not None and 0 < v < 200:
+            pes.append(v)
+        b = _f(p.get("pb"))
+        if b is not None and 0 < b < 50:
+            pbs.append(b)
+    return {"pe": (round(statistics.median(pes), 2) if pes else None),
+            "pb": (round(statistics.median(pbs), 2) if pbs else None),
+            "n": len(pes)}
+
+
 def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProfile:
     raw = raw_data if isinstance(raw_data, dict) else {}
     quote = _d(raw.get("quote"))
@@ -220,7 +239,11 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
     ib_ratio_eff = (ib / effective_liab) if (ib is not None and effective_liab and effective_liab > 0) else None
     op_liab_dominant = bool(ib_ratio_eff is not None and ib_ratio_eff < 0.35)
     # 地产开发类：合同负债大、经营负债为主，但作者万科案例仍走含债PE
-    is_developer = any(k in industry_text for k in ("房地产", "地产", "园区开发"))
+    try:
+        from .method_routing import is_developer_industry
+        is_developer = is_developer_industry(industry, hl.get("industry_l3"))
+    except Exception:
+        is_developer = any(k in str(industry) for k in ("房地产", "地产"))
 
     # 现金流/资本
     capex, fcf = _f(c0.get("capex")), _f(c0.get("fcf"))
@@ -252,15 +275,9 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
     )
     capacity_driven = any(k in industry_text for k in _CAPACITY_KW)
     resource_cycle = any(k in industry_text for k in _CYCLE_KW)
-    # 同业 PE 中位数（fetch_all 不含 peers，可由调用方传入）
-    peer_pes = []
-    for p in _l(peer_data):
-        if not isinstance(p, dict):
-            continue
-        v = _f(p.get("pe_ttm") if p.get("pe_ttm") is not None else p.get("pe"))
-        if v is not None and 0 < v < 200:
-            peer_pes.append(v)
-    peer_pe_median = statistics.median(peer_pes) if peer_pes else None
+    # 同业 PE/PB 中位数（fetch_all 不含 peers，可由调用方传入）；口径与 batch_runner.apply_peer_fields 共用
+    _pm = compute_peer_medians(peer_data)
+    peer_pe_median = _pm.get("pe")
 
     # 股息率/分红
     # 2026-12-30 修复：原按“近370天除息”汇总会把跨会计年度的中期+年度+下一年中期叠加
@@ -294,7 +311,16 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
                 except ValueError:
                     pass
         cur_year = date.today().year
-        full_years = [y for y in by_year if y < cur_year and by_year[y] > 0]
+        # 最近一个“年报已出”的会计年度：年初（如 1 月）上一财年只有中期分红记录，年度分红要等 3–4 月年报，
+        # 此时不能把只含中期的上一年当作完整年度；以 finance.annual 的最新年报期为准，缺则按 6 月后切换。
+        latest_fy = None
+        for a in (annual or []):
+            py = str((a or {}).get("period") or "")[:4]
+            if py.isdigit():
+                latest_fy = max(latest_fy or 0, int(py))
+        if latest_fy is None:
+            latest_fy = cur_year - 1 if date.today().month >= 6 else cur_year - 2
+        full_years = [y for y in by_year if 1990 < y <= latest_fy and by_year[y] > 0]
         if full_years:
             annual_dps = round(by_year[max(full_years)], 4)
         elif trailing_used:

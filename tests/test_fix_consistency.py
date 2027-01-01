@@ -30,8 +30,11 @@ def test_fix_accepts_company_class_like_batch_runner_calls_it():
     assert high_unc["zones"][0]["max"] == 7.0 and high_unc["zones"][1]["min"] == 7.0
 
     normal = _sample()
-    fix(normal)                                        # 不传分类：按 0.9 处理，不报错
-    assert normal["levels"]["buyZone"] == 9.0
+    fix(normal)                                        # 不传分类：统一按案例口径 0.7，不报错
+    assert normal["levels"]["buyZone"] == 7.0
+    custom = _sample()
+    fix(custom, "C0_general", buy_discount=0.75)       # 显式折扣优先
+    assert custom["levels"]["buyZone"] == 7.5
 
 
 def test_fix_does_not_crash_without_shares():

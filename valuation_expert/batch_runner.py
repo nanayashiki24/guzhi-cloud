@@ -62,9 +62,13 @@ _AUTHOR_HIGH_UNCERTAINTY = {
 }
 
 
-def author_buy_discount(company_class: str = "") -> float:
-    """作者买点折扣：高不确定/事件/周期类 0.7；稳定/中枢型 0.9。"""
-    return 0.7 if str(company_class or "") in _AUTHOR_HIGH_UNCERTAINTY else 0.9
+def author_buy_discount(company_class: str = "") -> float:  # noqa: ARG001
+    """作者买点折扣统一 0.7（2027-01-01 按案例库校准）。
+
+    作者 worked cases 里明确给出买点的只有北汽蓝谷（目标低端×0.7）与赛力斯（0.68–0.7 折）；
+    0.9 来自语录层的“稳健型”表述，不是案例。两者冲突以案例库为准，故统一 0.7。
+    """
+    return 0.7
 
 
 _PRICE_REF_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)(?![\d.])")
@@ -93,7 +97,7 @@ def apply_author_buy_levels(data: dict, company_class: str = "", buy_discount: f
     """按作者买点体系对齐 levels/buyLine/zones。
 
     - midPoint = watchLine = 基准情景合理价 baseCap / shares
-    - buyZone = midPoint × 0.7（高不确定）或 × 0.9（稳定/中枢型），且不低于 fairLow
+    - buyZone = midPoint × 0.7（作者案例口径：北汽目标低端×0.7、赛力斯 0.68–0.7），且不低于 fairLow
     数字对齐后同步自由文本里的旧价格引用（LLM 按自己给的 mid/buy 写的分区结论，
     如「1.13元及以下」「1.26至2.49元」；不改会出现文字写 1.26、分区边界却是 1.18 的分裂）。
     """
@@ -188,6 +192,65 @@ def _catalyst_notes_for(config, code: str) -> str:
     if not isinstance(notes, dict):
         return ""
     return str(notes.get(code) or notes.get("_default") or "").strip()
+
+
+def ensure_lens_cross_rows(data: dict, recipe, company_class: str = "") -> list:
+    """Recipe 存在时，把作者主校验透镜写进 scenarios.cross（缺则补，保证首锚口径正确且可见）。
+
+    - C1 CYCLE_PB / C8 银行：cross[0] 必须是 PB/净资产口径（利润是价格函数/会计估计）
+    - C2 高负债：cross 必须含“含债/真实PE”路径（作者万科主校验）
+    值取透镜 caps（亿）或诊断 KPI；补行只是把程序已算好的口径写进页面，不改 caps。
+    """
+    notes: list = []
+    if recipe is None or not isinstance(data, dict):
+        return notes
+    sc = data.get("scenarios")
+    if not isinstance(sc, dict):
+        return notes
+    cross = sc.get("cross")
+    if not isinstance(cross, list):
+        return notes
+    pl = getattr(recipe, "primary_lens", None)
+    mc = str(company_class or "")
+    lenses = [pl] + list(getattr(recipe, "lenses", None) or [])
+
+    def _row(lens, vals):
+        return {"name": (getattr(lens, "label", "") or getattr(lens, "id", "透镜"))[:40],
+                "bear": vals[0], "base": vals[1], "bull": vals[2],
+                "formula": "；".join((getattr(lens, "steps", None) or [])[:2])[:200],
+                "note": "程序按作者案例口径补入（Recipe 透镜）"}
+
+    def _caps_vals(lens):
+        c = getattr(lens, "caps", None) or {}
+        if all(isinstance(c.get(k), (int, float)) for k in ("bearCap", "baseCap", "bullCap")):
+            return (c["bearCap"], c["baseCap"], c["bullCap"])
+        return None
+
+    if mc == "C2_high_debt":
+        lens = next((l for l in lenses if l is not None and getattr(l, "id", "") == "high_debt_ev"), None)
+        has = any(isinstance(r, dict) and ("含债" in str(r.get("name", "")) or "真实PE" in str(r.get("name", "")))
+                  for r in cross)
+        if lens is not None and not has:
+            kp = getattr(lens, "kpis", None) or {}
+            eqi = kp.get("equity_if_true_pe_10_15") if isinstance(kp.get("equity_if_true_pe_10_15"), dict) else {}
+            lo, hi = eqi.get("low"), eqi.get("high")
+            if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+                vals = (lo, round((lo + hi) / 2.0, 2), hi)
+            else:
+                vals = (f"真实PE {kp.get('true_pe_total')}×", f"偿债 {kp.get('repay_years')} 年", "诊断口径")
+            cross.insert(0, _row(lens, vals))
+            notes.append("cross 补含债EV诊断行（作者万科主校验）")
+    if mc in ("C1_cycle_price", "C8_bank") and pl is not None and getattr(pl, "id", "") in ("cycle_pb", "bank_pb"):
+        first_name = str(cross[0].get("name", "")) if cross and isinstance(cross[0], dict) else ""
+        if mc == "C8_bank":
+            ok = ("PB" in first_name.upper() or "净资产" in first_name or "普通股" in first_name)
+        else:
+            ok = (getattr(recipe, "playbook_id", "") in ("CYCLE_PROFIT", "CYCLE_UNIT")
+                  or not ("PE" in first_name.upper() and "PB" not in first_name.upper() and "含债" not in first_name))
+        if not ok:
+            cross.insert(0, _row(pl, _caps_vals(pl) or ("—", "—", "—")))
+            notes.append(f"cross 首行补主透镜 {getattr(pl, 'id', '')}")
+    return notes
 
 
 def _ensure_insufficient_structure(data: dict, raw_data: dict) -> None:
@@ -349,6 +412,16 @@ def apply_peer_fields(data: dict, peer_data: list[dict], raw_data: dict) -> list
         if old != (names, pes, pbs):
             p["names"], p["pe"], p["pb"] = names, pes, pbs
             notes.append(f"peers 实取对齐: {len(names)} 家（本股+{len(names)-1}同业）")
+        # 2027-01-01：同业 PE/PB 中位数写成数值字段（单一口径 compute_peer_medians），LLM 文本里的中位数不再作数据源
+        try:
+            from .data_profile import compute_peer_medians
+            pm = compute_peer_medians(peer_data or [], exclude_name=self_name)
+            if pm.get("pe") is not None:
+                p["peMedian"] = pm["pe"]
+                p["pbMedian"] = pm.get("pb")
+                p["peerCount"] = pm.get("n")
+        except Exception as _pme:  # noqa: BLE001
+            logger.debug(f"同业中位数计算失败: {_pme}")
     except Exception as e:  # noqa: BLE001
         logger.debug(f"同业字段对齐异常: {e}")
     return notes
@@ -831,13 +904,14 @@ class ValuationEngine:
                 logger.debug(f"[{code}] 证据后 Playbook 重选失败: {_rse}")
 
         # C1 周期价格型：程序化 PB 锚（历史估值分位 + 10年利润中枢），减少 LLM 情景漂移
+        # 2027-01-01：旧锚只在 Recipe 构建失败时才写指令/写 caps（Recipe caps 是唯一权威，
+        # 双写会覆盖 Recipe 口径或破坏 insufficient 占位结构）
         cycle_anchors = {}
         if company_class == "C1_cycle_price":
             try:
-                from .anchors import compute_cycle_pb_anchors, format_cycle_anchor_directive
+                from .anchors import compute_cycle_pb_anchors
                 cycle_anchors = compute_cycle_pb_anchors(raw_data)
                 if cycle_anchors:
-                    method_directives = (method_directives or "") + format_cycle_anchor_directive(cycle_anchors)
                     logger.info(f"[{code}] 程序化周期PB锚: PB {cycle_anchors['pb']['bear']}/"
                                 f"{cycle_anchors['pb']['base']}/{cycle_anchors['pb']['bull']} "
                                 f"(周期位置 {cycle_anchors['cycle_position']})")
@@ -866,18 +940,16 @@ class ValuationEngine:
                     else:
                         logger.info(f"[{code}] 终局反推（寒武纪式）：不设 PE 上限，bull=空间×份额×净利率×PE 概率折回（靠猜）")
                 elif classification.get("capital_intensive"):
-                    from .anchors import compute_heavy_asset_pb_anchors, format_heavy_asset_pb_directive
+                    from .anchors import compute_heavy_asset_pb_anchors
                     heavy_asset_anchors = compute_heavy_asset_pb_anchors(raw_data)
                     if heavy_asset_anchors:
-                        method_directives = (method_directives or "") + format_heavy_asset_pb_directive(heavy_asset_anchors)
                         logger.info(f"[{code}] 资本密集型重资产PB锚: PB {heavy_asset_anchors['pb']['bear']}/"
                                     f"{heavy_asset_anchors['pb']['base']}/{heavy_asset_anchors['pb']['bull']} "
                                     f"caps {heavy_asset_anchors['bearCap']}/{heavy_asset_anchors['baseCap']}/{heavy_asset_anchors['bullCap']}")
                 else:
-                    from .anchors import compute_growth_anchors, format_growth_anchor_directive
+                    from .anchors import compute_growth_anchors
                     growth_anchors = compute_growth_anchors(raw_data, peer_data=peer_data)
                     if growth_anchors:
-                        method_directives = (method_directives or "") + format_growth_anchor_directive(growth_anchors)
                         logger.info(f"[{code}] 程序化成长锚: cap {growth_anchors['bearCap']}/"
                                     f"{growth_anchors['baseCap']}/{growth_anchors['bullCap']} "
                                     f"(收入增速封顶 {growth_anchors['revenue_growth_capped']}%)")
@@ -904,6 +976,20 @@ class ValuationEngine:
         except Exception as _re:  # noqa: BLE001
             logger.debug(f"[{code}] Recipe 构建失败（降级旧流程）: {_re}")
             _recipe = None
+        if _recipe is None:
+            # 旧流程兜底：Recipe 不可用时才把旧锚指令交给 LLM
+            try:
+                if cycle_anchors:
+                    from .anchors import format_cycle_anchor_directive
+                    method_directives = (method_directives or "") + format_cycle_anchor_directive(cycle_anchors)
+                if heavy_asset_anchors:
+                    from .anchors import format_heavy_asset_pb_directive
+                    method_directives = (method_directives or "") + format_heavy_asset_pb_directive(heavy_asset_anchors)
+                if growth_anchors:
+                    from .anchors import format_growth_anchor_directive
+                    method_directives = (method_directives or "") + format_growth_anchor_directive(growth_anchors)
+            except Exception as _de:  # noqa: BLE001
+                logger.debug(f"[{code}] 旧锚指令拼接失败: {_de}")
 
         # 非终局股：把联网搜索补充放进 web_context（终局股已由情景法指令携带，避免重复）
         _is_terminal = (company_class == "C7_growth_endgame" and bool(classification.get("terminal_growth")))
@@ -958,6 +1044,18 @@ class ValuationEngine:
             # 分部加总与 total 精确一致本质是要求模型做算术，必然出错；
             # 修复轮只是让它再算一遍，属纯返工。程序算准则一次通过。
             if valuation_data is not None:
+                # 2027-01-01 身份字段程序保证：name/shares/market/symbol 以底座为准（LLM 抄错股本会让全部股价换算失真）
+                try:
+                    _q0 = (raw_data or {}).get("quote") or {}
+                    _sh0 = _q0.get("total_shares")
+                    if isinstance(_sh0, (int, float)) and _sh0 > 0:
+                        valuation_data["shares"] = _sh0
+                    if raw_data.get("name"):
+                        valuation_data["name"] = raw_data["name"]
+                    valuation_data["market"] = market_of(code)
+                    valuation_data["symbol"] = valuation_data["market"] + code
+                except Exception as _ie:  # noqa: BLE001
+                    logger.debug(f"[{code}] 身份字段回填失败: {_ie}")
                 if _recipe is not None and not _recipe.actionable_buy and not _recipe.scenario_caps:
                     try:
                         _ensure_insufficient_structure(valuation_data, raw_data)
@@ -966,30 +1064,40 @@ class ValuationEngine:
                 if classification.get("terminal_growth"):
                     # 标记终局反推模式：validator 豁免成长锚 PE 上限与利润锚失效的 PB 下沿，状态固定 reference_only
                     valuation_data["valuationMode"] = "terminal_growth"
-                if cycle_anchors:
-                    try:
-                        from .anchors import apply_cycle_pb_anchors
-                        _anotes = apply_cycle_pb_anchors(valuation_data, cycle_anchors)
-                        if _anotes:
-                            logger.info(f"[{code}] 周期锚校准: {_anotes[0]}")
-                    except Exception as e:  # noqa: BLE001
-                        logger.debug(f"[{code}] 周期锚写入失败: {e}")
-                if growth_anchors:
-                    try:
-                        from .anchors import apply_growth_anchors
-                        _gnotes = apply_growth_anchors(valuation_data, growth_anchors)
-                        if _gnotes:
-                            logger.info(f"[{code}] 成长锚校准: {_gnotes[0]}")
-                    except Exception as e:  # noqa: BLE001
-                        logger.debug(f"[{code}] 成长锚写入失败: {e}")
-                if heavy_asset_anchors:
-                    try:
-                        from .anchors import apply_cycle_pb_anchors
-                        _hnotes = apply_cycle_pb_anchors(valuation_data, heavy_asset_anchors, label="重资产")
-                        if _hnotes:
-                            logger.info(f"[{code}] 重资产PB锚校准: {_hnotes[0]}")
-                    except Exception as e:  # noqa: BLE001
-                        logger.debug(f"[{code}] 重资产PB锚写入失败: {e}")
+                if _recipe is not None:
+                    # 状态单一源：LLM 自写的 valuationStatus/playbook/actionableBuy 一律以 Recipe 为准
+                    valuation_data["valuationStatus"] = _recipe.status
+                    valuation_data["actionableBuy"] = bool(_recipe.actionable_buy)
+                    valuation_data["playbook"] = _recipe.playbook_id
+                    lv_r = valuation_data.get("levels") if isinstance(valuation_data.get("levels"), dict) else None
+                    if lv_r is not None and _recipe.actionable_buy and isinstance(lv_r.get("actionable"), bool):
+                        lv_r.pop("actionable", None)
+                if _recipe is None and (cycle_anchors or growth_anchors or heavy_asset_anchors):
+                    # 旧锚写入：仅 Recipe 不可用时（Recipe caps 是唯一权威，避免双写/破坏占位结构）
+                    if cycle_anchors:
+                        try:
+                            from .anchors import apply_cycle_pb_anchors
+                            _anotes = apply_cycle_pb_anchors(valuation_data, cycle_anchors)
+                            if _anotes:
+                                logger.info(f"[{code}] 周期锚校准: {_anotes[0]}")
+                        except Exception as e:  # noqa: BLE001
+                            logger.debug(f"[{code}] 周期锚写入失败: {e}")
+                    if growth_anchors:
+                        try:
+                            from .anchors import apply_growth_anchors
+                            _gnotes = apply_growth_anchors(valuation_data, growth_anchors)
+                            if _gnotes:
+                                logger.info(f"[{code}] 成长锚校准: {_gnotes[0]}")
+                        except Exception as e:  # noqa: BLE001
+                            logger.debug(f"[{code}] 成长锚写入失败: {e}")
+                    if heavy_asset_anchors:
+                        try:
+                            from .anchors import apply_cycle_pb_anchors
+                            _hnotes = apply_cycle_pb_anchors(valuation_data, heavy_asset_anchors, label="重资产")
+                            if _hnotes:
+                                logger.info(f"[{code}] 重资产PB锚校准: {_hnotes[0]}")
+                        except Exception as e:  # noqa: BLE001
+                            logger.debug(f"[{code}] 重资产PB锚写入失败: {e}")
                 _recipe_caps_applied = False
                 if _recipe is not None and _recipe.scenario_caps:
                     try:
@@ -1034,8 +1142,16 @@ class ValuationEngine:
                     valuation_data["levels"] = lv_na
                     valuation_data["buyLine"] = bl_na
                     valuation_data["actionableBuy"] = False
-                _preserve_caps = bool(cycle_anchors or growth_anchors or heavy_asset_anchors or _recipe_caps_applied or _pf_applied
-                                      or (_recipe is not None and not _recipe.actionable_buy))
+                if _recipe is not None and _recipe.scenario_caps:
+                    try:
+                        _lx = ensure_lens_cross_rows(valuation_data, _recipe, company_class)
+                        if _lx:
+                            logger.info(f"[{code}] 透镜行补全: {'; '.join(_lx[:2])}")
+                    except Exception as e:  # noqa: BLE001
+                        logger.debug(f"[{code}] 透镜行补全失败: {e}")
+                _preserve_caps = bool(_recipe_caps_applied or _pf_applied
+                                      or (_recipe is not None and not _recipe.actionable_buy)
+                                      or (_recipe is None and bool(cycle_anchors or growth_anchors or heavy_asset_anchors)))
                 _autofix = self._prevalidate_fix(valuation_data, code, preserve_caps=_preserve_caps)
                 if _autofix:
                     logger.info(f"[{code}] 预校正: " + "; ".join(_autofix[:3]))
@@ -1074,7 +1190,9 @@ class ValuationEngine:
         if valuation_data is not None and not result.ok:
             try:
                 from .fix_consistency import fix as _fix_consistency
-                changed, fixlog = _fix_consistency(valuation_data, company_class)
+                changed, fixlog = _fix_consistency(
+                    valuation_data, company_class,
+                    buy_discount=(_recipe.buy_discount if _recipe is not None else None))
                 if changed:
                     logger.info(f"[{code}] 确定性矫正: {'; '.join(fixlog[:4])}")
                     validator = Validator(method_class=company_class or None)

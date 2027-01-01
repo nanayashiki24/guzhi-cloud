@@ -95,28 +95,21 @@ def compute_cycle_pb_anchors(raw_data: dict) -> dict:
 
         # 2026-12-29 作者案例（牧原 2023）：周期亏损股不能只按破净 PB 拍“几毛/几块清算价”，
         # 作者用中周期盈利×周期 PE（10PE）估值。TTM 亏损时若最近 4 个完整年度中至少 2 年盈利，
-        # 用正盈利年份均值作为“中周期正常化盈利”，按 8/10/12 倍周期 PE 给出正常化盈利锚，
-        # 与 PB 破净锚取较高值（上限 3×PB，符合利润锚失效校验）。搜索到的出栏/成本/价格数量表
-        # 仍用于 cross 验证与敏感性，不直接替换此确定性锚。
+        # 用正盈利年份均值作为“中周期正常化盈利”，按 8/10/12 倍周期 PE 给出正常化盈利锚。
+        # 2027-01-01：该锚独立返回（profit_anchor），不再覆盖 PB caps——PB 锚保持纯 PB 口径
+        # （历史分位 / 亏损破净），两者的逐档取高放在 recipes._cycle_recipe（CYCLE_PB）里完成并注明。
         if loss_floor:
             recent_pos = [x for x in annual_nps[:4] if x is not None and x > 0]
             if len(recent_pos) >= 2:
                 norm_np = round(statistics.mean(recent_pos), 2)
-                np_bear, np_base, np_bull = (round(norm_np * m, 2) for m in (8.0, 10.0, 12.0))
-                cap3 = round(equity * 3.0, 2)
-                new_bear = min(max(bear_cap, np_bear), cap3)
-                new_base = min(max(base_cap, np_base), cap3)
-                new_bull = min(max(bull_cap, np_bull), cap3)
-                if new_bear < new_base < new_bull:
-                    bear_cap, base_cap, bull_cap = new_bear, new_base, new_bull
-                    bear_pb, base_pb, bull_pb = (round(c / equity, 2)
-                                                 for c in (bear_cap, base_cap, bull_cap))
-                    profit_anchor = {
-                        "normalized_net_profit": norm_np,
-                        "pe": {"bear": 8.0, "base": 10.0, "bull": 12.0},
-                        "bearCap": np_bear, "baseCap": np_base, "bullCap": np_bull,
-                        "method": "最近4个完整年度正盈利均值×8/10/12倍周期PE（作者牧原/天齐10PE口径）",
-                    }
+                profit_anchor = {
+                    "normalized_net_profit": norm_np,
+                    "pe": {"bear": 8.0, "base": 10.0, "bull": 12.0},
+                    "bearCap": round(norm_np * 8.0, 2), "baseCap": round(norm_np * 10.0, 2),
+                    "bullCap": round(norm_np * 12.0, 2),
+                    "method": "最近4个完整年度正盈利均值×8/10/12倍周期PE（作者牧原/天齐10PE口径）",
+                    "note": "独立锚：PB caps 保持破净口径；CYCLE_PB Recipe 对两者逐档取高",
+                }
 
         return {
             "company_class": "C1_cycle_price",
@@ -166,10 +159,10 @@ def _cycle_loss_note(a: dict) -> str:
     if a.get("loss_floor"):
         pa = a.get("profit_anchor") or {}
         if pa.get("normalized_net_profit"):
-            return ("\n- 本股 TTM 亏损：采用 PB 破净锚与中周期正常化盈利锚取较高值（"
+            return ("\n- 本股 TTM 亏损：PB 锚已按破净/危机口径（base≤1.0×PB）给出；另列中周期正常化盈利锚："
                     f"最近4年正盈利均值 {pa['normalized_net_profit']} 亿×8/10/12倍周期PE="
-                    f"{pa['bearCap']}/{pa['baseCap']}/{pa['bullCap']} 亿），"
-                    "不得仅用破净 PB 拍出几毛/几块清算价；cross 必须用搜索得到的经营量/成本/价格数量关系表做敏感性验证。")
+                    f"{pa['bearCap']}/{pa['baseCap']}/{pa['bullCap']} 亿（作者牧原 2023 口径：周期亏损股不能只按破净 PB 拍几毛/几块清算价）。"
+                    "scenarios.cross 必须同时列出两套锚并说明取舍，且用搜索得到的经营量/成本/价格数量关系表做敏感性验证。")
         return ("\n- 本股 TTM 亏损：已按破净/危机口径覆盖历史中位 PB（base≤1.0×PB），"
                 "不得用历史高景气期的中位 PB 作为中枢。")
     return ""
@@ -215,7 +208,7 @@ def apply_cycle_pb_anchors(data: dict, anchors: dict, label: str = "周期") -> 
         for k, v in new_caps.items():
             sc[k] = v
         _pos = f"；周期位置={anchors.get('cycle_position')}" if anchors.get("cycle_position") else ""
-        _pa = "；含中周期正常化盈利锚" if anchors.get("profit_anchor") else ""
+        _pa = "；另列中周期正常化盈利锚（独立，见 profit_anchor）" if anchors.get("profit_anchor") else ""
         sc["anchor_note"] = (f"{tag}：{anchors.get('period')}；"
                              f"PB bear/base/bull={anchors['pb']['bear']}/"
                              f"{anchors['pb']['base']}/{anchors['pb']['bull']}{_pos}{_pa}")

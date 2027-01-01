@@ -77,6 +77,13 @@ def _parse_stock_js(path: Path) -> dict | None:
 
         fr = d.get("fairRange", {})
         vr = d.get("valuationRecipe") if isinstance(d.get("valuationRecipe"), dict) else {}
+        status = d.get("valuationStatus") or vr.get("status") or "reliable"
+        if status == "insufficient_anchor":
+            # 信息不足/不参与：页面里的 price~price 只是占位结构，API 不输出为估值区间/分区
+            zones, zone_of = {}, None
+            fr, mid, buy = {}, None, None
+        else:
+            mid, buy = d.get("midPoint"), levels.get("buyZone")
         recipe_compact = None
         if vr:
             recipe_compact = {
@@ -100,13 +107,13 @@ def _parse_stock_js(path: Path) -> dict | None:
             "pb": snap.get("pb"),
             "divYield": snap.get("divYield"),
             "fairRange": [fr.get("low"), fr.get("high")],
-            "midPoint": d.get("midPoint"),
-            "buyZone": levels.get("buyZone"),
+            "midPoint": mid,
+            "buyZone": buy,
             "watchLine": levels.get("watchLine"),
             "zones": zones,
             "zoneOfPrice": zone_of,
             "dataTimestamp": d.get("dataTimestamp", ""),
-            "valuationStatus": d.get("valuationStatus") or vr.get("status") or "reliable",
+            "valuationStatus": status,
             "valuationStatusReasons": d.get("valuationStatusReasons") or (vr.get("gaps") or [])[:4],
             "prRatio": (d.get("earningsPower") or {}).get("prRatio")
             if isinstance(d.get("earningsPower"), dict) else None,

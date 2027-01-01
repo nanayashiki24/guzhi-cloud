@@ -59,7 +59,7 @@
 
 说明：
 - `price` / `marketCap` / `peTTM` / `pb` 是估值时点快照（非实时行情）；实时行情请自行拉取。
-- `zoneOfPrice` 是按快照价落入的档位；按实时价判断时用 `zones` 自行比较。
+- `zoneOfPrice` 是按快照价落入的档位；按实时价判断时用 `zones` 自行比较。`valuationStatus=insufficient_anchor`（信息不足/不参与）时 `zoneOfPrice/fairRange/midPoint/buyZone` 为 `null`、`zones` 为空对象；`actionableBuy=false` 的标的即使现价落在区间下沿以下也不构成买点（调用方应展示为“低于参考下沿（非买点）”而不是“击球区”）。
 - `valuationStatus` 是估值可信度状态（2026-12-28 起）：`reliable`（正常）/ `reference_only`（利润锚失效、高负债低 ROE、或成长/产能终局依赖，区间仅参考）/ `insufficient_anchor`（归母净资产≤0 等无可靠锚，区间不可用）。`reference_only`/`insufficient_anchor` 时调用方不应把区间当目标价、也不应把击球区当买入信号。
 - `prRatio` 是市赚率 PR=PE(TTM)/ROE(TTM)（语料收录口径，PR≈1 为合理，仅作交叉诊断）；`earningsPower` 字段含 `roeTTM/prRatio/note`。
 - 2026-12-31 Case-First 新增字段（向后兼容）：`playbook`（作者案例方法族，如 CYCLE_UNIT/CYCLE_PROFIT/CASH_DIVIDEND/CAPACITY_UNIT/HIGH_DEBT/CONTRACT_MFG/SOTP/EVENT_TARGET/ASSET_FLOOR/BANK_PB/INSUFFICIENT 等）、`methodFamily`、`actionableBuy`（false 时 `buyZone` 为空，区间仅参考）、`valuationRecipe`（主/辅助透镜、公式步骤、caps、gaps）、`evidenceUsed`（证据输入及来源/质量）。`valuationStatus` 现由 Recipe 统一判定；`reference_only`/`insufficient_anchor` 或 `actionableBuy=false` 时调用方不得把区间/买点当买入信号。

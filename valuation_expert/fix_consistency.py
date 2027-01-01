@@ -36,10 +36,12 @@ def load(path: Path):
     return d, raw[:start]
 
 
-def fix(d: dict, company_class: str | None = None) -> tuple[bool, list[str]]:
+def fix(d: dict, company_class: str | None = None,
+        buy_discount: float | None = None) -> tuple[bool, list[str]]:
     """原地修复，返回 (是否修改, 修了什么)。
 
-    company_class 用于判断是否高不确定性分类（作者买点折扣 0.7 / 其余 0.9）；
+    buy_discount 为作者买点折扣（默认 0.7，与 Recipe/playbook 注册表单一口径；
+    company_class 仅保留兼容签名）；
     batch_runner 以 fix(valuation_data, company_class) 调用，不传时按 0.9 处理。
     """
     changed = []
@@ -76,7 +78,7 @@ def fix(d: dict, company_class: str | None = None) -> tuple[bool, list[str]]:
     if buy_zone is None or watch is None:
         return bool(changed), changed
 
-    # 作者买点体系：midPoint/watchLine=baseCap/股本；buyZone=mid×0.7/0.9（不低于fairLow）
+    # 作者买点体系：midPoint/watchLine=baseCap/股本；buyZone=mid×0.7（不低于fairLow）
     base_cap = num(sc.get("baseCap"))
     use_author = (isinstance(base_cap, (int, float)) and base_cap > 0
                   and isinstance(shares, (int, float)) and shares > 0)
@@ -84,11 +86,8 @@ def fix(d: dict, company_class: str | None = None) -> tuple[bool, list[str]]:
         base_px = round(base_cap / shares, 2)
         if lo - 0.01 <= base_px <= hi + 0.01:
             mid = min(max(base_px, lo), hi)
-            high_unc = str(company_class or "") in {
-                "C1_cycle_price", "C2_high_debt", "C3_capacity_driven",
-                "C5_event_catalyst", "C7_growth_endgame",
-            }
-            disc = 0.7 if high_unc else 0.9
+            # 作者案例口径统一 0.7（北汽目标低端×0.7、赛力斯 0.68–0.7）；0.9 来自语录，不作准则
+            disc = float(buy_discount) if buy_discount else 0.7
             buy_zone = min(max(round(mid * disc, 2), lo), mid)
             watch = mid
             if mid != num(levels.get("midPoint")) or buy_zone != num(levels.get("buyZone"))                     or watch != num(levels.get("watchLine")):

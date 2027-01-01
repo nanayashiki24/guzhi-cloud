@@ -203,9 +203,25 @@ def test_cycle_loss_normalized_profit_anchor():
     assert a["loss_floor"] is True and a.get("profit_anchor")
     pa = a["profit_anchor"]
     assert abs(pa["normalized_net_profit"] - 155.45) < 0.1
-    assert a["baseCap"] == pa["baseCap"] and a["baseCap"] > 775.18   # 高于 1×PB 清算价
+    # 2027-01-01：PB 锚保持纯 PB 破净口径（base ≤ 1.0×净资产），正常化盈利锚独立返回，不再互相覆盖
+    assert a["pb"]["base"] <= 1.0
+    assert abs(a["baseCap"] - a["pb"]["base"] * 775.18) < 0.5
+    assert abs(pa["baseCap"] - pa["normalized_net_profit"] * 10.0) < 0.1 and pa["baseCap"] > a["baseCap"]
     assert abs(a["fairMid"] - a["baseCap"] / 57.73) < 0.05
-    assert a["pb"]["base"] <= 3.0
+    # Recipe 层（CYCLE_PB）：两锚逐档取高，且诚实注明
+    from valuation_expert.recipes import build_recipe
+    from valuation_expert.data_profile import build_profile
+    prof = build_profile({"code": "002714", "name": "牧原股份", "finance": raw["finance"],
+                          "quote": {"price": 40.0, "total_shares": 57.73, "market_cap": 2309.2},
+                          "valuation_history": vh})
+    raw_full = dict(raw, code="002714", name="牧原股份", quote={"price": 40.0, "total_shares": 57.73, "market_cap": 2309.2})
+    rec = build_recipe(prof, "CYCLE_PB", raw_data=raw_full, classification={"company_class": "C1_cycle_price"})
+    assert rec.status == "reference_only" and not rec.actionable_buy
+    assert abs(rec.scenario_caps["baseCap"] - max(a["baseCap"], pa["baseCap"])) < 0.01
+    assert "逐档取高" in rec.scenario_caps["anchor_note"] and "逐档取高" in rec.primary_lens.label
+    # PB 透镜仍是纯 PB 口径
+    pb_lens = next(l for l in rec.lenses if l.id == "cycle_pb")
+    assert abs(pb_lens.caps["baseCap"] - a["baseCap"]) < 0.01
     # 无正盈利年份（新五丰类）仍回退 PB 破净锚
     raw2 = {"valuation_history": vh, "finance": {"balance": [{"parent_equity": 8.36}],
             "ttm": {"net_profit": -21.68}, "annual": [{"net_profit": x} for x in (-8.76, 0.39, -12.03, -0.78, 2.83, 0.63, 1.97)]},

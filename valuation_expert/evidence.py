@@ -40,13 +40,13 @@ _TAG_RE = re.compile(r"<[^>]{1,300}>")
 # 各 Playbook 的定向问题（field, 问题, priority, derive_formula, unit, allow_proxy）
 _PB_QUESTIONS: dict[str, list[tuple[str, str, str, str, str, bool]]] = {
     "CYCLE_UNIT": [
-        ("op.volume", "近1-2年产量/销量/出栏量/运输量（万头/万吨/万TEU等）及同比", "critical", "", "万头/万吨", False),
-        ("op.unit_price", "当前售价与近5年价格区间/中周期均价", "critical", "", "元/公斤", False),
-        ("op.unit_cost", "单位成本/完全成本（元/公斤等）", "critical", "", "元/公斤", False),
-        ("op.head_value", "头均市值/单吨利润/单箱收入与成本（如有）", "normal", "单箱收入−单箱成本", "元/头", True),
+        ("op.volume", "近1-2年产量/销量/出栏量/运输量（生猪=万头；资源/化工=万吨；航运=万TEU）及同比", "critical", "", "万头/万吨", False),
+        ("op.unit_price", "当前售价与近5年价格区间/中周期均价（生猪=元/公斤；化工/资源=元/吨）", "critical", "", "元/公斤", False),
+        ("op.unit_cost", "单位成本/完全成本（生猪=元/公斤；化工/资源=元/吨）", "critical", "", "元/公斤", False),
+        ("op.head_value", "头均市值/头均利润/单吨利润/单箱收入与成本（如有）", "normal", "单箱收入−单箱成本", "元/头", True),
     ],
     "CYCLE_PROFIT": [
-        ("op.volume", "近1-2年产量/销量/出栏量（万头等）及同比", "critical", "", "万头", False),
+        ("op.volume", "近1-2年产量/销量/出栏量（生猪=万头）及同比", "critical", "", "万头", False),
         ("op.unit_price", "当前售价与近5年价格区间/中周期均价（注明来源）", "critical", "", "元/公斤", True),
         ("op.unit_cost", "完全成本/单位成本（元/公斤）", "critical", "", "元/公斤", False),
         ("op.head_value", "头均市值/头均利润/单吨利润（如有）", "normal", "均价−完全成本", "元/头", True),
@@ -63,10 +63,11 @@ _PB_QUESTIONS: dict[str, list[tuple[str, str, str, str, str, bool]]] = {
         ("op.dividend_yield", "当前股息率及历史分红连续性", "normal", "年度每股分红÷股价", "%", True),
     ],
     "CAPACITY_UNIT": [
-        ("op.capacity", "现有产能/算力规模(P)/机柜/产线及在建产能/投产时点", "critical", "", "GW/万P", False),
-        ("op.utilization", "产能利用率/利用率假设或实际出租率", "critical", "", "%", True),
-        ("op.unit_price", "产品单价/单P价格/单P收入（可由分部收入÷P数推算）", "critical", "分部收入÷P数", "元/Wh或万元/P", True),
-        ("op.unit_profit", "单P利润/单位毛利（可由分部净利÷P数推算）", "critical", "分部净利÷P数", "万元/P/年", True),
+        ("op.capacity", "现有自有产能/算力规模（注明自有 vs 转租/合作，单位 P/万P/GW/万吨/万台）及在建产能/投产时点；不要用投资金额代替产能", "critical", "", "万P/GW", False),
+        ("op.utilization", "产能利用率/算力出租率/GPU利用率（%）", "critical", "", "%", True),
+        ("op.unit_price", "产品单价/单P价格/单P收入（可由分部收入÷P数推算；注明收入确认是总额法还是净额法）", "critical", "分部收入÷P数", "元/Wh或万元/P", True),
+        ("op.unit_profit", "单位年化净利润（如 万元/P/年、元/Wh、元/头）；可用分部净利润÷P数推算并写算式；注明是纯租赁还是含经销", "critical", "分部净利÷P数", "万元/P/年", True),
+        ("op.net_margin", "该业务/公司净利率（%）", "normal", "", "%", True),
         ("op.orders", "在手订单/客户/扩产后产量", "normal", "", "", False),
     ],
     "HIGH_DEBT": [
@@ -75,12 +76,20 @@ _PB_QUESTIONS: dict[str, list[tuple[str, str, str, str, str, bool]]] = {
         ("op.contract_liab", "合同负债金额与构成", "normal", "", "亿元", False),
         ("op.ocf", "经营现金流/自由现金流", "normal", "", "亿元", False),
     ],
+    "CONTRACT_MFG": [
+        ("op.contract_share", "代工/组装/EMS/ODM 业务占收入比例（%）与大客户集中度", "normal", "", "%", True),
+        ("op.orders", "大客户订单/产能利用率/新业务进展", "normal", "", "", False),
+    ],
+    "INSUFFICIENT": [
+        ("op.business_description", "公司主营产品、业务构成、近2年营收与归母净利（说明亏损原因）", "normal", "", "亿元", True),
+        ("op.catalyst", "近6个月公告/重组/订单/新品催化及其证伪信号", "normal", "", "", False),
+    ],
     "EVENT_TARGET": [
         ("op.event_progress", "重组/中标/新品事件公告日期、金额、实施进度", "critical", "", "", False),
         ("op.event_target", "事件满兑现销量/定价/利润目标与证伪信号", "critical", "", "", True),
     ],
     "SOTP": [
-        ("op.segment_profit", "各分部收入、毛利率、分部净利润/资产", "critical", "", "亿元", False),
+        ("op.segment_profit", "各分部净利润（逐个分部列出：分部名+净利润亿元+期间），并给出分部净利润合计；没有分部净利时写各分部营业利润并注明", "critical", "", "亿元", False),
         ("op.segment_growth", "各分部增速/在手订单/客户", "normal", "", "%", False),
         ("op.segment_asset", "各分部资产、资本占用、分部间抵销", "normal", "", "亿元", False),
     ],
@@ -90,10 +99,20 @@ _PB_QUESTIONS: dict[str, list[tuple[str, str, str, str, str, bool]]] = {
         ("op.market_share", "行业TAM/渗透率/公司市场份额", "normal", "", "%", True),
         ("op.orders", "新签订单/大客户/产能进度", "normal", "", "", False),
     ],
+    "GROWTH_VOLUME": [
+        ("op.total_units", "下游行业年总销量/总需求（如汽车年销量，单位万辆）及同比", "critical", "", "万辆", False),
+        ("op.penetration", "目标产品渗透率（%）及未来2-3年公开预测", "critical", "", "%", True),
+        ("op.share", "公司市场份额（%）", "critical", "", "%", True),
+        ("op.unit_value", "单车/单机/单套价值量（元/辆 等，单车电池价值等）", "critical", "", "元/辆", True),
+        ("op.net_margin", "稳态净利率（%）及依据", "critical", "", "%", True),
+    ],
     "GROWTH_TERMINAL": [
-        ("op.tam", "行业总需求/TAM、渗透率、公司市场份额", "critical", "TAM×份额", "亿元", True),
-        ("op.volume", "产能/出货量/订单及同比", "critical", "", "", False),
-        ("op.unit_price", "单价/ASP/单位成本/毛利率/净利率", "critical", "", "", False),
+        ("op.profit_bear", "悲观情景归母净利润（亿元）：基于公开研报/行业测算的未来1-2年利润下限，写明假设与来源", "critical", "", "亿元", True),
+        ("op.profit_base", "中性情景归母净利润（亿元）：公开一致预期或可验证的经营推算，写明假设与来源", "critical", "", "亿元", True),
+        ("op.profit_bull", "乐观情景归母净利润（亿元）：供需缺口/份额/产能满载推算，写明假设与来源", "critical", "", "亿元", True),
+        ("op.tam", "行业总需求/TAM、渗透率、公司市场份额", "normal", "TAM×份额", "亿元", True),
+        ("op.volume", "产能/出货量/订单及同比", "normal", "", "", False),
+        ("op.unit_price", "单价/ASP/单位成本/毛利率/净利率", "normal", "", "", False),
         ("op.shortage", "供需缺口/缺货量/国产替代空间", "normal", "", "", True),
         ("op.catalyst", "近6个月公告/订单/政策/新品催化", "normal", "", "", False),
     ],
@@ -166,7 +185,7 @@ class SearchPlan:
         return [q.field for q in self.questions if q.priority == "critical"]
 
 
-EVIDENCE_SCHEMA_VERSION = 4
+EVIDENCE_SCHEMA_VERSION = 5
 
 
 @dataclass
@@ -204,6 +223,7 @@ class EvidenceBundle:
     elapsed_s: float = 0.0
     cached: bool = False
     query: str = ""
+    corrupted: bool = False
 
     def has(self, field_id: str) -> bool:
         return any(it.field == field_id for it in self.items)
@@ -212,18 +232,117 @@ class EvidenceBundle:
         return [dataclasses.asdict(it) for it in self.items]
 
 
+_SPLICE_ARTIFACT_RE = re.compile(r"turn\d+[a-z]+\d+\\?\"\s*\}/>")
+_DESPLICE_WIN = 20
+
+
+def _desplice_line(line: str, max_rounds: int = 3) -> str:
+    """修复单行内的“流式分片重叠”：X + B + B + Z → X + B + Z（去掉重复段）。
+
+    上游 research 模型偶发把半句话重新从头拼接（数字/单位错位），这里只删除完全重复的
+    ≥20 字符片段，不改动任何原始数字。
+    """
+    cur = line
+    for _ in range(max_rounds):
+        n = len(cur)
+        found = None
+        for i in range(0, max(1, n - _DESPLICE_WIN)):
+            seg = cur[i:i + _DESPLICE_WIN]
+            if len(set(seg)) < 8:  # 低熵重复（aaaa/。。。。）不是拼接残留，不处理
+                continue
+            j = cur.find(seg, i + _DESPLICE_WIN)
+            if j >= 0:
+                k = _DESPLICE_WIN
+                while j + k < n and cur[i + k] == cur[j + k]:
+                    k += 1
+                found = (j, k)
+                break
+        if not found:
+            break
+        j, k = found
+        cur = cur[:j] + cur[j + k:]
+    return cur
+
+
+_LABEL_PREFIX_RE = re.compile(r"^\s*[-*•\d.)）、]+\s*(?:[\[【]([^\]】]{1,40})[\]】]|(op\.[a-z_0-9]+)\s*[:：]?)\s*")
+
+
+def _split_label(line: str) -> tuple[str, str]:
+    """拆成（字段标签, 正文）：去编号后以 [xxx]/【xxx】/op.xxx: 开头的部分为标签。"""
+    m = _LABEL_PREFIX_RE.match(line)
+    if not m:
+        return "", line.strip()
+    return (m.group(1) or m.group(2) or "").strip(), line[m.end():].strip()
+
+
+def _same_entry(a: str, b: str) -> bool:
+    """两行是否为“同一条目的两次输出”：同标签且正文一方是另一方的前缀，或正文前 24 字相同。"""
+    la, ca = _split_label(a)
+    lb, cb = _split_label(b)
+    if la != lb:
+        return False
+    if min(len(ca), len(cb)) < 12:
+        return False
+    return ca.startswith(cb) or cb.startswith(ca) or ca[:24] == cb[:24]
+
+
+def _detect_text_corruption(raw: str) -> tuple[bool, str]:
+    """检测上游返回的严重串行/重叠损坏：超过 25% 的行需要去重或反拼接，或存在明显残留标记。"""
+    lines = [l.strip() for l in str(raw or "").splitlines() if l.strip()]
+    if len(lines) < 4:
+        return False, ""
+    bad = 0
+    kept: list[str] = []
+    examples: list[str] = []
+    for l in lines:
+        kind = ""
+        if _SPLICE_ARTIFACT_RE.search(l) or _desplice_line(l) != l:
+            bad += 1
+            kind = "拼接"
+        elif any(_same_entry(l, prev) for prev in kept):
+            bad += 1
+            kind = "重复"
+        else:
+            kept.append(l)
+            continue
+        if len(examples) < 2:
+            examples.append(f"{kind}:{l[:40]}")
+    ratio = bad / len(lines)
+    note = f"重复/重叠行占比 {ratio:.0%}" + (("（" + "；".join(examples) + "）") if examples and ratio > 0.25 else "")
+    return (ratio > 0.25), note
+
+
 def clean_research_text(text: str, max_chars: int = 1800) -> str:
-    """去除 research 模型输出中的 UI 标签/重复行，保留带日期来源的纯文本要点。"""
-    t = _TAG_RE.sub("", str(text or ""))
+    """去除 research 模型输出中的 UI 标签/重复行/拼接残留，保留带日期来源的纯文本要点。
+
+    - 同一编号/同一前缀的多行只保留最完整的一条（上游流式分片重叠导致）
+    - 单行内部的重复片段反拼接（_desplice_line）
+    """
+    t = _SPLICE_ARTIFACT_RE.sub("", _TAG_RE.sub("", str(text or "")))
     t = t.replace("\r\n", "\n").replace("\r", "\n")
-    lines, seen = [], set()
+    lines: list[str] = []
+    seen: set[str] = set()
     for raw in t.split("\n"):
         line = re.sub(r"[ \t]+", " ", raw).strip()
         if not line:
             continue
-        if line in seen:
+        line = _desplice_line(line).strip()
+        if not line or line in seen:
             continue
-        if lines and (line in lines[-1] or lines[-1] in line) and abs(len(line) - len(lines[-1])) < 8:
+        dup_idx = None
+        for i, prev in enumerate(lines):
+            if prev == line or _same_entry(prev, line):
+                dup_idx = i
+                break
+            if len(prev) >= 16 and len(line) >= 16 and (prev[-16:] == line[:16] or line[-16:] == prev[:16]):
+                dup_idx = i
+                break
+        if dup_idx is not None:
+            # 同一条目的两次输出：保留更长（更完整）的那条
+            if len(line) > len(lines[dup_idx]):
+                seen.discard(lines[dup_idx])
+                lines[dup_idx] = line
+                seen.add(line)
             continue
         seen.add(line)
         lines.append(line)
@@ -334,11 +453,107 @@ def build_evidence_plan(profile, classification: Optional[dict] = None,
 # ---------------------------------------------------------------------------
 _UNIT_PATTERN = (
     r"(万元/P/年|万元/P/半年|万元/P/月|万元/P|元/P/年|元/P/半年|元/P/月|元/P|"
-    r"元/公斤|元/头|元/吨|元/Wh|元/辆|万元/辆|"
-    r"亿元|万元|万P|GW|GWh|万头|万TEU|万辆|亿|万|"
-    r"P|辆|吨|倍|元|%|家|个|台)"
+    r"元/公斤|元/kg|元/头|元/吨|元/Wh|元/kWh|元/辆|万元/辆|万元/头|元/台|万元/台|元/套|万元/套|元/箱|元/TEU|"
+    r"元/平方米|元/平米|元/平|"
+    r"万平方米|万TEU|万辆|万台|万套|万吨|万头|万P|千P|"
+    r"GWh|MWh|GW|亿元|万元|亿|万|P|辆|台|套|箱|吨|倍|元|%|家|个)"
 )
-_PERCENT_FIELDS = {"op.net_margin", "op.utilization", "op.penetration", "op.share", "op.yield_10y"}
+_PERCENT_FIELDS = {"op.net_margin", "op.utilization", "op.penetration", "op.share", "op.yield_10y",
+                   "op.npl_ratio", "op.provision_coverage", "op.nim", "op.capital_adequacy",
+                   "op.payout_ratio", "op.dividend_yield", "op.segment_growth", "op.contract_share",
+                   "op.market_share"}
+_MONEY_FIELDS = {"op.debt_structure", "op.restricted_cash", "op.contract_liab", "op.ocf", "op.tam",
+                 "op.event_target", "op.profit_bear", "op.profit_base", "op.profit_bull",
+                 "op.dividend_total", "op.asset_quality", "op.capex_plan", "op.segment_asset",
+                 "op.sales_trend", "op.segment_profit", "op.guidance", "op.profit_total"}
+# 纯文本字段：不需要数值，保留原文供 LLM 参考
+_TEXT_FIELDS = {"op.event_progress", "op.catalyst", "op.orders", "op.business_description",
+                "op.brand_recovery", "op.shortage", "op.unit_price_note"}
+_MISSING_MARKERS = ("未查到", "暂无公开", "未披露", "无公开数据", "无可比数据", "未公开", "暂未披露")
+
+
+def unit_ok(field: str, unit: str) -> bool:
+    """字段量纲白名单：没有合法单位的数值不得进入结构化证据。
+
+    例：op.capacity 只接受物理产能单位（P/GW/万吨/万台…），严禁把“投资 59 亿元”当成产能；
+    百分比字段必须带 %；单价/成本必须带“元/单位”；头均价值必须带“元/头(吨/箱/TEU)”。
+    """
+    u = str(unit or "")
+    f = str(field or "")
+    if f in _TEXT_FIELDS:
+        return True
+    if f in _PERCENT_FIELDS:
+        return "%" in u
+    if f == "op.capacity":
+        return any(k in u for k in ("万P", "千P", "GW", "GWh", "万吨", "万台", "万套", "万平方米",
+                                    "万头", "万辆", "万TEU", "吨", "台", "套")) or u == "P"
+    if f == "op.unit_profit":
+        return any(k in u for k in ("万元/P", "元/P", "元/头", "万元/头", "元/Wh", "元/kWh", "元/吨",
+                                    "元/公斤", "元/kg", "元/辆", "元/台", "元/套"))
+    if f in ("op.unit_price", "op.unit_cost", "op.unit_value"):
+        return any(k in u for k in ("元/公斤", "元/kg", "元/吨", "元/Wh", "元/kWh", "元/辆", "万元/辆",
+                                    "万元/P", "元/P", "元/头", "万元/头", "元/台", "万元/台", "元/套",
+                                    "万元/套", "元/箱", "元/TEU", "元/平方米", "元/平米", "元/平"))
+    if f == "op.head_value":
+        return any(k in u for k in ("元/头", "万元/头", "元/吨", "元/箱", "元/TEU", "元/辆", "万元/辆"))
+    if f == "op.volume":
+        return any(k in u for k in ("万头", "万吨", "万TEU", "万辆", "万台", "万套", "万P", "万平方米", "GW", "GWh",
+                                    "辆", "吨", "台", "套", "箱")) or u == "P"
+    if f == "op.total_units":
+        return any(k in u for k in ("万辆", "万台", "万套", "万", "亿", "GWh", "MWh"))
+    if f in _MONEY_FIELDS:
+        return ("亿" in u) or ("万" in u)
+    if f in ("op.peer_pe",):
+        return "倍" in u
+    return bool(u)
+
+
+def _range_ok(field: str, v) -> bool:
+    """百分比字段的合理区间（避免把日期片段/其它百分数当利用率/份额）。"""
+    if v is None:
+        return False
+    f = str(field or "")
+    if f in ("op.utilization"):
+        return -0.01 <= v <= 150
+    if f in ("op.penetration", "op.share", "op.payout_ratio", "op.dividend_yield", "op.provision_coverage"):
+        return 0 <= v <= 500 if f == "op.provision_coverage" else 0 <= v <= 100
+    if f in ("op.net_margin", "op.nim", "op.npl_ratio", "op.capital_adequacy", "op.segment_growth",
+             "op.contract_share"):
+        return -100 <= v <= 100
+    return True
+
+
+_PERIOD_RES = [
+    re.compile(r"(?:19|20)\d{2}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}\s*日?"),      # 2026-12-31 / 2026年12月31日
+    re.compile(r"(?:19|20)\d{2}\s*[-—~至到]\s*(?:19|20)\d{2}\s*年?"),                 # 2022—2023
+    re.compile(r"\d{1,2}\s*[-—~至到]\s*\d{1,2}\s*[月季日周]"),                          # 1—6月 / 7-9月
+    re.compile(r"(?:19|20)\d{2}\s*(?:[Hh][12]|[Qq][1-4]|年前?[一二三四]季度|年半年报|年中报|年一季报|年三季报|年报|年度|财年)"),
+    re.compile(r"(?:19|20)\d{2}\s*年(?!\s*(?:亿|万|元|吨|头|P|台|辆|套|GW|MW|%|倍|公斤|kg|Wh|家|个))"),
+    re.compile(r"(?<![\d.])(?:19|20)\d{2}(?!\s*(?:亿|万|元|吨|头|P|台|辆|套|GW|MW|%|倍|公斤|kg|Wh|家|个|\.\d))"),
+    re.compile(r"第?[一二三四]季度|上半年|下半年|年中|年末|月初|月末|日前?"),
+    re.compile(r"(?<![\d.%])\d{1,2}\s*月(?:初|末)?(?![\d.%])"),
+]
+_UNIT_AFTER_YEAR = ("亿", "万", "元", "吨", "头", "P", "台", "辆", "套", "GW", "MW", "%", "倍", "公斤", "kg", "Wh", "家", "个")
+
+
+def _strip_periods(text: str) -> str:
+    """取数前先剥离日期/报告期/年份，避免 2026、-12、1—6月 被解析成经营数值。
+
+    剥离后替换为空格占位；年份后紧跟货币/物理单位（如“2026万辆”）时保留。
+    """
+    s = str(text or "")
+    for i, rx in enumerate(_PERIOD_RES):
+        if i in (4, 5):
+            # 年份：后面紧跟单位的不剥
+            def _repl(m, _i=i):
+                nxt = s[m.end():m.end() + 3]
+                if any(nxt.startswith(k) for k in _UNIT_AFTER_YEAR):
+                    return m.group(0)
+                return " "
+            s = rx.sub(_repl, s)
+        else:
+            s = rx.sub(" ", s)
+    return s
 
 
 def _guess_quality(line: str) -> str:
@@ -354,7 +569,7 @@ def _guess_quality(line: str) -> str:
 
 
 def _norm_num(text: str):
-    s = str(text or "").replace(",", "").replace("−", "-")
+    s = str(text or "").replace(",", "").replace("−", "-").replace("，", "")
     if not s:
         return None
     try:
@@ -366,86 +581,98 @@ def _norm_num(text: str):
 
 def _canonical_unit(unit: str) -> str:
     u = str(unit or "").strip()
-    return {"亿": "亿元", "万": "万", "元": "元", "%": "%", "倍": "倍"}.get(u, u)
+    return {"亿": "亿元", "万": "万", "元": "元", "%": "%", "倍": "倍", "元/kg": "元/公斤"}.get(u, u)
+
+
+def _normalize_value_unit(field: str, v, unit: str) -> tuple:
+    """量纲归一：P→万P、千P→万P、元/P→万元/P；/半年、/月 年化为 /年（仅 op.unit_profit）。"""
+    u = str(unit or "")
+    f = str(field or "")
+    if v is None:
+        return v, u
+    if f == "op.capacity":
+        if u == "P":
+            return round(v / 10000.0, 6), "万P"
+        if u == "千P":
+            return round(v / 10.0, 6), "万P"
+        return v, u
+    if f == "op.unit_profit":
+        per_year = 1.0
+        if "/半年" in u:
+            per_year = 2.0
+        elif "/月" in u and "/年" not in u:
+            per_year = 12.0
+        if "P" in u:  # 统一为 万元/P/年
+            if u.startswith("亿元"):
+                v = v * 10000.0
+            elif u.startswith("元"):
+                v = v / 10000.0
+            return round(v * per_year, 6), "万元/P/年"
+        return round(v * per_year, 6), u.replace("/半年", "/年").replace("/月", "/年")
+    return v, u
 
 
 def _parse_quantity(rest: str, field: str = "") -> dict:
-    """解析数量/区间/单位：支持 38,000万P、3.34万元/P/年、2025年60-65亿、−1.2亿。
+    """解析数量/区间/单位（先剥离日期/期间），并按字段量纲白名单过滤。
 
-    - 跳过日期/年份（2026-06-30、2026H1、2026年）里的数字
-    - 按字段期望单位挑选最合适的数字（如 op.unit_profit 选 0.589万元/P 而不是毛利率 36.48%）
-    - 支持 /年、/半年、/月 后缀（换算在 InputResolver/Recipe 中按口径处理）
+    - 支持 38,000万P、3.34万元/P/年、60~65亿、−1.2亿
+    - 只接受 unit_ok(field) 的单位；百分比字段还要求数值在合理区间
+    - 找不到合法数值时返回 value=None（调用方记 unanswered）
     """
-    s = str(rest or "").replace("−", "-").replace("，", ",")
+    s = _strip_periods(str(rest or "")).replace("−", "-").replace("，", ",")
     pat = re.compile(
-        rf"([-+]?\d[\d,]*(?:\.\d+)?)\s*(?:(?:~|～|—|至)\s*([-+]?\d[\d,]*(?:\.\d+)?))?\s*{_UNIT_PATTERN}?"
+        rf"([-+]?\d[\d,]*(?:\.\d+)?)\s*(?:(?:~|～|—|至|到)\s*([-+]?\d[\d,]*(?:\.\d+)?))?\s*{_UNIT_PATTERN}?"
     )
     candidates = []
     for m in pat.finditer(s):
         raw = m.group(0).strip()
-        low_s = m.group(1)
-        # 跳过日期/年份/H1/Q1 等期间数字
-        start, end = m.start(1), m.end(1)
-        tail = s[end:end + 3]
-        before = s[max(0, start - 1):start]
-        looks_year = bool(re.fullmatch(r"20\d{2}|19\d{2}", low_s.replace(",", "")))
-        if looks_year and (re.match(r"\s*[-/年HhQq月]", s[start + len(low_s):]) or before in ("", "（", "(")):
-            continue
-        if re.match(r"\s*[-/]\s*\d", s[end:end + 4]) and looks_year:
-            continue
-        low = _norm_num(low_s)
+        low = _norm_num(m.group(1))
         if low is None:
             continue
         high = _norm_num(m.group(2)) if m.group(2) else None
         unit = str(m.group(3) or "").strip()
-        # 补 /年 /半年 /月 后缀（单位正则已含，但防止残留）
+        # 补 /年 /半年 /月 后缀
         after = s[m.end():m.end() + 4]
         if unit and not re.search(r"/(年|半年|月|季)$", unit):
             sm = re.match(r"/(年|半年|月|季)", after)
             if sm and ("/" in unit or unit in ("万元", "元", "亿元")):
                 unit += "/" + sm.group(1)
-        score = 0.0
-        if unit:
-            score += 1.0
-        if field in _PERCENT_FIELDS:
-            if "%" in unit:
-                score += 5.0
-        elif field in ("op.capacity",):
-            if any(k in unit for k in ("P", "GW")):
-                score += 4.0
-        elif field == "op.unit_profit":
-            if "万元/P" in unit or "元/P" in unit:
-                score += 5.0
-            elif "万元" in unit or "亿元" in unit:
-                score += 1.0
-        elif field == "op.volume":
-            if any(k in unit for k in ("万头", "万吨", "万TEU", "万辆", "万P", "GW", "辆", "吨", "台")):
-                score += 4.0
-        elif field in ("op.unit_price", "op.unit_cost"):
-            if any(k in unit for k in ("元/公斤", "元/吨", "元/Wh", "元/辆", "万元/辆", "万元/P", "元/P")):
-                score += 4.0
-        elif field == "op.event_target":
-            if "亿元" in unit or "亿" in unit:
-                score += 4.0
+        if unit and not unit_ok(field, unit):
+            continue
+        if not unit and field not in _TEXT_FIELDS:
+            continue
+        if not _range_ok(field, low):
+            continue
+        # 1990–2035 的四位整数且非货币单位：几乎总是年份而非经营数量（2026万辆 ≠ 销量）
+        raw_num = m.group(1)
+        if ("," not in raw_num and isinstance(low, int) and 1990 <= low <= 2035
+                and unit not in ("亿", "万", "万元", "亿元", "元")):
+            continue
+        # “亏损 5亿 / 净流出 3亿”取负值
+        ctx = s[max(0, m.start(1) - 8):m.start(1)]
+        if low > 0 and re.search(r"(亏损|净流出|为负|负值|减少)\s*$", ctx):
+            low, high = (-low, None) if high is None else (-high, -low)
+        score = 1.0 if unit else 0.0
         if high is not None:
             score += 0.5
-        # 名称/日期里的“2026”等单位不对且无明确单位，分数低
         candidates.append((score, -m.start(), low, high, unit, raw))
     if not candidates:
         return {"value": None, "value_num": None, "unit": "", "unit_canonical": "", "values": []}
     candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
     score, _neg, low, high, unit, raw = candidates[0]
     if high is not None:
-        value = f"{low}~{high}"
-        value_num = (float(low) + float(high)) / 2.0
-        vals = [{"value": low, "unit": unit}, {"value": high, "unit": unit}]
+        low2, unit2 = _normalize_value_unit(field, low, unit)
+        high2, _ = _normalize_value_unit(field, high, unit)
+        value_num = (float(low2) + float(high2)) / 2.0
+        vals = [{"value": low2, "unit": unit2}, {"value": high2, "unit": unit2}]
+        value = f"{low2}~{high2}"
     else:
-        value = low
-        value_num = float(low)
-        vals = [{"value": low, "unit": unit}]
+        low2, unit2 = _normalize_value_unit(field, low, unit)
+        value, value_num = low2, float(low2)
+        vals = [{"value": low2, "unit": unit2}]
     return {
-        "value": value, "value_num": value_num, "unit": unit,
-        "unit_canonical": _canonical_unit(unit), "values": vals,
+        "value": value, "value_num": value_num, "unit": unit2,
+        "unit_canonical": _canonical_unit(unit2), "values": vals,
         "raw_value": raw,
     }
 
@@ -475,6 +702,15 @@ def _parse_period(text: str) -> tuple[str, str, str]:
     return "", "", ""
 
 
+def _clean_source_title(x: str) -> str:
+    """来源标题：去掉首尾括号/标点/日期，避免把日期或“事实”当来源。"""
+    t = re.sub(r"^(?:来源[:：]?|据)", "", str(x or "").strip())
+    t = re.sub(r"[\s）)\]】、，。;；|]+$", "", t)
+    t = re.sub(r"\s*(?:19|20)\d{2}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}\s*日?\s*$", "", t)
+    t = re.sub(r"^[（(\[【\s]+", "", t)
+    return t.strip()[:120]
+
+
 def _parse_source_and_formula(rest: str) -> dict:
     parts = [p.strip() for p in re.split(r"[|｜]", str(rest or ""))]
     quality_tag = ""
@@ -496,12 +732,12 @@ def _parse_source_and_formula(rest: str) -> dict:
                 formula_bits.append(p)
             elif not re.fullmatch(r"(事实|传闻|预测|公告)", p):
                 if fallback_source == "":
-                    fallback_source = p[:120]
+                    fallback_source = _clean_source_title(p)
                 if (re.search(r"https?://|www\.", p) or
                         any(k in p for k in ("公告", "年报", "半年报", "季报", "官网", "证券", "新闻", "研报",
                                              "时报", "财经", "媒体", "机构", "数据", "统计", "公司", "来源", "披露"))):
                     if strong_source == "":
-                        strong_source = p[:120]
+                        strong_source = _clean_source_title(p)
         source_title = strong_source or fallback_source
         # 来源段里附带网址
         for p in pipes:
@@ -512,7 +748,7 @@ def _parse_source_and_formula(rest: str) -> dict:
     if not source_title:
         sm = re.search(r"(?:来源[:：]?\s*)([^|,，;；]{2,100})", str(rest or ""))
         if sm:
-            source_title = sm.group(1).strip()[:120]
+            source_title = _clean_source_title(sm.group(1))
     if pipes:
         first = pipes[0]
         fm = re.search(r"[（(]?\s*(?:推算|测算|估算)[:：]?\s*([^）)|]+)", first)
@@ -544,20 +780,27 @@ def _parse_source_and_formula(rest: str) -> dict:
 
 
 def extract_evidence(text: str, plan: SearchPlan) -> tuple[list[EvidenceItem], list[str]]:
-    """从 research 纯文本抽取 EvidenceItem；保留多期/多来源，质量分级，数值可进 Recipe。"""
+    """从 research 纯文本抽取 EvidenceItem；保留多期/多来源，质量分级，数值可进 Recipe。
+
+    规则（P0-1）：
+    - 先剥离日期/期间再取数；只接受字段量纲白名单内的单位，否则视为未取得
+    - 行内含“未查到/未披露/暂无公开…”且没有合法数值 → 记 unanswered，绝不生成条目
+    - 纯文本字段（催化/订单/事件进展）保留原文，value_num 不填
+    """
     items: list[EvidenceItem] = []
     unanswered: list[str] = []
-    lines = [re.sub(r"^\s*[-*•\d.)]+\s*", "", l).strip() for l in str(text or "").splitlines()]
+    lines = [re.sub(r"^\s*[-*•\d.)）、]+\s*", "", l).strip() for l in str(text or "").splitlines()]
     field_by_label = {q.field: q for q in plan.questions}
     for line in lines:
         if not line:
             continue
-        m = re.match(r"^\[([^\]]+)\]\s*(.*)$", line)
+        # 兼容 [op.xxx] / 【op.xxx】/ op.xxx: 三种字段标签
+        m = re.match(r"^(?:[\[【]([^\]】]+)[\]】]|(op\.[a-z_0-9]+)\s*[:：]?)\s*(.*)$", line)
         fld = None
         rest = line
         if m:
-            cand = m.group(1).strip()
-            rest = m.group(2).strip()
+            cand = (m.group(1) or m.group(2) or "").strip()
+            rest = m.group(3).strip().lstrip("*_ ")
             for q in plan.questions:
                 if q.field == cand or cand in q.question or q.field.split(".")[-1] in cand:
                     fld = q.field
@@ -570,43 +813,46 @@ def extract_evidence(text: str, plan: SearchPlan) -> tuple[list[EvidenceItem], l
                         break
         if not fld:
             continue
+        has_missing_marker = any(k in line for k in _MISSING_MARKERS)
+        q_def = field_by_label.get(fld)
+        if fld in _TEXT_FIELDS:
+            # 文本字段：整行就是“未查到”时记未取得，否则保留原文
+            if has_missing_marker and len(re.sub(r"[\s。；;，,.、]", "", rest)) <= 14 or not rest:
+                if fld not in unanswered:
+                    unanswered.append(fld)
+                continue
+            meta = _parse_source_and_formula(rest)
+            period, p_start, p_end = _parse_period(rest)
+            items.append(EvidenceItem(
+                field=fld, label=q_def.question[:40] if q_def else fld, value=rest[:200],
+                unit="", period=period, source_title=meta["source_title"], source_url=meta["source_url"],
+                quality=meta["quality"], formula=meta["formula"], raw_quote=line[:300], confidence=0.45,
+                value_num=None, unit_canonical="", period_start=p_start, period_end=p_end,
+                source_tier=meta["source_tier"], quality_reason=meta["quality_reason"], values=[],
+            ))
+            continue
         qty = _parse_quantity(rest, fld)
-        if "未查到" in line and qty["value"] is None:
-            if fld and fld not in unanswered:
+        if qty["value"] is None:
+            # 数值字段没有合法（量纲白名单内）数值：无论是否写了“未查到”，一律记未取得
+            if fld not in unanswered:
                 unanswered.append(fld)
             continue
-        # 单位口径归一：/半年 → 年化 ×2；/月 → 年化 ×12（仅用于 op.unit_profit）
-        if fld == "op.unit_profit" and qty["value_num"] is not None:
-            u = str(qty["unit"] or "")
-            if "/半年" in u:
-                qty["value_num"] = round(qty["value_num"] * 2.0, 4)
-                qty["value"] = qty["value_num"]
-                qty["unit"] = u.replace("/半年", "/年")
-                qty["unit_canonical"] = _canonical_unit(qty["unit"])
-            elif "/月" in u and "/年" not in u:
-                qty["value_num"] = round(qty["value_num"] * 12.0, 4)
-                qty["value"] = qty["value_num"]
-                qty["unit"] = u.replace("/月", "/年")
-                qty["unit_canonical"] = _canonical_unit(qty["unit"])
         period, p_start, p_end = _parse_period(rest)
         meta = _parse_source_and_formula(rest)
-        val = qty["value"]
-        if val is None:
-            val = rest[:160]
-        unit = qty["unit"] or (field_by_label[fld].unit if fld in field_by_label else "")
         quality = meta["quality"]
         conf = {"official": 0.85, "derived": 0.65, "estimate": 0.55, "media": 0.45, "rumor": 0.25}.get(quality, 0.4)
+        unit = qty["unit"] or (q_def.unit if q_def else "")
         items.append(EvidenceItem(
             field=fld,
-            label=field_by_label[fld].question[:40] if fld in field_by_label else fld,
-            value=val, unit=unit or (field_by_label[fld].unit if fld in field_by_label else ""),
+            label=q_def.question[:40] if q_def else fld,
+            value=qty["value"], unit=unit,
             period=period, source_title=meta["source_title"], source_url=meta["source_url"],
             quality=quality, formula=meta["formula"], raw_quote=line[:300], confidence=conf,
             value_num=qty["value_num"], unit_canonical=qty["unit_canonical"] or _canonical_unit(unit),
             period_start=p_start, period_end=p_end, source_tier=meta["source_tier"],
             quality_reason=meta["quality_reason"], values=qty["values"],
         ))
-    # 按 (field, period) 去重：保留质量最高者；同字段多期保留（后续 resolver 取最新）
+    # 按 (field, period) 去重：保留质量最高者；同字段多期保留（后续 resolver 取单位匹配的最新）
     rank = {"official": 5, "derived": 4, "estimate": 3, "media": 2, "rumor": 1, "unknown": 0}
     best: dict[tuple, EvidenceItem] = {}
     for it in items:
@@ -615,11 +861,10 @@ def extract_evidence(text: str, plan: SearchPlan) -> tuple[list[EvidenceItem], l
         if cur is None or (rank.get(it.quality, 0), it.confidence) > (rank.get(cur.quality, 0), cur.confidence):
             best[key] = it
     ordered = sorted(best.values(), key=lambda x: (-rank.get(x.quality, 0), x.field, x.period))[:24]
-    # 同字段多期时保留最新期在前
-    ordered.sort(key=lambda x: (x.field, x.period), reverse=False)
     for i, it in enumerate(ordered, 1):
         it.evidence_id = f"E{i}"
     got = {it.field for it in ordered}
+    unanswered = [f for f in unanswered if f not in got]
     for q in plan.questions:
         if q.priority == "critical" and q.field not in got and q.field not in unanswered:
             unanswered.append(q.field)
@@ -633,6 +878,8 @@ def render_evidence_context(bundle: EvidenceBundle) -> str:
              "写入 scenarios.cross（逐项列数值+年份+来源+算式），缺失输入写入 gaps。",
              f"【搜索方案】{bundle.plan.playbook_id}；问题字段："
              + ", ".join(q.field for q in bundle.plan.questions)]
+    if getattr(bundle, "corrupted", False):
+        lines.append("⚠️ 检索文本存在重复/拼接损坏，数值引用前须逐项核对，不能核对的不要写进 cross。")
     if bundle.items:
         lines.append("【结构化证据】")
         for it in bundle.items:
@@ -650,10 +897,11 @@ def render_evidence_context(bundle: EvidenceBundle) -> str:
             )
     if bundle.unanswered:
         lines.append("【未查到/待核实】" + ", ".join(bundle.unanswered))
-    # 结构化证据优先；仅在没有抽取到结构化条目时附原文，避免重复占 token
-    if bundle.cleaned_text and not bundle.items:
-        lines.append("【检索原文摘要】")
-        lines.append(bundle.cleaned_text)
+    # 原文摘要始终保留：结构化抽取可能漏掉复杂事实（净额法/自有与转租结构/多分部口径），
+    # 主估值 LLM 需要看到原文才能写进 traps / segments / cross（限长，数值以上表为准）
+    if bundle.cleaned_text:
+        lines.append("【检索原文摘要（供核对口径；数值以上面的结构化证据为准）】")
+        lines.append(bundle.cleaned_text[:3200])
     return "\n".join(lines)
 
 
@@ -704,7 +952,11 @@ def _call_research(config, query: str, max_tokens: int = 2400) -> tuple[str, str
 def collect_evidence(config, raw_data: dict, classification: Optional[dict] = None,
                      profile=None, playbook_id: Optional[str] = None,
                      catalyst_notes: str = "", max_chars: int = 4200) -> EvidenceBundle:
-    """完整搜索流程：plan → cache → research（重试）→ clean → extract → bundle。"""
+    """完整搜索流程：plan → cache → research（≤3 次）→ clean → extract → bundle。
+
+    可用性门槛（P0-1）：清洗后文本 ≥200 字符且未检出拼接损坏才直接采用；损坏文本带
+    corrupted 标记供 LLM 核对，且不写缓存（避免把坏结果缓存 24h）。
+    """
     from .data_profile import build_profile
     if profile is None:
         profile = build_profile(raw_data)
@@ -731,29 +983,49 @@ def collect_evidence(config, raw_data: dict, classification: Optional[dict] = No
                 )
         except Exception:
             pass
-    cleaned, raw, model, elapsed = "", "", "", 0.0
-    items: list[EvidenceItem] = []
-    unanswered = list(plan.critical_fields)
-    for attempt in range(2):
+    attempts: list[tuple[bool, int, int, str, str, str, float]] = []
+    for attempt in range(3):
+        if attempt == 0:
+            q = query
+        elif attempt == 1:
+            q = (query + f"\n\n[搜索重试 ID: {uuid.uuid4().hex[:10]}] 上次返回内容过短或存在重复拼接，"
+                 "请完整检索公开经营数据（含具体数字、年份、来源），每条要点只写一次。")
+        else:
+            q = (query + f"\n\n[搜索重试 ID: {uuid.uuid4().hex[:10]}] 只返回 {min(len(plan.questions), 8)} 条以内要点，"
+                 "格式 [字段] 数值+单位+期间 | 年份 | 来源；查不到的字段写“未查到”。")
         try:
-            q = query if attempt == 0 else (
-                query + f"\n\n[搜索重试 ID: {uuid.uuid4().hex[:10]}] 上次返回内容过短，请完整检索公开经营数据（含具体数字、年份、来源）。")
-            raw, model, elapsed = _call_research(config, q)
+            raw_t, model_t, elapsed_t = _call_research(config, q)
         except Exception:
-            if attempt == 0:
-                logger.warning("[evidence] research 调用失败，重试一次")
+            if attempt < 2:
+                logger.warning(f"[evidence] research 调用失败（第 {attempt + 1} 次），重试")
                 continue
-            raise
-        cleaned = clean_research_text(raw, max_chars=max_chars)
-        if len(cleaned) >= 200:
+            if not attempts:
+                raise
             break
-        logger.warning(f"[evidence] research 返回过短（{len(cleaned)} 字符，方案 {plan.playbook_id}），重试一次")
+        cleaned_t = clean_research_text(raw_t, max_chars=max_chars)
+        bad_t, note_t = _detect_text_corruption(raw_t)
+        attempts.append((not bad_t, len(cleaned_t), attempt, raw_t, cleaned_t, model_t, elapsed_t))
+        if len(cleaned_t) >= 200 and not bad_t:
+            break
+        if bad_t and attempt >= 1 and len(cleaned_t) >= 200:
+            # 连续两次都是拼接损坏：多为上游网关系统性问题，再试也只是重复消耗 research 额度；
+            # 保留较长的一次并标记 corrupted 供 LLM 核对
+            logger.warning(f"[evidence] research 连续 {attempt + 1} 次拼接损坏（方案 {plan.playbook_id}），停止重试")
+            break
+        logger.warning(
+            f"[evidence] research 第 {attempt + 1} 次返回不可用（{len(cleaned_t)} 字符{'，' + note_t if bad_t else ''}，"
+            f"方案 {plan.playbook_id}）{'，重试' if attempt < 2 else ''}")
+    if not attempts:
+        raise RuntimeError("research 未返回任何内容")
+    # 优先未损坏的，其次更长的
+    best = sorted(attempts, key=lambda t: (t[0], t[1]), reverse=True)[0]
+    ok, _, _, raw, cleaned, model, elapsed = best
+    corrupted = not ok
     items, unanswered = extract_evidence(cleaned, plan)
-    # 定向补查（最多 1 次）：当关键字段全部缺失（或完全没抽到结构化证据）时，
-    # 仅针对缺失 critical 字段再查一次；有部分关键证据则不重复消耗 research 额度。
+    # 定向补查（最多 1 次）：关键字段全部缺失时，仅针对缺失 critical 字段再查一次
     crit = list(plan.critical_fields)
     missing_crit = [f for f in crit if f not in {it.field for it in items}]
-    if (crit and len(missing_crit) == len(crit)) and (not items or len(missing_crit) >= max(1, len(crit))):
+    if (crit and len(missing_crit) == len(crit)) and cleaned and not corrupted:
         try:
             prompt2 = (
                 query + "\n\n上次检索没有返回以下关键字段："
@@ -762,7 +1034,8 @@ def collect_evidence(config, raw_data: dict, classification: Optional[dict] = No
             )
             raw2, model2, elapsed2 = _call_research(config, prompt2)
             cleaned2 = clean_research_text(raw2, max_chars=max_chars)
-            if cleaned2:
+            bad2, _ = _detect_text_corruption(raw2)
+            if cleaned2 and not bad2:
                 cleaned = cleaned + "\n" + cleaned2
                 raw = raw + "\n" + raw2
                 elapsed = max(elapsed, elapsed2)
@@ -772,8 +1045,9 @@ def collect_evidence(config, raw_data: dict, classification: Optional[dict] = No
         except Exception as _fe:  # noqa: BLE001
             logger.warning(f"[evidence] 关键字段补查失败（保留首轮结果）: {type(_fe).__name__}")
     bundle = EvidenceBundle(plan=plan, items=items, unanswered=unanswered, cleaned_text=cleaned,
-                            raw_text=raw, model=model, elapsed_s=round(elapsed, 1), cached=False, query=query)
-    if cf:
+                            raw_text=raw, model=model, elapsed_s=round(elapsed, 1), cached=False, query=query,
+                            corrupted=corrupted)
+    if cf and not corrupted:
         try:
             cf.write_text(json.dumps({
                 "_schema": EVIDENCE_SCHEMA_VERSION,

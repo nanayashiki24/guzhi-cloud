@@ -143,18 +143,41 @@ def _clamp_width(caps: Optional[dict], max_ratio: float, gaps: list) -> Optional
     if not all(isinstance(x, (int, float)) and x > 0 for x in (bear, base, bull)):
         return caps
     if bear > 0 and bull / bear > max_ratio:
-        new_bear = min(bear, base * 0.75)
-        new_bull = max(base * 1.25, min(bull, base * (max_ratio / 1.5) * 0.75))
-        # 简单压缩到 [base/1.5, base*2]（ratio=3）或更紧
-        half = max_ratio / 2.0
-        new_bear = max(base / half, base * 0.75) if half > 1 else base * 0.75
-        new_bull = min(base * half, base * 1.5) if half > 1 else base * 1.25
-        if new_bear >= new_bull:
-            new_bear, new_bull = base * 0.75, base * 1.5
-        gaps.append(f"区间宽度 {round(bull / bear, 1)}x 超过 {max_ratio}x，按 base 压缩为 "
-                    f"{round(new_bear, 2)}~{round(new_bull, 2)}")
+        # 几何对称压缩：[base/sqrt(max_ratio), base×sqrt(max_ratio)]（3x → ±1.73x；6x → ±2.45x）
+        half = max_ratio ** 0.5
+        new_bear = max(bear, base / half)
+        new_bull = min(bull, base * half)
+        if new_bear >= new_bull or new_bull / new_bear > max_ratio * 1.0001:
+            new_bear, new_bull = base / half, base * half
+        gaps.append(f"区间宽度 {round(bull / bear, 1)}x 超过 {max_ratio}x，按中枢几何对称压缩为 "
+                    f"{round(new_bear, 2)}~{round(new_bull, 2)}（±{round(half, 2)}x）")
         caps = dict(caps)
         caps["bearCap"], caps["bullCap"] = round(new_bear, 2), round(new_bull, 2)
+    return caps
+
+
+def _sanity_caps(caps: Optional[dict], profile, gaps: list) -> Optional[dict]:
+    """caps 量级门禁（P0-2）：与现市值/归母净资产相差 30 倍以上，几乎总是单位/口径错误。
+
+    例：深天马 10.7 万亿上限（面积单位错配）、拓维信息几毛钱下沿（利润口径）。
+    命中时丢弃 caps（转 insufficient_anchor，由 build_recipe 处理），不发布明显失真的区间。
+    """
+    if not caps:
+        return caps
+    d = profile.derived if profile is not None else {}
+    mcap = _f(d.get("market_cap"))
+    equity = _f(d.get("parent_equity"))
+    base = _f(caps.get("baseCap"))
+    if not base or base <= 0:
+        return caps
+    reason = ""
+    if mcap and mcap > 0 and (base > mcap * 30 or base < mcap / 30):
+        reason = f"Recipe 中枢 {round(base, 1)} 亿与现市值 {round(mcap, 1)} 亿相差 {max(base / mcap, mcap / base):.0f} 倍"
+    elif equity and equity > 0 and base > equity * 30:
+        reason = f"Recipe 中枢 {round(base, 1)} 亿超过归母净资产 {round(equity, 1)} 亿的 30 倍"
+    if reason:
+        gaps.append(reason + "：疑似单位/口径错误，caps 不采用（转信息不足，需人工核对输入）")
+        return None
     return caps
 
 
@@ -338,7 +361,8 @@ def _cycle_recipe(profile, playbook_id: str, raw_data: dict, evidence) -> Valuat
             rec.formula_steps.append("PB交叉（仅参考，不替代量价主透镜）："
                                      f"{pb_lens.caps['bearCap']}/{pb_lens.caps['baseCap']}/{pb_lens.caps['bullCap']}亿")
         rec.kpis = kpis
-        rec.lenses = lenses
+        rec.lenses = [l for l in lenses if not (rec.primary_lens and l.id == rec.primary_lens.id
+                                                and l.caps == rec.primary_lens.caps)]
         rec.inputs = [iv.to_dict() for iv in inputs.values()]
         rec.gaps = _dedupe_gaps(rec.gaps, getattr(profile, "gaps", []) if profile is not None else [])
         return rec
@@ -375,7 +399,8 @@ def _cycle_recipe(profile, playbook_id: str, raw_data: dict, evidence) -> Valuat
             rec.formula_steps.append("PB交叉（不覆盖利润主透镜）："
                                      f"{pb_lens.caps['bearCap']}/{pb_lens.caps['baseCap']}/{pb_lens.caps['bullCap']}亿")
         rec.kpis = kpis
-        rec.lenses = lenses
+        rec.lenses = [l for l in lenses if not (rec.primary_lens and l.id == rec.primary_lens.id
+                                                and l.caps == rec.primary_lens.caps)]
         rec.inputs = [iv.to_dict() for iv in inputs.values()]
         rec.gaps = _dedupe_gaps(rec.gaps, getattr(profile, "gaps", []) if profile is not None else [])
         return rec
@@ -387,18 +412,31 @@ def _cycle_recipe(profile, playbook_id: str, raw_data: dict, evidence) -> Valuat
         "利润/单箱经济性只做交叉，不把不可预测的运价利润当主锚",
     ] + _evidence_steps(evidence)
     if pb_lens and pb_lens.caps:
-        cap = _make_caps(pb_lens.caps["bearCap"], pb_lens.caps["baseCap"], pb_lens.caps["bullCap"],
-                         f"周期PB锚：{a['pb']['bear']}/{a['pb']['base']}/{a['pb']['bull']}×净资产{a.get('equity_parent')}亿",
-                         pb=a.get("pb"), cycle_position=a.get("cycle_position"))
+        pb_c = pb_lens.caps
+        pa = a.get("profit_anchor") or {}
+        rec.status = "reference_only" if a.get("loss_floor") else "reliable"
+        if pa.get("baseCap") and a.get("loss_floor"):
+            # 作者牧原 2023：周期亏损股不能只按破净 PB 拍清算价 → PB 破净锚与中周期正常化盈利锚逐档取高
+            merged = {k: max(float(pb_c[k]), float(pa[k])) for k in ("bearCap", "baseCap", "bullCap")}
+            cap = _make_caps(merged["bearCap"], merged["baseCap"], merged["bullCap"],
+                             f"PB破净锚 {pb_c['bearCap']}/{pb_c['baseCap']}/{pb_c['bullCap']}亿 与 "
+                             f"中周期正常化盈利锚 {pa['normalized_net_profit']}亿×8/10/12PE="
+                             f"{pa['bearCap']}/{pa['baseCap']}/{pa['bullCap']}亿 逐档取高",
+                             pb=a.get("pb"), cycle_position=a.get("cycle_position"), profit_anchor=pa)
+            label, conf = "周期PB破净锚+中周期正常化盈利锚（逐档取高）", 0.55
+            rec.formula_steps.insert(0, cap["anchor_note"] if cap else "")
+            rec.gaps.append("TTM亏损：PB破净锚（≤1.0×PB）与中周期正常化盈利锚逐档取高，仅 reference_only")
+        else:
+            cap = _make_caps(pb_c["bearCap"], pb_c["baseCap"], pb_c["bullCap"],
+                             f"周期PB锚：{a['pb']['bear']}/{a['pb']['base']}/{a['pb']['bull']}×净资产{a.get('equity_parent')}亿",
+                             pb=a.get("pb"), cycle_position=a.get("cycle_position"))
+            label, conf = "周期PB历史分位主透镜", 0.65
+            rec.formula_steps.insert(0, f"PB锚：{pb_c['bearCap']}/{pb_c['baseCap']}/{pb_c['bullCap']}亿")
         cap = _clamp_width(cap, 3.0, rec.gaps)
         rec.scenario_caps = cap
-        rec.status = "reference_only" if a.get("loss_floor") else "reliable"
-        rec.formula_steps.insert(0, f"PB锚：{pb_lens.caps['bearCap']}/{pb_lens.caps['baseCap']}/{pb_lens.caps['bullCap']}亿")
-        rec.primary_lens = LensResult(id="cycle_pb", label="周期PB历史分位主透镜", formula_id="cycle_pb",
-                                      inputs={"pb_history": a.get("pb")}, steps=pb_lens.steps,
-                                      caps=cap, status=rec.status, confidence=0.65)
-        if a.get("loss_floor"):
-            rec.gaps.append("TTM亏损：PB破净/正常化盈利锚仅 reference_only")
+        rec.primary_lens = LensResult(id="cycle_pb", label=label, formula_id="cycle_pb",
+                                      inputs={"pb_history": a.get("pb"), "profit_anchor": pa or None},
+                                      steps=pb_lens.steps, caps=cap, status=rec.status, confidence=conf)
         if a.get("cycle_position") == "high" and profit_use and profit_use > 0 and equity:
             kpis["high_cycle_asset_plus_profit_pb"] = {
                 "base": round((equity + profit_use) * 2.5, 2),
@@ -410,7 +448,8 @@ def _cycle_recipe(profile, playbook_id: str, raw_data: dict, evidence) -> Valuat
         rec.primary_lens = LensResult(id="cycle_pb", label="周期PB主透镜",
                                       status="insufficient_anchor", gaps=["缺PB历史分位/归母净资产"])
     rec.kpis = kpis
-    rec.lenses = lenses
+    rec.lenses = [l for l in lenses if not (rec.primary_lens and l.id == rec.primary_lens.id
+                                            and l.caps == rec.primary_lens.caps)]
     rec.inputs = [iv.to_dict() for iv in inputs.values()]
     rec.gaps = _dedupe_gaps(rec.gaps, getattr(profile, "gaps", []) if profile is not None else [])
     return rec
@@ -601,6 +640,12 @@ def _growth_recipe(profile, playbook_id: str, raw_data: dict, evidence) -> Valua
 
 
 def _high_debt_recipe(profile, raw_data: dict, evidence) -> ValuationRecipe:
+    """高负债：含债 EV / 真实 PE / 偿债年数 是作者的“主校验”口径（万科案例），不是目标价公式。
+
+    2027-01-01：作者案例没有给出 EV→权益价值的确定性换算，原先“利润×8/10/12真实PE−净负债”的
+    caps 属于自创公式，已移除。含债 EV 只做诊断透镜/KPI；caps 用利润×保守 PE（高负债折价），
+    地产开发股一律 reference_only（作者口径：高负债不碰、谨慎）。
+    """
     d = profile.derived if profile is not None else {}
     inputs = resolve_inputs(profile, evidence)
     rec = ValuationRecipe(playbook_id="HIGH_DEBT", class_id="C2_high_debt",
@@ -612,6 +657,7 @@ def _high_debt_recipe(profile, raw_data: dict, evidence) -> ValuationRecipe:
     np_ttm = _f(d.get("ttm_net_profit"))
     ib = _f(d.get("interest_bearing_debt"))
     net_debt_ev = ib if ib is not None else ((tl - cl) if tl is not None else None)
+    diag = None
     if mcap and net_debt_ev is not None and np_ttm and np_ttm > 0:
         ev = mcap + net_debt_ev - cash
         rec.kpis = {
@@ -622,44 +668,59 @@ def _high_debt_recipe(profile, raw_data: dict, evidence) -> ValuationRecipe:
             ev_total = mcap + tl - cash - cl
             rec.kpis["ev_total_with_liab_contract"] = round(ev_total, 2)
             rec.kpis["true_pe_with_liab_contract"] = round(ev_total / np_ttm, 2)
+        net_debt = max(0.0, net_debt_ev - cash)
+        rec.kpis["equity_if_true_pe_10_15"] = {
+            "low": round(np_ttm * 10.0 - net_debt, 2), "high": round(np_ttm * 15.0 - net_debt, 2),
+            "note": "作者万科口径：真实PE 10–15×对应 EV 扣净负债后的权益价值；仅作诊断对照，不直接作 caps",
+        }
         rec.formula_steps = [
-            f"作者公式：(市值{mcap}+有息负债{net_debt_ev}−现金{cash})÷归母净利{np_ttm}="
+            f"作者主校验：(市值{mcap}+有息负债{net_debt_ev}−现金{cash})÷归母净利{np_ttm}="
             f"{rec.kpis['true_pe_total']}倍；偿债年数={rec.kpis['repay_years']}年",
-            "另列总负债−合同负债口径交叉；地产开发（万科/保利）以真实EV/偿债年数为主",
+            "另列总负债−合同负债口径交叉；地产开发（万科/保利）以真实EV/偿债年数为主校验，不作为目标价公式",
         ] + _evidence_steps(evidence)
-        # 确定性 caps：目标真实 PE 8/10/12 → 目标 EV − 净负债 = 权益价值
-        low_eq = np_ttm * 8.0 - max(0.0, net_debt_ev - cash)
-        base_eq = np_ttm * 10.0 - max(0.0, net_debt_ev - cash)
-        high_eq = np_ttm * 12.0 - max(0.0, net_debt_ev - cash)
-        if low_eq > 0 and base_eq > 0 and high_eq > 0:
-            cap = _make_caps(low_eq, base_eq, high_eq,
-                             f"含债EV：利润{np_ttm}亿×真实PE 8/10/12−净负债{round(max(0, net_debt_ev-cash),2)}亿")
-            rec.scenario_caps = _clamp_width(cap, 3.0, rec.gaps)
-            rec.primary_lens = LensResult(id="high_debt_ev", label="高负债含债EV主透镜",
-                                          formula_id="high_debt_ev",
-                                          inputs=_inputs_dict(inputs, ("quote.market_cap", "finance.balance.total_liabilities",
-                                                                       "finance.balance.monetary_funds", "finance.ttm.net_profit")),
-                                          steps=rec.formula_steps[:2], caps=rec.scenario_caps,
-                                          status="reference_only" if d.get("is_developer") else "reliable",
-                                          confidence=0.6, kpis=rec.kpis)
-        else:
-            rec.scenario_caps = None
-            rec.status = "reference_only"
-            rec.gaps.append("高负债 EV 高于利润×合理真实PE：无法给出正权益上限，仅列真实PE/偿债年数")
-            rec.primary_lens = LensResult(id="high_debt_ev", label="高负债含债EV主透镜",
-                                          status="reference_only", gaps=["EV/利润过高，权益价值为负"],
-                                          kpis=rec.kpis)
-        roe = _f(d.get("roe_ttm"))
-        if (roe is not None and roe < 25) or d.get("is_developer"):
-            rec.status = "reference_only"
-            rec.gaps.append(f"高负债（ROE(TTM){roe}% / 地产开发）：作者口径偏谨慎，区间仅 reference_only")
+        diag = LensResult(id="high_debt_ev", label="含债EV/真实PE/偿债年数（诊断）", formula_id="high_debt_ev",
+                          inputs=_inputs_dict(inputs, ("quote.market_cap", "finance.balance.total_liabilities",
+                                                       "finance.balance.monetary_funds", "finance.ttm.net_profit")),
+                          steps=rec.formula_steps[:2], status="info", kpis=rec.kpis)
+    else:
+        rec.formula_steps = ["含债EV缺市值/有息负债/正利润，无法计算；仅列利润基线"] + _evidence_steps(evidence)
+    is_dev = bool(d.get("is_developer"))
+    np0 = np_ttm if (np_ttm is not None and np_ttm > 0) else _f(d.get("recent4_positive_avg"))
+    if np0 and np0 > 0 and _caps_usable(
+            inputs, "finance.ttm.net_profit" if (np_ttm is not None and np_ttm > 0) else "finance.annual.net_profit"):
+        res = cf.profit_pe_range(np0, 8.0, 16.0, shares_yi=_f(d.get("total_shares")))
+        low, base, high = np0 * 8.0, np0 * 12.0, np0 * 16.0
+        net_cash = max(0.0, (cash or 0.0) - (ib or 0.0))
+        if net_cash > 0:
+            low, base, high = max(low, net_cash), max(base, net_cash), max(high, net_cash)
+        cap = _make_caps(low, base, high,
+                         f"高负债保守基线：{np0}亿×8/12/16PE={round(low, 2)}/{round(base, 2)}/{round(high, 2)}亿"
+                         + (f"；净现金{round(net_cash, 2)}亿为下限" if net_cash > 0 else "")
+                         + "；含债EV为诊断口径不参与caps")
+        rec.scenario_caps = _clamp_width(cap, 3.0, rec.gaps)
+        rec.status = "reference_only" if (is_dev or d.get("profit_anchor_broken") or np_ttm is None or np_ttm <= 0) else "reliable"
+        rec.formula_steps.insert(0, "；".join(res["steps"]))
+        rec.primary_lens = LensResult(id="profit_baseline", label="利润×保守PE基线主透镜（含债EV为诊断）",
+                                      formula_id="profit_pe_range",
+                                      inputs=_inputs_dict(inputs, ("finance.ttm.net_profit", "finance.annual.net_profit")),
+                                      steps=res["steps"], caps=rec.scenario_caps, status=rec.status,
+                                      confidence=0.5 if rec.status != "reliable" else 0.6, kpis=rec.kpis)
+        if is_dev:
+            rec.gaps.append("地产开发：作者口径以真实EV/偿债年数为主校验且偏谨慎，区间仅 reference_only、不生成买点")
+        elif rec.status != "reliable":
+            rec.gaps.append("高负债且TTM非正盈利/利润锚失效：保守基线仅 reference_only")
     else:
         rec.status = "insufficient_anchor"
-        rec.gaps.append("缺市值/有息负债/归母净利，无法计算含债PE")
-        rec.primary_lens = LensResult(id="high_debt_ev", label="高负债含债EV主透镜",
-                                      status="insufficient_anchor", gaps=["缺市值/有息负债/归母净利"])
+        rec.gaps.append("缺正利润（TTM及近4年），利润基线不成立；含债EV口径仅作诊断")
+        rec.primary_lens = LensResult(id="profit_baseline", label="利润×保守PE基线主透镜",
+                                      status="insufficient_anchor", gaps=["缺正利润"], kpis=rec.kpis)
     rec.lenses = _common_lenses(profile, inputs, rec)
+    if diag is not None and not any(l.id == "high_debt_ev" for l in rec.lenses):
+        rec.lenses.insert(0, diag)
+    elif diag is not None:
+        rec.lenses = [diag if l.id == "high_debt_ev" else l for l in rec.lenses]
     rec.inputs = [iv.to_dict() for iv in inputs.values()]
+    rec.evidence_used = _ev_used(inputs)
     rec.gaps = _dedupe_gaps(rec.gaps, getattr(profile, "gaps", []) if profile is not None else [])
     return rec
 
@@ -681,7 +742,9 @@ def _capacity_recipe(profile, raw_data: dict, evidence) -> ValuationRecipe:
     cap_val = _num(inputs, "op.capacity")
     up_val = _num(inputs, "op.unit_profit")
     cap_unit = str(getattr(inputs.get("op.capacity"), "unit", "") or getattr(inputs.get("op.capacity"), "unit_canonical", "") or "")
-    if cap_val is not None and up_val is not None and _caps_usable(inputs, "op.capacity", "op.unit_profit"):
+    up_unit = str(getattr(inputs.get("op.unit_profit"), "unit", "") or getattr(inputs.get("op.unit_profit"), "unit_canonical", "") or "")
+    if (cap_val is not None and up_val is not None and cap_val > 0 and up_val > 0
+            and "P" in cap_unit and "P" in up_unit and _caps_usable(inputs, "op.capacity", "op.unit_profit")):
         vol_wan_p = cap_val if ("万P" in cap_unit or not cap_unit) else (cap_val / 10000.0 if cap_unit == "P" else cap_val)
         # 若 cap 是单点当前规模，给 ±20% 规模情景；有订单/扩产证据时取上沿
         res0 = cf.unit_profit_scale(vol_wan_p, up_val)
@@ -846,22 +909,36 @@ def _general_recipe(profile, playbook_id: str, class_id: str, raw_data: dict, ev
     elif playbook_id == "SOTP":
         rec.formula_steps.insert(0, "SOTP：分部利润×分层PE加总；缺分部利润/经济数据不硬拍")
         segs = inputs.get("segments").value if inputs.get("segments") else (d.get("segments") if False else None)
-        seg_profit = _num(inputs, "op.segment_profit")
-        if seg_profit is not None and seg_profit > 0 and _caps_usable(inputs, "op.segment_profit"):
+        # 多分部：对检索到的不同分部利润逐条求和（同值去重），而不是只取第一行
+        seg_vals = []
+        for it in getattr(evidence, "items", []) or []:
+            if getattr(it, "field", "") == "op.segment_profit" and getattr(it, "value_num", None)                     and it.value_num not in seg_vals:
+                seg_vals.append(it.value_num)
+        seg_profit = sum(seg_vals) if len(seg_vals) > 1 else _num(inputs, "op.segment_profit")
+        np_ttm_s = _f(d.get("ttm_net_profit"))
+        ratio_ok = (seg_profit is not None and seg_profit > 0 and np_ttm_s is not None and np_ttm_s > 0
+                    and 0.25 <= seg_profit / np_ttm_s <= 4.0)
+        if seg_profit is not None and seg_profit > 0 and _caps_usable(inputs, "op.segment_profit") and ratio_ok:
             # 南极案例：6亿利润×15PE=90亿；给12/15/20分层
             cap = _make_caps(seg_profit * 12.0, seg_profit * 15.0, seg_profit * 20.0,
-                             f"SOTP：分部利润{seg_profit}亿×12/15/20PE")
+                             f"SOTP：分部利润{round(seg_profit, 2)}亿×12/15/20PE")
             rec.scenario_caps = _clamp_width(cap, 3.0, rec.gaps)
             rec.status = "reference_only"
             rec.primary_lens = LensResult(id="sotp", label="分部加总主透镜", formula_id="sotp_segments",
-                                          inputs={"segment_profit": seg_profit}, steps=[f"{seg_profit}亿×12/15/20PE"],
+                                          inputs={"segment_profit": round(seg_profit, 2)}, steps=[f"{round(seg_profit, 2)}亿×12/15/20PE"],
                                           caps=rec.scenario_caps, status="reference_only", confidence=0.45)
-            rec.gaps.append("SOTP 使用搜索分部利润，需核对分部口径与少数股东权益")
+            rec.gaps.append(f"SOTP 使用搜索分部利润{round(seg_profit, 2)}亿（为TTM净利的{seg_profit / np_ttm_s:.2f}倍），"
+                            "需核对分部口径与少数股东权益")
         else:
             rec.status = "reference_only" if segs else "insufficient_anchor"
-            rec.gaps.append("缺各分部利润/经济数据：SOTP 不给确定性 caps（避免 002693 类空拍）")
+            if seg_profit is None or seg_profit <= 0:
+                why = "缺各分部利润/经济数据"
+            else:
+                why = (f"搜索分部利润{round(seg_profit, 2)}亿与TTM净利{np_ttm_s}亿量级不一致"
+                       f"（比值 {(seg_profit / np_ttm_s) if np_ttm_s else float('inf'):.1f} 不在 0.25~4 内），疑为口径/单位错误")
+            rec.gaps.append(why + "：SOTP 不给确定性 caps（避免 002693/飞亚达 类空拍）")
             rec.primary_lens = LensResult(id="sotp", label="分部加总主透镜",
-                                          status=rec.status, gaps=["缺分部利润/经济数据"])
+                                          status=rec.status, gaps=[why])
 
     elif playbook_id == "EVENT_TARGET":
         rec.formula_steps.insert(0, "事件满兑现市值×0.7=买点；证伪信号提前定义；无事件目标→insufficient/reference")
@@ -911,13 +988,20 @@ def _general_recipe(profile, playbook_id: str, class_id: str, raw_data: dict, ev
             cap = _make_caps(low, base, high,
                              f"资产底：净资产{eq}−库存{inv}后{adj}亿×0.6/0.7/0.85"
                              + (f"；净现金{round(net_cash,2)}亿为下限" if net_cash > 0 else ""))
-            rec.scenario_caps = _clamp_width(cap, 3.0, rec.gaps)
-            rec.status = "reference_only"
-            rec.formula_steps.insert(0, "；".join(res["steps"]))
-            rec.primary_lens = LensResult(id="asset_floor", label="资产/清算底线主透镜",
-                                          formula_id="asset_floor", inputs=_inputs_dict(inputs, ("finance.balance.parent_equity", "finance.balance.inventory")),
-                                          steps=res["steps"], caps=rec.scenario_caps, status="reference_only", confidence=0.45)
-            rec.gaps.append("资产底为清算参考，不代表持续经营价值；库存/应收折扣需审计")
+            if cap:
+                rec.scenario_caps = _clamp_width(cap, 3.0, rec.gaps)
+                rec.status = "reference_only"
+                rec.formula_steps.insert(0, "；".join(res["steps"]))
+                rec.primary_lens = LensResult(id="asset_floor", label="资产/清算底线主透镜",
+                                              formula_id="asset_floor", inputs=_inputs_dict(inputs, ("finance.balance.parent_equity", "finance.balance.inventory")),
+                                              steps=res["steps"], caps=rec.scenario_caps, status="reference_only", confidence=0.45)
+                rec.gaps.append("资产底为清算参考，不代表持续经营价值；库存/应收折扣需审计")
+            else:
+                # 净资产扣库存后 ≤0（或无正底）：资产底不成立，不能标 reference_only 却没有区间
+                rec.status = "insufficient_anchor"
+                rec.gaps.append(f"净资产{eq}亿扣库存{inv}亿后无正底（adj={adj}）：作者资产底不成立，转信息不足")
+                rec.primary_lens = LensResult(id="asset_floor", label="资产/清算底线主透镜",
+                                              status="insufficient_anchor", gaps=["扣库存后无正底"])
         else:
             rec.status = "insufficient_anchor"
             rec.gaps.append("非资产重/清算资格或无归母净资产：作者资产底不适用（轻资产高PB亏损→不参与）")
@@ -965,6 +1049,18 @@ def _general_recipe(profile, playbook_id: str, class_id: str, raw_data: dict, ev
             rec.primary_lens = LensResult(id="contract_mfg", label="代工PE主透镜", formula_id="contract_mfg",
                                           inputs=_inputs_dict(inputs, ("finance.ttm.net_profit",)),
                                           steps=res["steps"], caps=rec.scenario_caps, status="reliable", confidence=0.65)
+            fcf_m = _f(d.get("fcf"))
+            ib_m = _f(d.get("interest_bearing_debt"))
+            mcap_m = _f(d.get("market_cap"))
+            if fcf_m is not None and fcf_m < 0 and ib_m is not None and mcap_m and ib_m / mcap_m > 0.35:
+                # 作者立讯案例本身按 10–15PE 估值（案例库为准），这里不降级；只补含债EV诊断透镜与风险提示
+                rec.gaps.append(f"代工PE需关注：FCF为负（{fcf_m}亿）且有息负债/市值={ib_m / mcap_m:.0%}，"
+                                "含债EV/偿债年数见辅助透镜（作者万科口径），负债结构恶化时按 case 降级")
+                if not any(l.id == "high_debt_ev" for l in rec.lenses):
+                    ev_res = cf.high_debt_ev(mcap_m, ib_m, _f(d.get("monetary_funds")) or 0.0, np0, years_profit=np0)
+                    rec.lenses.append(LensResult(id="high_debt_ev", label="含债EV/偿债年数交叉", formula_id="high_debt_ev",
+                                                 inputs={"market_cap": mcap_m, "debt": ib_m}, steps=ev_res["steps"],
+                                                 kpis=ev_res["outputs"], status="info"))
         else:
             rec.status = "insufficient_anchor"
             rec.gaps.append("缺正归母净利，代工PE锚不成立")
@@ -997,6 +1093,40 @@ def build_recipe(profile, playbook_id: str, raw_data: dict | None = None,
     else:
         rec = _general_recipe(profile, pb.id, class_id, raw, evidence)
     rec.buy_discount = pb.buy_discount
+    if rec.scenario_caps:
+        _kept = _sanity_caps(rec.scenario_caps, profile, rec.gaps)
+        if _kept is None:
+            rec.scenario_caps = None
+            rec.status = "insufficient_anchor"
+            if rec.primary_lens is not None:
+                rec.primary_lens.status = "insufficient_anchor"
+                rec.primary_lens.caps = None
+    if rec.scenario_caps and rec.status == "reliable":
+        # P1-5：主透镜用到 estimate 级证据（公开推算/代理量）→ 只能 reference_only，不生成买点
+        _used = set((rec.primary_lens.inputs or {}).keys()) if rec.primary_lens is not None else set()
+        _est = [i.get("key") for i in (rec.inputs or [])
+                if i.get("origin") == "evidence" and i.get("quality") == "estimate" and i.get("key") in _used]
+        if _est:
+            rec.status = "reference_only"
+            if rec.primary_lens is not None:
+                rec.primary_lens.status = "reference_only"
+            rec.gaps.append("主透镜含公开推算/代理量（" + "、".join(str(k) for k in _est) + "）：仅作参考区间，不生成买点")
+    if rec.scenario_caps:
+        # 与现市值的 3 倍门禁：中枢高于现市值 3 倍以上时几乎总是输入口径问题（或市场尚未反映的重大变化），
+        # 不能标 reliable 生成买点；现市值高于中枢 3 倍以上只加说明（按当前盈利的保守定价 vs 市场隐含增长）。
+        _mc = _f((profile.derived if profile is not None else {}).get("market_cap"))
+        _b = _f(rec.scenario_caps.get("baseCap"))
+        if _mc and _b and _mc > 0 and _b > 0:
+            if _b > _mc * 3:
+                if rec.status == "reliable":
+                    rec.status = "reference_only"
+                    if rec.primary_lens is not None:
+                        rec.primary_lens.status = "reference_only"
+                rec.gaps.append(f"Recipe 中枢 {round(_b, 1)} 亿为现市值 {round(_mc, 1)} 亿的 {_b / _mc:.1f} 倍（>3×）："
+                                "疑似输入口径问题或市场未反映的重大变化，区间仅参考、不生成买点")
+            elif _mc > _b * 3:
+                rec.gaps.append(f"现市值 {round(_mc, 1)} 亿为 Recipe 中枢 {round(_b, 1)} 亿的 {_mc / _b:.1f} 倍："
+                                "现价隐含的利润/增长远超案例公式口径（当前盈利×保守PE），区间表达的是按当前盈利的保守定价")
     # 可执行买点：仅 reliable 且主透镜有确定性 caps；reference/terminal/insufficient 不生成
     rec.actionable_buy = bool(rec.status == "reliable" and rec.scenario_caps and
                               pb.id not in ("INSUFFICIENT", "GROWTH_TERMINAL", "EVENT_TARGET", "REVERSE_PE", "SOTP"))
@@ -1035,6 +1165,13 @@ def apply_caps_to_data(data: dict, caps: dict, buy_discount: float = 0.7) -> lis
         if isinstance(rows, list) and rows:
             non_total = [r for r in rows if isinstance(r, dict) and not r.get("total")]
             total_row = next((r for r in rows if isinstance(r, dict) and r.get("total")), None)
+            if caps.get("playbook") != "SOTP" and len(non_total) > 1:
+                # P1-7：整体估值 playbook（代工PE/周期利润/分红/银行PB…）把整体 caps 等比摊回多条分部行
+                # 会制造“伪 SOTP”（每个分部倍数其实相同）。规范化为单一整体主行 + 加总行，分部细节留在 segments。
+                sc["main"] = [{"name": "整体口径（主透镜）", "bear": round(bear, 2), "base": round(base, 2), "bull": round(bull, 2)},
+                              {"name": "归母口径加总", "bear": round(bear, 2), "base": round(base, 2), "bull": round(bull, 2), "total": True}]
+                notes.append(f"scenarios.main 规范化为整体口径（原 {len(non_total)} 条分部行不再等比缩放）")
+                non_total, total_row = sc["main"][:1], sc["main"][1]
 
             def _ok(v):
                 return isinstance(v, (int, float))

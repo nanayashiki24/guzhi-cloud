@@ -44,7 +44,8 @@ BANNED_PATTERNS = [
     ("低估可买", re.compile(r"低估可买")),
     ("持有观望", re.compile(r"持有观望")),
     ("观察区", re.compile(r"观察区")),
-    ("观察线", re.compile(r"观察线")),
+    # 2027-01-01：只拦“观察线”本身，不误伤“可观察线索/可观察的信号”等正常表述
+    ("观察线", re.compile(r"(?<!可)观察线")),
     ("追高赔率转差", re.compile(r"追高赔率转差")),
 ]
 
@@ -666,9 +667,19 @@ class Validator:
                             f"fairRange.{fr_key}={frv}元 与 {cap_key}={cap:.0f}亿/总股本{shares:.2f}亿股="
                             f"{implied:.0f}元 不一致（偏差>20%）——股价区间必须由市值除以总股本得出")
 
-        # Case-First：信息不足/不参与（无确定性 caps）时只保留契约结构，不套旧利润锚/PB 硬规则
-        if getattr(self, "_recipe", None) is not None and getattr(self._recipe, "status", None) == "insufficient_anchor":
+        # Case-First：信息不足/不参与（无确定性 caps）时只保留契约结构，不套旧利润锚/PB 硬规则；
+        # Recipe 存在但无 caps（reference_only 占位结构，caps=现价占位）同样不套旧规则——占位值不是估值。
+        _rc = getattr(self, "_recipe", None)
+        if _rc is not None and (getattr(_rc, "status", None) == "insufficient_anchor"
+                                or not getattr(_rc, "scenario_caps", None)):
             return
+        # 2027-01-01 Recipe caps 豁免口径：Recipe 已按作者案例给出确定性 caps（reliable / reference_only）
+        # 时，caps 由案例公式 + 宽度压缩 + 量级门禁 + 买点纪律约束，旧的“按分类拍倍数”硬规则
+        # （利润锚失效 PB 封顶、C2 盈利地板、SOTP PB 地板、C7 成长上限、银行 bear PB、首锚名称检查）
+        # 与案例公式冲突（例：GENERAL 20PE 微利公司 >3×净资产、含债EV 诊断不给 caps），不再作为硬错误。
+        # Recipe 无 caps（LLM 自给 caps）时旧规则照常生效。
+        _recipe_caps = bool(_rc is not None and getattr(_rc, "scenario_caps", None)
+                            and getattr(_rc, "status", None) in ("reliable", "reference_only"))
         # 作者买点体系：midPoint/watchLine 应等于 baseCap/股本；buyZone 应接近基准价×0.7/0.9
         base_cap = sc.get("baseCap")
         mid = obj.get("midPoint")
@@ -699,10 +710,13 @@ class Validator:
                 for r in cross
             )
             if not has_debt_pe:
-                result.add_error(
-                    "高负债公司（C2）scenarios.cross 必须包含'含债PE'验证路径："
-                    "(市值+总负债-货币现金-合同负债)/归母净利")
-        if method_class == "C8_bank":
+                msg = ("高负债公司（C2）scenarios.cross 必须包含'含债PE'验证路径："
+                       "(市值+总负债-货币现金-合同负债)/归母净利")
+                if _recipe_caps:
+                    result.add_warning(msg + "（Recipe 已含含债EV诊断透镜；cross 缺该行仅提示）")
+                else:
+                    result.add_error(msg)
+        if method_class == "C8_bank" and not _recipe_caps:
             if cross:
                 first_name = str(cross[0].get("name", ""))
                 if "PB" not in first_name.upper() and "净资产" not in first_name and "普通股" not in first_name:
@@ -724,28 +738,32 @@ class Validator:
                             f"银行类（C8）bear 情景隐含 PB={implied_bear_pb:.2f} > 0.5"
                             f"（资产质量恶化情景应给 0.3-0.5PB，参考破净腰斩案例）")
         if method_class == "C1_cycle_price" and cross:
-            pb_id = getattr(self, "_recipe", None).playbook_id if getattr(self, "_recipe", None) is not None else obj.get("playbook")
+            pb_id = _rc.playbook_id if _rc is not None else obj.get("playbook")
             first_name = str(cross[0].get("name", "")) if isinstance(cross[0], dict) else ""
             # 作者天齐/中远海特/牧原案例明确用利润/量价×周期PE（CYCLE_PROFIT/CYCLE_UNIT）；
             # 只有 PB/量价主锚的 CYCLE_PB 才禁 PE 首锚
             if pb_id not in ("CYCLE_PROFIT", "CYCLE_UNIT") and "PE" in first_name.upper() and "PB" not in first_name.upper() and "含债" not in first_name:
-                result.add_error(
-                    "周期PB型公司（CYCLE_PB）主锚不得为PE（利润是价格函数无意义），"
-                    "第一验证路径应为 PB×历史分位 或 单箱/头均经济性（CYCLE_PROFIT/CYCLE_UNIT 周期利润锚除外）")
-        if method_class == "C6_sotp_mixed":
+                msg = ("周期PB型公司（CYCLE_PB）主锚不得为PE（利润是价格函数无意义），"
+                       "第一验证路径应为 PB×历史分位 或 单箱/头均经济性（CYCLE_PROFIT/CYCLE_UNIT 周期利润锚除外）")
+                if _recipe_caps:
+                    result.add_warning(msg + "（Recipe caps 已按 PB 口径给出；cross 首行仅提示）")
+                else:
+                    result.add_error(msg)
+        if method_class == "C6_sotp_mixed" and not _recipe_caps:
             for e in c6_pb_floor_errors(obj):
                 result.add_error(e)
         # 2026-12-28 全量体检新增：微利/亏损利润锚失效下沿、C2 盈利上沿、C7 成长上限、下一年度利润偏离
-        for e in profit_anchor_errors(obj):
-            result.add_error(e)
-        if method_class == "C2_high_debt":
-            for e in c2_profit_floor_errors(obj):
+        if not _recipe_caps:
+            for e in profit_anchor_errors(obj):
                 result.add_error(e)
-        if method_class == "C7_growth_endgame" and obj.get("valuationMode") != "terminal_growth":
-            for e in c7_growth_cap_errors(obj):
-                result.add_error(e)
+            if method_class == "C2_high_debt":
+                for e in c2_profit_floor_errors(obj):
+                    result.add_error(e)
+            if method_class == "C7_growth_endgame" and obj.get("valuationMode") != "terminal_growth":
+                for e in c7_growth_cap_errors(obj):
+                    result.add_error(e)
         for e in forward_profit_errors(obj):
-            result.add_error(e)
+            (result.add_warning if _recipe_caps else result.add_error)(e)
 
     def _check_peers(self, obj: dict, result: ValidationResult):
         """同业可比公司质量硬约束"""

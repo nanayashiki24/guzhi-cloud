@@ -152,8 +152,11 @@ def test_author_buy_levels_discount():
     d = mk(); apply_author_buy_levels(d, "C1_cycle_price")
     assert d["midPoint"] == 10.0 and d["levels"]["watchLine"] == 10.0
     assert d["levels"]["buyZone"] == 7.0 and d["zones"][0]["max"] == 7.0
+    # 2027-01-01：买点折扣按案例库统一 0.7（0.9 来自语录，不作准则）；显式传入 buy_discount 时以传入为准
     d2 = mk(); apply_author_buy_levels(d2, "C0_general")
-    assert d2["levels"]["buyZone"] == 9.0
+    assert d2["levels"]["buyZone"] == 7.0
+    d3 = mk(); apply_author_buy_levels(d3, "C0_general", buy_discount=0.68)
+    assert d3["levels"]["buyZone"] == 6.8
 
 
 def test_author_buy_levels_syncs_price_refs_in_zone_text():
@@ -178,10 +181,11 @@ def test_author_buy_levels_syncs_price_refs_in_zone_text():
         "marketPricing": "1.26元以下属于折价区",
     }
     apply_author_buy_levels(d, "C6_sotp_mixed")
-    assert d["midPoint"] == 1.18 and d["levels"]["buyZone"] == 1.06
+    # 统一折扣 0.7：mid 1.18 × 0.7 = 0.83（原 SOTP 分类按 0.9 得 1.06，已按案例库统一）
+    assert d["midPoint"] == 1.18 and d["levels"]["buyZone"] == 0.83
     z = d["zones"]
-    assert "1.06元及以下" in z[0]["conclusion"] and "净利1.26亿元" in z[0]["conclusion"]
-    assert "1.06至1.18元" in z[1]["conclusion"] and "约1.26倍PB" in z[1]["conclusion"]
+    assert "0.83元及以下" in z[0]["conclusion"] and "净利1.26亿元" in z[0]["conclusion"]
+    assert "0.83至1.18元" in z[1]["conclusion"] and "约1.26倍PB" in z[1]["conclusion"]
     assert "1.18至2.49元" in z[2]["conclusion"]
     assert "高于2.49元" in z[3]["conclusion"]
     assert "1.18元以下" in d["marketPricing"]

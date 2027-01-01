@@ -164,6 +164,13 @@ def _quality_one(o: dict, issues: list) -> dict:
     if isinstance(names, list) and isinstance(pes, list) and isinstance(pbs, list):
         p_len_mismatch = not (len(names) == len(pes) == len(pbs))
     _vr = o.get("valuationRecipe") if isinstance(o.get("valuationRecipe"), dict) else {}
+    # Case-First 状态口径：信息不足不按价格分区；仅参考区间（非买点）的现价低于参考下沿不叫击球区
+    _status = o.get("valuationStatus") or _vr.get("status")
+    _actionable = o.get("actionableBuy", _vr.get("actionableBuy", True))
+    if _status == "insufficient_anchor":
+        zone = "信息不足"
+    elif zone == "击球区" and _actionable is False:
+        zone = "低于参考下沿"
     return {
         "width": width,
         "zone": zone,
@@ -183,10 +190,16 @@ def _quality_one(o: dict, issues: list) -> dict:
 
 def _aggregate_quality(items: list[dict]) -> dict:
     widths = [q["width"] for q in items if isinstance(q.get("width"), (int, float))]
-    zones = {z: 0 for z in _ZONE_ORDER}
+    zones = {z: 0 for z in list(_ZONE_ORDER) + ["低于参考下沿", "信息不足"]}
     for q in items:
         if q.get("zone") in zones:
             zones[q["zone"]] += 1
+        elif q.get("zone"):
+            zones[q["zone"]] = zones.get(q["zone"], 0) + 1
+    status_dist: dict = {}
+    for q in items:
+        k = str(q.get("valuationStatus") or "unknown")
+        status_dist[k] = status_dist.get(k, 0) + 1
     n = len(items) or 1
 
     def avg(key):
@@ -202,6 +215,8 @@ def _aggregate_quality(items: list[dict]) -> dict:
             "gt10": sum(1 for w in widths if w > 10),
         },
         "zone_distribution": zones,
+        "status_distribution": status_dist,
+        "actionable": sum(1 for q in items if q.get("actionableBuy", True)),
         "timestamp_bad": sum(1 for q in items if q["ts_bad"]),
         "timestamp_gap_noise": sum(1 for q in items if q["timestamp_gap"]),
         "placeholder_stocks": sum(1 for q in items if q["placeholder"]),

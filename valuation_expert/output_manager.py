@@ -206,6 +206,11 @@ class OutputManager:
                     "buyZone": levels.get("buyZone", buy_line.get("zone")),
                     "watchLine": levels.get("watchLine"),
                     "fairHigh": levels.get("fairHigh", fair_range.get("high")),
+                    "fairLow": levels.get("fairLow", fair_range.get("low")),
+                    # Case-First 状态：scan 页据此把“仅参考/不参与”的标的从击球区里分开显示
+                    "playbook": obj.get("playbook"),
+                    "valuationStatus": obj.get("valuationStatus"),
+                    "actionableBuy": obj.get("actionableBuy", True),
                     "zones": [
                         {"min": z.get("min"), "max": z.get("max"),
                          "label": z.get("label"), "tone": z.get("tone")}

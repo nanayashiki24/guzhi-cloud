@@ -30,6 +30,7 @@
     .metric .v { font-size: 22px; font-weight: 750; margin-top: 4px; height: 34px; line-height: 34px; overflow: hidden; }
     .metric .note { font-size: 11px; color: #667085; margin-top: 4px; height: 48px; line-height: 1.32; overflow: hidden; }
     .red { color: #d92d20; } .green { color: #079455; } .blue { color: #2563eb; } .amber { color: #b54708; }
+    .grey { color: #667085; }
     .section { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 20px; padding: 22px; margin-top: 20px; box-shadow: 0 8px 24px rgba(16, 24, 40, 0.08); }
     .table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
     table { width: 100%; min-width: 520px; table-layout: fixed; border-collapse: collapse; margin: 12px 0; font-size: 14px; }
@@ -336,11 +337,31 @@
       document.title = d.name + "(" + d.code + ")估值报告｜估值专家";
       $("docTitle").innerHTML = esc(d.name + "(" + d.code + ")估值报告｜估值专家");
       $("h1").innerHTML = esc(d.name + "(" + d.code + ")估值报告");
-      $("heroSub").innerHTML = esc("估值专家 · 数据更新至 " + (d.dataTimestamp || "未标注") + "；现价为页面打开时实时获取，结论随现价联动。");
-      $("mFair").innerHTML = esc(cleanLabel(d.fairRange.text) || ((d.fairRange.low || "—") + " ~ " + (d.fairRange.high || "—") + " 元"));
-      $("mFairNote").innerHTML = esc(d.fairRange.capText || "—");
-      $("mWatch").innerHTML = esc((d.levels.buyZone || "—") + "–" + (d.levels.watchLine || "—") + " 元");
-      $("mWatchNote").innerHTML = esc((d.levels.watchLine || "—") + " 元为偏低区上限，之下为击球区");
+      // 估值状态（Case-First）：reliable 可靠估值 / reference_only 仅参考区间 / insufficient_anchor 信息不足·不参与
+      var _status = d.valuationStatus || "";
+      var _insufficient = (_status === "insufficient_anchor");
+      var _nonActionable = (d.actionableBuy === false || _status === "reference_only");
+      var _statusTxt = _insufficient ? "信息不足 · 不参与（缺可验证锚，不生成估值区间与买点）"
+        : (_nonActionable ? "仅参考区间（情景/假设驱动，不生成可执行击球区）" : "可靠估值（作者案例公式，可执行买点=中枢×0.7）");
+      $("heroSub").innerHTML = esc("估值专家 · 数据更新至 " + (d.dataTimestamp || "未标注") + "；现价为页面打开时实时获取，结论随现价联动。"
+        + (_status ? "估值状态：" + _statusTxt + "。" : ""));
+      if (_insufficient) {
+        $("mFair").innerHTML = "—";
+        $("mFairNote").innerHTML = esc(_statusTxt + ((d.valuationStatusReasons && d.valuationStatusReasons.length) ? "：" + d.valuationStatusReasons.join("；") : ""));
+      } else {
+        $("mFair").innerHTML = esc(cleanLabel(d.fairRange.text) || ((d.fairRange.low || "—") + " ~ " + (d.fairRange.high || "—") + " 元"));
+        $("mFairNote").innerHTML = esc((d.fairRange.capText || "—") + (_nonActionable ? "（仅参考区间）" : ""));
+      }
+      if (_insufficient) {
+        $("mWatch").innerHTML = "—";
+        $("mWatchNote").innerHTML = "信息不足：不生成偏低区/击球区";
+      } else if (_nonActionable) {
+        $("mWatch").innerHTML = esc("—" + "–" + (d.levels.watchLine || "—") + " 元");
+        $("mWatchNote").innerHTML = "仅参考区间：不生成可执行击球区";
+      } else {
+        $("mWatch").innerHTML = esc((d.levels.buyZone || "—") + "–" + (d.levels.watchLine || "—") + " 元");
+        $("mWatchNote").innerHTML = esc((d.levels.watchLine || "—") + " 元为偏低区上限，之下为击球区");
+      }
       $("mExp").innerHTML = esc((d.levels.watchLine || "—") + "–" + (d.levels.fairHigh || d.fairRange.high || "—") + " 元");
       $("mExpNote").innerHTML = esc((d.levels.fairHigh || d.fairRange.high || "—") + " 元为主合理区间上沿，之下为偏贵区");
       var _bz = (d.levels.buyZone != null) ? d.levels.buyZone : d.buyLine.zone;
@@ -374,10 +395,23 @@
     function zoneFor(d, price) {
       var i, z;
       d.zones = d.zones || [];
+      if (d.valuationStatus === "insufficient_anchor") {
+        return { label: "信息不足", tone: "grey", conclusion: "本股缺可验证锚（利润/硬资产/量价证据不足），按作者“看不懂不参与”口径不生成估值区间与买点。", weighing: "需补齐关键输入后再估值；本页结构仅供参考，不构成定价结论。" };
+      }
       for (i = 0; i < d.zones.length; i++) {
         z = d.zones[i];
         var upperOk = (price < z.max) || (i === d.zones.length - 1 && price <= z.max);
-        if (price >= z.min && upperOk) return normalizeZone(z);
+        if (price >= z.min && upperOk) {
+          var nz = normalizeZone(z);
+          if (nz && nz.label === "击球区" && (d.actionableBuy === false || d.valuationStatus === "reference_only")) {
+            // 仅参考区间：现价低于参考下沿不叫“击球区”（非买点）
+            var rz = {}, rk;
+            for (rk in nz) { if (nz.hasOwnProperty(rk)) rz[rk] = nz[rk]; }
+            rz.label = "参考下沿以下（非买点）"; rz.tone = "grey";
+            return rz;
+          }
+          return nz;
+        }
       }
       var last = d.zones[d.zones.length - 1];
       return last ? normalizeZone(last) : { label: "数据不足", tone: "amber", conclusion: "估值数据不足，暂不判断现价位置。", weighing: "估值数据不足，需补齐财务和估值假设后再判断。" };
@@ -540,7 +574,7 @@
       var premium = d.midPoint ? ((price / d.midPoint - 1) * 100) : NaN;
       var vars = { price: safeFmt(price), cap: isFinite(marketCap) ? Math.round(marketCap) : "—", pe: safeFmt(pe, 1), peFwd: safeFmt(peFwd, 1), pb: safeFmt(pb), divYield: safeFmt(divYield, 1), premium: safeFmt(premium, 1) };
       var z = zoneFor(d, price);
-      var toneMap = { green: "green", blue: "blue", amber: "amber", red: "red" };
+      var toneMap = { green: "green", blue: "blue", amber: "amber", red: "red", grey: "grey" };
       var toneClass = toneMap[z.tone] || "amber";
       var badge = $("liveBadge");
       var concl, weigh, ts;
@@ -552,7 +586,7 @@
 
       $("mPos").innerHTML = esc(z.label);
       $("mPos").className = "v " + toneClass;
-      $("mPosNote").innerHTML = esc("主合理区间 " + d.fairRange.low + "–" + d.fairRange.high + " 元，中枢 " + d.midPoint + " 元");
+      $("mPosNote").innerHTML = (d.valuationStatus === "insufficient_anchor") ? "信息不足 · 不参与" : esc("主合理区间 " + d.fairRange.low + "–" + d.fairRange.high + " 元，中枢 " + d.midPoint + " 元" + ((d.actionableBuy === false || d.valuationStatus === "reference_only") ? "（仅参考，非买点）" : ""));
 
       concl = fillText(z.conclusion, vars);
       var pdInfo = null;
@@ -567,7 +601,7 @@
       try { renderCharts(d, marketCap); } catch (e) {}
       try { ts = new Date().toISOString(); } catch (e2) { ts = String(new Date().getTime()); }
       // 供其他程序抓取的当前解析结果
-      window.GUZHI_CURRENT = { code: d.code, name: d.name, price: price, marketCap: Math.round(marketCap), peTTM: vars.pe, peFwd: vars.peFwd, pb: vars.pb, divYield: vars.divYield, live: !!live, zone: z.label, levels: d.levels, conclusion: concl, timestamp: ts };
+      window.GUZHI_CURRENT = { code: d.code, name: d.name, price: price, marketCap: Math.round(marketCap), peTTM: vars.pe, peFwd: vars.peFwd, pb: vars.pb, divYield: vars.divYield, live: !!live, zone: z.label, levels: d.levels, conclusion: concl, valuationStatus: d.valuationStatus || "", actionableBuy: d.actionableBuy !== false, timestamp: ts };
     }
 
     function showError(code) {

@@ -2,8 +2,9 @@
 """输入合同：把底座画像 + 搜索证据解析成统一的 InputValue。
 
 - 每个数值必须带 source/quality/period/origin，Recipe 才能把它写进公式并输出 evidenceUsed
-- 口径：base / derived / evidence；evidence 的 quality 仅 official/derived 可进 caps，
-  estimate 只做敏感性，media/rumor 只做 cross/gaps
+- 口径：base / derived / evidence；evidence 的 quality official/derived 可进 reliable caps，
+  estimate（公开研报一致测算/行业代理量推算）只可进 reference_only 区间（强制无买点），
+  media/rumor 只做 cross/gaps（2027-01-01 P1-5：作者案例允许带来源的公开代理量，但只作参考）
 - 缺失就是缺失：不补默认值、不编造
 """
 from __future__ import annotations
@@ -11,7 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
-_ALLOWED_CAPS_QUALITY = {"base", "derived", "official"}
+RELIABLE_QUALITY = {"base", "derived", "official"}
+_ALLOWED_CAPS_QUALITY = {"base", "derived", "official", "estimate"}
 
 
 @dataclass
@@ -34,7 +36,12 @@ class InputValue:
         return None
 
     def caps_usable(self) -> bool:
+        """可进入 caps（含 estimate → 仅 reference_only）。"""
         return self.quality in _ALLOWED_CAPS_QUALITY
+
+    def reliable(self) -> bool:
+        """可支撑 reliable 状态与可执行买点。"""
+        return self.quality in RELIABLE_QUALITY
 
     def to_dict(self) -> dict:
         return {

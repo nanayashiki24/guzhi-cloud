@@ -30,6 +30,8 @@ def main() -> int:
     ap.add_argument("--code", default="600519")
     ap.add_argument("--llm-timeout", type=float, default=40.0)
     ap.add_argument("--llm-attempts", type=int, default=3)
+    ap.add_argument("--llm-rounds", type=int, default=1, help="整轮探测次数（网关抖动等待重试）")
+    ap.add_argument("--llm-round-wait", type=float, default=0.0, help="两轮之间的等待秒数")
     args = ap.parse_args()
 
     ok = True
@@ -64,36 +66,49 @@ def main() -> int:
             s.trust_env = False
             models = [cfg.llm.model] + [m for m in (cfg.llm.fallback_models or []) if m != cfg.llm.model]
             last_err = None
-            for model in models:
-                try:
-                    for _attempt in range(max(1, args.llm_attempts)):
-                        try:
-                            resp = s.post(
-                                cfg.llm.base_url.rstrip("/") + "/chat/completions",
-                                headers={"Authorization": f"Bearer {cfg.llm.api_key}",
-                                         "Content-Type": "application/json"},
-                                json={"model": model,
-                                      "messages": [{"role": "user", "content": "只回复：OK"}],
-                                      "max_tokens": 8, "temperature": 0},
-                                timeout=args.llm_timeout)
-                            if resp.status_code != 200:
-                                raise RuntimeError(f"HTTP {resp.status_code}")
-                            body = resp.json()
-                            content = (((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-                            if not str(content).strip():
-                                raise RuntimeError("LLM 返回空内容")
-                            print(f"[PASS] LLM 预检（模型已配置，响应正常，第 {models.index(model)+1} 个候选）")
-                            last_err = None
-                            break
-                        except Exception as me:  # noqa: BLE001
-                            last_err = me
-                            if _attempt < max(1, args.llm_attempts) - 1:
-                                # 退避重试：网关偶发 30s 级连接超时时，给后面几次尝试留出恢复时间
-                                time.sleep(3 * (_attempt + 1))
-                    if last_err is None:
-                        break
-                except Exception as me:  # noqa: BLE001
-                    last_err = me
+
+            def _probe_models():
+                """逐个候选模型各试 llm_attempts 次；全部失败返回最后一个异常。"""
+                _last = None
+                for model in models:
+                    try:
+                        for _attempt in range(max(1, args.llm_attempts)):
+                            try:
+                                resp = s.post(
+                                    cfg.llm.base_url.rstrip("/") + "/chat/completions",
+                                    headers={"Authorization": f"Bearer {cfg.llm.api_key}",
+                                             "Content-Type": "application/json"},
+                                    json={"model": model,
+                                          "messages": [{"role": "user", "content": "只回复：OK"}],
+                                          "max_tokens": 8, "temperature": 0},
+                                    timeout=args.llm_timeout)
+                                if resp.status_code != 200:
+                                    raise RuntimeError(f"HTTP {resp.status_code}")
+                                body = resp.json()
+                                content = (((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                                if not str(content).strip():
+                                    raise RuntimeError("LLM 返回空内容")
+                                print(f"[PASS] LLM 预检（模型已配置，响应正常，第 {models.index(model)+1} 个候选）")
+                                return None
+                            except Exception as me:  # noqa: BLE001
+                                _last = me
+                                if _attempt < max(1, args.llm_attempts) - 1:
+                                    # 退避重试：网关偶发 30s 级连接超时时，给后面几次尝试留出恢复时间
+                                    time.sleep(3 * (_attempt + 1))
+                    except Exception as me:  # noqa: BLE001
+                        _last = me
+                return _last
+
+            # 2027-01-01：网关抖动（ConnectTimeout）不应让整个分片 100 只直接放弃；多轮等待重试
+            rounds = max(1, int(args.llm_rounds))
+            for _r in range(rounds):
+                last_err = _probe_models()
+                if last_err is None:
+                    break
+                if _r < rounds - 1:
+                    print(f"[WAIT] LLM 预检第 {_r + 1} 轮失败（{type(last_err).__name__}），"
+                          f"{args.llm_round_wait:.0f}s 后重试")
+                    time.sleep(max(0.0, float(args.llm_round_wait)))
             if last_err is not None:
                 raise last_err
             # 2026-12-31：research 搜索模型单独预检（联网搜索启用时；不打印地址/密钥）

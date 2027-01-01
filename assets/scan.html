@@ -34,7 +34,9 @@
     .kpi .bar { height: 5px; border-radius: 4px; background: #eef2f6; margin-top: 8px; overflow: hidden; }
     .kpi .bar i { display: block; height: 100%; width: 0; }
     .green { color: #079455; } .blue { color: #2563eb; } .amber { color: #b54708; } .red { color: #d92d20; }
+    .grey { color: #667085; }
     .bg-green { background: #079455; } .bg-blue { background: #2563eb; } .bg-amber { background: #b54708; } .bg-red { background: #d92d20; }
+    .bg-grey { background: #98a2b3; }
     .kpi.sel { box-shadow: 0 0 0 2px #2563eb, 0 8px 24px rgba(37, 99, 235, 0.18); }
 
     /* 分布图 */
@@ -66,6 +68,7 @@
     .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
     .tag.green { background: #ecfdf3; color: #079455; } .tag.blue { background: #eff6ff; color: #2563eb; }
     .tag.amber { background: #fffaeb; color: #b54708; } .tag.red { background: #fef3f2; color: #d92d20; }
+    .tag.grey { background: #f2f4f7; color: #667085; }
     .pname { font-weight: 700; }
     .pcode { color: #98a2b3; font-size: 12px; }
     .empty { color: #667085; padding: 30px 12px; text-align: center; }
@@ -159,9 +162,12 @@
     function addEvent(o, e, f) { if (o.addEventListener) o.addEventListener(e, f, false); else if (o.attachEvent) o.attachEvent("on" + e, f); }
 
     // ---- 价格区归类（与单股估值页一致的 zones 映射）----
-    var ZONE_ORDER = ["击球区", "偏低区", "偏贵区", "极端定价"];
-    var ZONE_TONE = { "击球区": "green", "偏低区": "blue", "偏贵区": "amber", "极端定价": "red" };
-    var ZONE_KEY = { "击球区": "hit", "偏低区": "watch", "偏贵区": "rich", "极端定价": "extreme" };
+    // 四档标签契约不变；另加两个“非可执行”显示档：仅参考区间（actionableBuy=false）的现价低于参考下沿
+    // 不叫击球区；信息不足/不参与（valuationStatus=insufficient_anchor）不按价格分区。
+    var ZONE_ORDER = ["击球区", "偏低区", "偏贵区", "极端定价", "参考下沿以下", "信息不足"];
+    var ZONE_TONE = { "击球区": "green", "偏低区": "blue", "偏贵区": "amber", "极端定价": "red", "参考下沿以下": "grey", "信息不足": "grey" };
+    var ZONE_KEY = { "击球区": "hit", "偏低区": "watch", "偏贵区": "rich", "极端定价": "extreme", "参考下沿以下": "reflow", "信息不足": "na" };
+    var PB_LABEL = {"CYCLE_UNIT":"周期量价","CYCLE_PROFIT":"周期利润","CYCLE_PB":"周期PB","HIGH_DEBT":"高负债","CAPACITY_UNIT":"产能五因子","DIVIDEND_BOND":"分红类债","EVENT_TARGET":"事件兑现","SOTP":"SOTP","GROWTH_ANCHOR":"成长PE","GROWTH_TERMINAL":"终局情景","CAPITAL_INTENSIVE_PB":"重资产PB","BANK_PB":"银行PB","REVERSE_PE":"反推要求","ASSET_FLOOR":"资产底","GENERAL":"通用基线","CONTRACT_MFG":"代工PE","GROWTH_VOLUME":"需求空间","INSUFFICIENT":"不参与"};
     // zones 里 label 可能是 "观察"/"偏低"，统一归一到带"区"的显示名。
     function normLabel(l) {
       if (!l) return "极端定价";
@@ -172,14 +178,27 @@
       return l;
     }
     function zoneOf(it, price) {
+      if (it.valuationStatus === "insufficient_anchor") return "信息不足";
       var p = isFinite(price) ? price : it.snapPrice;
       var zs = it.zones || [];
       for (var i = 0; i < zs.length; i++) {
         var z = zs[i];
         var upperOk = (p < z.max) || (i === zs.length - 1 && p <= z.max);
-        if (p >= z.min && upperOk) return normLabel(z.label);
+        if (p >= z.min && upperOk) {
+          var lab = normLabel(z.label);
+          if (lab === "击球区" && it.actionableBuy === false) return "参考下沿以下";
+          return lab;
+        }
       }
       return zs.length ? normLabel(zs[zs.length - 1].label) : "极端定价";
+    }
+    function statusTags(it) {
+      var h = "";
+      var pb = it.playbook || "";
+      if (pb && PB_LABEL[pb]) h += '<span class="pcode">' + esc(PB_LABEL[pb]) + '</span> ';
+      if (it.valuationStatus === "insufficient_anchor") h += '<span class="tag grey">不参与</span> ';
+      else if (it.actionableBuy === false || it.valuationStatus === "reference_only") h += '<span class="tag grey">仅参考</span> ';
+      return h;
     }
     function upMid(it, price) {
       var p = isFinite(price) ? price : it.snapPrice;
@@ -259,21 +278,26 @@
     function curPrice(it) { return isFinite(it.livePrice) ? it.livePrice : it.snapPrice; }
 
     function renderKpis() {
-      var counts = { "击球区": 0, "偏低区": 0, "偏贵区": 0, "极端定价": 0 };
+      var counts = {};
+      for (var z0 = 0; z0 < ZONE_ORDER.length; z0++) counts[ZONE_ORDER[z0]] = 0;
       var total = ITEMS.length;
-      for (var i = 0; i < total; i++) counts[zoneOf(ITEMS[i], curPrice(ITEMS[i]))]++;
+      for (var i = 0; i < total; i++) { var lz = zoneOf(ITEMS[i], curPrice(ITEMS[i])); counts[lz] = (counts[lz] || 0) + 1; }
       var html = "";
       var cards = [
         { k: "击球区", t: "市场定价低于目前公开数据合理定价", cls: "green" },
         { k: "偏低区", t: "合理偏低", cls: "blue" },
         { k: "偏贵区", t: "合理偏贵", cls: "amber" },
-        { k: "极端定价", t: "市场定价高于目前公开数据合理定价", cls: "red" }
+        { k: "极端定价", t: "市场定价高于目前公开数据合理定价", cls: "red" },
+        { k: "参考下沿以下", t: "仅参考区间（非买点），现价低于参考下沿", cls: "grey" },
+        { k: "信息不足", t: "缺可验证锚，不参与估值", cls: "grey" }
       ];
       for (var c = 0; c < cards.length; c++) {
         var card = cards[c], n = counts[card.k], pct = total ? Math.round(n / total * 100) : 0;
         var sel = (currentZone === ZONE_KEY[card.k]) ? " sel" : "";
-        var mlast = (c === cards.length - 1) ? " mlast" : (c % 2 === 1 ? " m2" : "");
-        html += '<div class="kpi ' + card.cls + mlast + sel + '" data-zone="' + ZONE_KEY[card.k] + '">' +
+        // 桌面 4 列：第 4/末尾卡去右边距；≤820px 两列：奇数卡去右边距
+        var mlast = ((c + 1) % 4 === 0 || c === cards.length - 1) ? " mlast" : "";
+        var m2 = (c % 2 === 1) ? " m2" : "";
+        html += '<div class="kpi ' + card.cls + mlast + m2 + sel + '" data-zone="' + ZONE_KEY[card.k] + '">' +
           '<div class="n ' + card.cls + '">' + n + '<span style="font-size:13px;color:#98a2b3;font-weight:600;"> / ' + pct + '%</span></div>' +
           '<div class="l">' + card.k + ' · ' + esc(card.t) + '</div>' +
           '<div class="bar"><i class="bg-' + card.cls + '" style="width:' + pct + '%"></i></div></div>';
@@ -308,7 +332,7 @@
       // echarts 饼图
       if (typeof echarts === "undefined") return;
       if (!distChart) { if (!$("distChart")) return; distChart = echarts.init($("distChart")); }
-      var colorMap = { "击球区": "#079455", "偏低区": "#2563eb", "偏贵区": "#b54708", "极端定价": "#d92d20" };
+      var colorMap = { "击球区": "#079455", "偏低区": "#2563eb", "偏贵区": "#b54708", "极端定价": "#d92d20", "参考下沿以下": "#98a2b3", "信息不足": "#d0d5dd" };
       var data = [];
       for (var d = 0; d < ZONE_ORDER.length; d++) {
         var kk = ZONE_ORDER[d];
@@ -374,7 +398,7 @@
         var liveTag = isFinite(it.livePrice) ? "" : '<span class="pcode">快照</span> ';
         var href = "guzhi.html?stock=" + encodeURIComponent(it.code);
         html += '<tr class="row" data-href="' + href + '">' +
-          '<td><a href="' + href + '" class="pname">' + esc(it.name) + '</a> <span class="pcode">' + esc(it.code) + '</span></td>' +
+          '<td><a href="' + href + '" class="pname">' + esc(it.name) + '</a> <span class="pcode">' + esc(it.code) + '</span> ' + statusTags(it) + '</td>' +
           '<td><span class="tag ' + cls + '">' + esc(lab) + '</span></td>' +
           '<td class="r">' + liveTag + fmt(p) + '</td>' +
           '<td class="r">' + (it.midPoint != null ? fmt(it.midPoint) : "—") + '</td>' +

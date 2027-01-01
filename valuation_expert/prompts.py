@@ -26,7 +26,7 @@ DATA_CONTRACT = """## 数据契约（输出 JSON 结构规范，20 个必填顶�
 1. 基础：code、market(sh/sz)、symbol("sh"+代码)、name、dataTimestamp(YYYY-MM-DD，必须填本次行情取数当日，不是财报报告期)、shares(总股本/亿股)
 2. snapshot：price、marketCap(亿)、epsTTM、bps、netProfitTTM(亿)、equityParent(归母净资产/亿)、peTTM、pb、divYield(%)、epsFwd(自建基准情景下一年度EPS，非卖方一致预期)、dps、forwardNetProfit(自建基准情景下一年度归母净利/亿)、high52、low52、note
 3. fairRange：{low, high, lowCap, highCap, text, capText}。text 只写价格区间（如 "5.8 ~ 13.0 元"），禁止含"市值"；市值写 capText。
-4. buyLine：{zone(击球区上限), watch(偏低区上限), text(≤24字), watchText(≤24字), zoneNote(≤24字)}。按作者折扣规则：以基准合理市值/股本 = midPoint；击球区上限 buyZone = midPoint × 0.7（周期/高负债/产能驱动/事件/成长/高不确定）或 × 0.9（分红稳定/银行/平台混合/通用稳健），且不得低于 fairLow；偏低区上限 watchLine = midPoint（基准合理价值）；不得把击球区做成区间固定百分数。
+4. buyLine：{zone(击球区上限), watch(偏低区上限), text(≤24字), watchText(≤24字), zoneNote(≤24字)}。按作者折扣规则：以基准合理市值/股本 = midPoint；击球区上限 buyZone = midPoint × 0.7（作者案例口径：北汽蓝谷目标低端×0.7、赛力斯 0.68–0.7；不再按分类区分 0.9），且不得低于 fairLow；偏低区上限 watchLine = midPoint（基准合理价值）；不得把击球区做成区间固定百分数。
 5. midPoint：数字（基准情景合理价，约等于 baseCap / shares，不是对象）
 6. levels：{fairLow, fairHigh, watchLine, buyZone, midPoint}，须与 fairRange/buyLine/midPoint 一致，且 fairLow <= buyZone <= watchLine <= midPoint <= fairHigh；watchLine 与 midPoint 都对应基准情景合理价
 7. zones：**必须恰好 4 个对象**（少一个都会被校验器判错），按顺序覆盖 击球区/偏低区/偏贵区/极端定价，min/max 与 levels 完全一致：
