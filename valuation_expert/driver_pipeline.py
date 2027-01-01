@@ -650,7 +650,8 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
         "equityParent": b0.get("parent_equity"),
         "peTTM": q.get("pe_ttm"),
         "pb": q.get("pb"),
-        "divYield": q.get("dividend_yield"),
+        "divYield": q.get("dividend_yield") if q.get("dividend_yield") is not None else ((getattr(profile, "derived", {}) or {}).get("dividend_yield") if profile is not None else None),
+        "dividend_yield": q.get("dividend_yield") if q.get("dividend_yield") is not None else ((getattr(profile, "derived", {}) or {}).get("dividend_yield") if profile is not None else None),
         "high52": q.get("high52"),
         "low52": q.get("low52"),
     })
@@ -787,8 +788,25 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
             upe = ub.get("pe") if isinstance(ub.get("pe"), dict) else ((getattr(recipe, "driver_tree", None) or {}).get("pe") if isinstance((getattr(recipe, "driver_tree", None) or {}).get("pe"), dict) else {})
             if upe and upe.get("low") is not None:
                 pe_txt = f"参考PE {upe.get('low')}–{upe.get('high') or upe.get('base')}倍"
-        row_s["anchor"] = pe_txt or "按主透镜生态位倍数评估"
-    data["segments"] = seg_rows[:6]
+        if ((getattr(recipe, "driver_tree", None) or {}).get("valuationMode")) == "dividend_bond":
+            row_s["anchor"] = "长期分红现金流折现估值"
+        else:
+            row_s["anchor"] = pe_txt or "按主透镜生态位倍数评估"
+    # 去重（fin 与 anchor 完全相同的行只保留一条），避免类债下“各类乳品”与“液体乳”两行雷同
+    _dedup_segs = []
+    for _sr in seg_rows:
+        if not any(_sr["fin"] == _x["fin"] and _sr["fin"] != "见底座分部构成" for _x in _dedup_segs):
+            _dedup_segs.append(_sr)
+    for _rs0 in _raw_segs:
+        if len(_dedup_segs) >= 3:
+            break
+        if not any(str(_rs0.get("item"))[:4] in _x["biz"] or _x["biz"][:4] in str(_rs0.get("item")) for _x in _dedup_segs):
+            _gm0 = _rs0.get("gross_margin")
+            _rv0 = _rs0.get("revenue")
+            _fin0 = (f"{str(_rs0.get('item'))[:10]}收入{_rv0:.1f}亿" if isinstance(_rv0, (int, float)) else str(_rs0.get("item"))) + (f"、毛利率{_gm0:.1f}%" if isinstance(_gm0, (int, float)) else "")
+            _dedup_segs.append({"biz": str(_rs0.get("item"))[:14], "fin": _fin0[:42], "moat": "品牌与渠道规模支撑议价能力",
+                                "anchor": ("长期分红现金流折现估值" if (getattr(recipe, "driver_tree", None) or {}).get("valuationMode") == "dividend_bond" else "按主透镜生态位倍数评估")})
+    data["segments"] = _dedup_segs[:6]
     data.pop("segmentsText", None)
 
     # 其它契约数组兜底（LLM 漏给或长度不足时补齐，不硬写内容）

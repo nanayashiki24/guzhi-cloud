@@ -996,14 +996,17 @@ def build_cross_lenses(profile, raw_data: dict, forensics: dict, eval_out: dict,
         div_t = _f_or_none(d.get("annual_dividend_total"))
         y10 = _f_or_none(d.get("yield_10y"))
         if div_t and div_t > 0 and y10 and y10 > 0:
-            r = cf.dividend_bond(div_t * 0.9, div_t * 1.05, y10, stress_bp=100.0)
+            # 长期要求回报率与主类债模型一致采用 max(2.78%, 10Y) 下限，避免 1.56% 即期低利率放大出与主模型脱节的交叉值
+            y_req = round(max(2.78, float(y10)), 2)
+            r = cf.dividend_bond(div_t * 0.9, div_t * 1.05, y_req, stress_bp=100.0)
             low = r["outputs"]["market_cap_low_yi"]
             high = r["outputs"]["market_cap_high_yi"]
-            mid = round(div_t / (y10 / 100.0), 2)
+            mid = round(div_t / (y_req / 100.0), 2)
+            _div_bond_label = "分红÷长期收益率类债交叉透镜" if y_req != y10 else "分红÷国债类债交叉透镜"
             lenses.append(LensResult(
-                id="dividend_bond", label="分红÷国债类债交叉透镜", formula_id="dividend_bond",
-                inputs={"annual_dividend_total": div_t, "yield_10y": y10},
-                steps=[f"可持续分红代理 {round(div_t*0.9,1)}~{round(div_t*1.05,1)} 亿 ÷ 10Y国债 {y10}% → {low}~{high} 亿（中枢 {mid} 亿）",
+                id="dividend_bond", label=_div_bond_label, formula_id="dividend_bond",
+                inputs={"annual_dividend_total": div_t, "yield_10y": y10, "long_term_req_yield_pct": y_req},
+                steps=[f"审慎分红代理 {round(div_t*0.9,1)}~{round(div_t*1.05,1)} 亿 ÷ 长期要求回报率 {y_req}%（即期10Y {y10}%）→ {low}~{high} 亿（中枢 {mid} 亿）",
                        f"+100bp 压力情景（system_stress 系统扩展，非作者原话）：{r['outputs']['stress_market_cap_low_yi']} 亿"],
                 caps={"bearCap": low, "baseCap": mid, "bullCap": high}, status="reference_only",
                 kpis={"yield_10y": y10, "stress_100bp_cap": r["outputs"]["stress_market_cap_low_yi"]},

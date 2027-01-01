@@ -217,7 +217,7 @@
     var html = '<h3 style="margin-top:0">数量关系交互沙盘（拖动滑块试算假设）</h3>' +
       '<p class="small">主透镜：' + escapeHtml(dt.title || "主营驱动") + ' ｜ 商业拓扑：' + escapeHtml(dt.topology || "") +
       (dt.whyNotVolumePrice ? ' ｜ 建模说明：' + escapeHtml(dt.whyNotVolumePrice) : '') + '</p>' +
-      '<p class="small">基准结果由 Python 确定性计算；此处拖动仅作本地假设试算，不改变报告数值。虚线/下方显示的是当前输入下的基准三档。</p>' +
+      '<p class="small">基准结果由 Python 确定性计算；此处仅作本地假设试算，不改变报告数值；未拖动时按各情景保守/中性/乐观输入试算，拖动某滑块后该变量在三个情景中统一取你的试算值。</p>' +
       '<div id="sbResult" class="card" style="margin:10px 0;background:#f8fafc"></div><div id="sbSliders"></div>';
 
     if (d.bullBearBalance && (d.bullBearBalance.bullArgs.length || d.bullBearBalance.bearArgs.length)) {
@@ -250,7 +250,6 @@
       if (minV >= maxV || maxV <= 0) { minV = 0; maxV = Math.max(hi * 1.5, 1); }
       var step = (maxV - minV) / 200;
       var init = Number(v.base != null ? v.base : lo);
-      state[v.id] = init;
       slidersHtml += '<div style="margin:8px 0;font-size:13px">' +
         '<div><b>' + escapeHtml(v.label) + '</b>（' + escapeHtml(v.unit || "") + '）：<span id="sbv_' + idx + '" class="blue">' + fmt(init, 3) + '</span> ' +
         '<span class="small">（基准 ' + escapeHtml(fmt(v.base, 3)) + '，区间 ' + escapeHtml(fmt(v.low, 3)) + '~' + escapeHtml(fmt(v.high, 3)) + '）</span></div>' +

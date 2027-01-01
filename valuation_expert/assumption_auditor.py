@@ -211,17 +211,9 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
             if _ann_revs_all and _vb and _vu and _vb > 0:
                 _m = len(_ann_revs_all) // 2
                 _med_rev_yi = _ann_revs_all[_m] if len(_ann_revs_all) % 2 else (_ann_revs_all[_m - 1] + _ann_revs_all[_m]) / 2.0
-                # 若分部是部分业务（营收占比<60%），按 F9 营收占比折算分部营收中位数
-                _seg_r_pct = None
-                try:
-                    from .deconstructor import _match_f9_segment as _mf9_eq
-                    _f9_s = ((((raw_data or {}).get("segment_detail") or {}).get("segment_history") or [{}])[0].get("items")) or []
-                    _ms_eq = _mf9_eq(str(u.get("name") or ""), _f9_s)
-                    if _ms_eq and _f(_ms_eq.get("revenue_pct")):
-                        _seg_r_pct = float(_ms_eq["revenue_pct"]) / 100.0
-                except Exception:
-                    pass
-                _rev_for_eq = _med_rev_yi * (_seg_r_pct if (_seg_r_pct and _seg_r_pct > 0) else 1.0)
+                # 用全公司历史营收中位数作分子（出栏量是生产端总量，F9 对外收入占比扣除了自宰自销内部抵消，乘占比会导致均价折半失真！）
+                # 若业务分部有纯外部贸易杂质（如商贸占比极高），分部毛利率若显著低于合并则此处仅适用于大宗生产主业
+                _rev_for_eq = _med_rev_yi
                 try:
                     from .formula_engine import revenue_factor_with_weight as _rfw_eq
                     _fp_eq, _ = _rfw_eq(_vu, str(pr_v.get("unit") or ""), _f(u.get("weight_kg")) or 0.0)
@@ -230,13 +222,15 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
                 except Exception:
                     pass
             # 反推均衡价合理性校验：历史均价与当前现货价的比值通常处于 0.6~3.5 倍周期带内；若反推出极端失真值（如夹具营收占位 100 亿导致算成 1.2 元猪价），弃用该反推
-            if _eq_price is not None and (spot_price <= 0 or _eq_price < spot_price * 0.6 or _eq_price > spot_price * 3.5):
+            if _eq_price is not None and (spot_price <= 0 or _eq_price < spot_price * 0.8 or _eq_price > spot_price * 3.2):
                 _eq_price = None
             if _eq_price is None or _eq_price <= 0:
                 # 历史收入序列缺失时的兜底参照：只取价格变量自身原始输入的上沿/初值，绝不引用 c_base（避免成本越高估值价越高）！
                 _p_hi_orig = _f(pr_v.get("_orig_high_for_eq")) or _f(pr_v.get("high")) or _f(pr_v.get("base")) or p_base
                 # 兜底也与本公司成本 c_base 无关：只由现货价 spot_price 与原始价格三档上沿决定（消除任何 c_base 依赖）
-                _eq_price = max(spot_price * 1.45, _p_hi_orig)
+                # 兜底采用作者牧原案例固定金额价差思路（L1082：猪价 20 − 成本 15.5 = 4.5 元/kg 固定价差），但乘以公司价格尺度：
+                # 此处用“当前价格初值尺度”而非 c_base 比例，避免高成本抬价；取现货价的 1.65 倍作为周期恢复中枢
+                _eq_price = max(spot_price * 1.65, _p_hi_orig)
             # 均衡价三档：中枢±8% 窄幅波动带（贴近作者 20–22 元均衡波动带宽度，区间宽度约 1.6–1.9x）
             pr_v["low"] = round(_eq_price * 0.94, 4)
             norm_price = round(_eq_price, 4)
