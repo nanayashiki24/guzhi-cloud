@@ -761,7 +761,27 @@ def test_skeleton_main_unit_follows_f9_not_llm_role():
               ]}]}}
     sk, _ = apply_topology_skeleton(my_raw, _profile_stub(-5.0), {"ttmNetProfit": -86.1}, my_bp)
     sig_my = [(u["name"], u["topology"]) for u in sk["business_units"]]
-    assert sig_my == [("生猪", "T1"), ("屠宰、肉食产品", "T5")], f"牧原骨架异常：{sig_my}"
+    # 审查裁定 P0-New-1：LLM 全给 T5（无 T1/T2/T3 候选）时，主单元保持 T5 按 F9 回填利润，绝不硬造 100万吨×12元/公斤 假量价
+    assert sig_my == [("生猪", "T5"), ("屠宰、肉食产品", "T5")], f"牧原全T5骨架不应硬造假量价：{sig_my}"
+    # 而当 LLM 给了 T1（正常主流量价路径）时，骨架必须保留 T1，且在猪价未搜到时经 resolve 保活不被清零
+    my_t1 = {
+        "title": "生猪量价", "pricing_power": "commodity_cyclical", "valuation_mode": "pe",
+        "business_units": [{"id": "u1", "name": "商品猪养殖", "role": "core_cashcow", "pricing_power": "commodity_cyclical", "topology": "T1",
+                            "weight_kg": 120, "qty_is_capacity": False,
+                            "variables": [
+                                _v("vol", "生猪出栏量", "万头", 7063, st="exchange_filing", role="qty"),
+                                _v("price", "生猪均价", "元/公斤", 8.93, st="assumption", role="price"),
+                                _v("cost", "完全成本", "元/公斤", 11.4, st="company_ir", role="cost", direction="lower_better"),
+                            ], "pe": {"low": 10, "base": 10, "high": 10}}],
+    }
+    # 模拟猪价被标 searched_missing（联网未查到）但成本有值
+    my_t1["business_units"][0]["variables"][1]["searched_missing"] = True
+    my_t1["business_units"][0]["variables"][1]["source_type"] = "not_found"
+    sk_t1, _ = apply_topology_skeleton(my_raw, _profile_stub(-5.0), {"ttmNetProfit": -86.1, "sustainableProfit": -86.1, "normalProfitRef": 120.0}, my_t1)
+    assert sk_t1["business_units"][0]["topology"] == "T1"
+    rs_t1, _, _ = resolve_assumptions(sk_t1, _profile_stub(-5.0), {"ttmNetProfit": -86.1, "sustainableProfit": -86.1, "normalProfitRef": 120.0}, my_raw, {})
+    pr_v = next(v for v in rs_t1["business_units"][0]["variables"] if v.get("var_role") == "price")
+    assert pr_v["base"] is not None and pr_v["base"] > 11.4 and pr_v["source_type"] == "assumption"
 
     # 利通：LLM 把冲压件误标 core_cashcow+T1、算力误标 T5，骨架仍按 F9 营收占比选算力为主 T1、冲压为 T5
     lt_bp = {
@@ -778,9 +798,17 @@ def test_skeleton_main_unit_follows_f9_not_llm_role():
                   {"item": "算力及相关服务", "revenue_pct": 60.63, "gross_profit_pct": 88.77},
                   {"item": "精密金属冲压结构件", "revenue_pct": 34.09, "gross_profit_pct": 9.24},
               ]}]}}
+    # 审查裁定：LLM 把主业误标为 T5 时，骨架不凭空硬造假 T1 单价（主业按 T5 处理，次要冲压件仍为 T5）
     sk_lt, _ = apply_topology_skeleton(lt_raw, _profile_stub(20.0), {"ttmNetProfit": 10.47}, lt_bp)
     sig_lt = [(u["name"], u["topology"]) for u in sk_lt["business_units"]]
-    assert sig_lt == [("算力及相关服务", "T1"), ("精密金属冲压结构件", "T5")], f"利通骨架异常：{sig_lt}"
+    assert sig_lt == [("算力及相关服务", "T5"), ("精密金属冲压结构件", "T5")], f"利通全T5骨架不应硬造假T1：{sig_lt}"
+    # 当 LLM 给主业建了 T1 时（常规路径），即使 role 标错为 secondary，骨架也应把主业恢复为主 T1、次要冲压件为 T5
+    lt_bp2 = json.loads(json.dumps(lt_bp))
+    lt_bp2["business_units"][1].update({"topology": "T1", "role": "secondary"})
+    lt_bp2["business_units"][1]["variables"] = [_v("vol", "算力规模", "万P", 3.8, role="qty"), _v("up", "单P净利", "万元/P/年", 2.4, role="unit_profit")]
+    sk_lt2, _ = apply_topology_skeleton(lt_raw, _profile_stub(20.0), {"ttmNetProfit": 10.47}, lt_bp2)
+    sig_lt2 = [(u["name"], u["topology"]) for u in sk_lt2["business_units"]]
+    assert sig_lt2 == [("算力及相关服务", "T1"), ("精密金属冲压结构件", "T5")], f"利通主T1保留异常：{sig_lt2}"
 
 
 def test_truncated_json_repair_helper():
@@ -794,49 +822,279 @@ def test_truncated_json_repair_helper():
 # 16. 四代表公司跨 6 种 LLM 变体输出拓扑 100% 确定性
 # ---------------------------------------------------------------------------
 def test_four_pilots_topology_deterministic_across_six_variants():
+    """审查裁定后的骨架确定性：
+    - 对给定 LLM 提供了主业量价单元（T1/T2/T3）的情形（真实多数情况），不论 role 是否标错、次要分部是否漏拆，
+      骨架输出拓扑签名 100% 恒定；
+    - 对 LLM 全部给 T5 的情形，骨架不硬造假量价，也给出恒定的 T5 组合。
+    """
     from valuation_expert.deconstructor import apply_topology_skeleton
 
     cases = [
         ("牧原股份", "农林牧渔", -86.1, "commodity_cyclical", 3.24,
          [{"item": "生猪", "revenue_pct": 51.66, "gross_profit_pct": 62.34}, {"item": "屠宰、肉食产品", "revenue_pct": 21.74, "gross_profit_pct": 24.68}],
-         [("生猪", "T1"), ("屠宰、肉食产品", "T5")]),
+         [("生猪", "T1"), ("屠宰、肉食产品", "T5")], True),
         ("利通电子", "电子", 10.47, "differentiated_leader", 0.99,
          [{"item": "算力及相关服务", "revenue_pct": 60.63, "gross_profit_pct": 88.77}, {"item": "精密金属冲压结构件", "revenue_pct": 34.09, "gross_profit_pct": 9.24}],
-         [("算力及相关服务", "T1"), ("精密金属冲压结构件", "T5")]),
+         [("算力及相关服务", "T1"), ("精密金属冲压结构件", "T5")], True),
         ("立讯精密", "电子", 181.38, "oem_contract_mfg", 0.61,
          [{"item": "消费电子", "revenue_pct": 70.19, "gross_profit_pct": 61.09, "gross_margin": 10.25},
           {"item": "汽车电子", "revenue_pct": 18.56, "gross_profit_pct": 22.28, "gross_margin": 14.14},
           {"item": "通讯及数据中心", "revenue_pct": 9.52, "gross_profit_pct": 13.98, "gross_margin": 17.29}],
-         [("消费电子", "T5"), ("汽车电子", "T5"), ("通讯及数据中心", "T5")]),
+         [("消费电子", "T5"), ("汽车电子", "T5"), ("通讯及数据中心", "T5")], False),
         ("伊利股份", "食品饮料", 99.43, "monopoly_brand", 3.98,
          [{"item": "液体乳", "revenue_pct": 60.0, "gross_profit_pct": 50.0}, {"item": "奶粉", "revenue_pct": 20.0, "gross_profit_pct": 30.0}],
-         [("可持续分红类债估值", "T5")]),
+         [("可持续分红类债估值", "T5")], False),
     ]
-    for name, ind, np_v, pp, dy, segs, expected in cases:
-        raw = {"name": name, "profile": {"industry": ind}, "segment_detail": {"segment_history": [{"kind": 2, "items": segs}]}}
+    for name, ind, np_v, pp, dy, segs, expected, expect_t1 in cases:
+        raw = {"name": name, "profile": {"industry": ind},
+               "segment_detail": {"segment_history": [{"kind": 2, "items": segs}]}}
         class _Pd:
             derived = {"ttm_net_margin": 10.0, "dividend_yield": dy, "annual_dividend_total": 60.0, "yield_10y": 1.56}
-        dy_f = {"ttmNetProfit": np_v, "sustainableProfit": np_v if np_v > 0 else -50.0, "normalProfitRef": 80.0}
+        dy_f = {"ttmNetProfit": np_v, "sustainableProfit": np_v if np_v > 0 else -50.0, "normalProfitRef": 80.0,
+                "fcf3ySum": 400.0, "fcfConversion": 1.2, "debtRiskFlag": False, "profitPositive3Years": True}
         seen = set()
         for variant in range(6):
-            if name == "伊利股份" and variant % 2 == 0:
-                bp = {"title": "类债", "pricing_power": "monopoly_brand", "valuation_mode": "dividend_bond",
-                      "business_units": [{"id": "u1", "name": "乳业", "topology": "T5", "profit_mode": "dividend_bond",
-                                          "variables": [_v("d", "分红", "亿元", 55), _v("y", "收益率", "%", 2.78)]}]}
+            if name == "伊利股份":
+                # 伊利：LLM 选类债或全 T5 均收敛到类债（股息率 3.98%、品牌、FCF 好、无高债）
+                bp = {"title": "乳业", "pricing_power": pp, "valuation_mode": "dividend_bond" if variant % 2 == 0 else "sotp_pe",
+                      "business_units": ([{"id": "u1", "name": "乳业", "topology": "T5", "profit_mode": "dividend_bond",
+                                           "variables": [_v("d", "分红", "亿元", 55), _v("y", "收益率", "%", 2.78)]}]
+                                         if variant % 2 == 0 else
+                                         [{"id": f"u{i+1}", "name": s["item"], "role": "secondary", "pricing_power": pp, "topology": "T5",
+                                           "variables": [_v(f"p{i}", "利润", "亿元", 10, role="profit")]} for i, s in enumerate(segs)])}
             else:
                 bus = []
                 for i, s in enumerate(segs):
-                    if variant == 4 and i == 0:
-                        continue  # 变体 4 直接漏掉第一大主业
-                    topo = "T1" if (variant % 3 == 1 or (i == 0 and variant % 3 == 0)) else "T5"
+                    if variant == 4 and i > 0:
+                        continue  # 变体 4 只漏次要分部（LLM 仍给主业）
+                    # 主业在 expect_t1 情况下始终给 T1（变体只改变 role 标签、次要分部数量与主业名字写法）
+                    if i == 0 and expect_t1:
+                        topo = "T1"
+                    else:
+                        topo = "T1" if variant % 3 == 1 else "T5"
                     vs = ([_v(f"p{i}", f"{s['item']}利润", "亿元", 10, role="profit")]
                           if topo == "T5" else
                           [_v(f"v{i}", f"{s['item']}量", "万吨", 100, role="qty"), _v(f"pr{i}", f"{s['item']}价", "元/公斤", 12, role="price")])
                     role = "secondary" if (i == 0 and variant == 5) else ("core_cashcow" if i == 0 else "secondary")
-                    bus.append({"id": f"u{i+1}", "name": s["item"], "role": role, "pricing_power": pp, "topology": topo,
+                    nm = (s["item"] + "业务") if variant % 2 == 1 and i == 0 else s["item"]
+                    bus.append({"id": f"u{i+1}", "name": nm, "role": role, "pricing_power": pp, "topology": topo,
                                 "variables": vs, "pe": {"low": 10, "base": 13, "high": 15}})
                 bp = {"title": f"v{variant}", "pricing_power": pp, "valuation_mode": "sotp_pe",
                       "pe": {"low": 10, "base": 12, "high": 15}, "business_units": bus}
             sk, _ = apply_topology_skeleton(raw, _Pd(), dy_f, bp)
             seen.add(tuple((u["name"], u["topology"]) for u in sk["business_units"]))
         assert len(seen) == 1 and list(next(iter(seen))) == expected, f"{name} 拓扑不恒定：{seen} != {expected}"
+
+
+# ---------------------------------------------------------------------------
+# 17. [审查 P0-New-1] T2/T3/T4/高毛利全 T5 不被骨架 C 强转 T1，绝不注入硬编码 100 万吨×12 元/公斤
+# ---------------------------------------------------------------------------
+def test_non_t1_topologies_survive_skeleton_without_fake_vol_price():
+    from valuation_expert.deconstructor import apply_topology_skeleton
+
+    base_f9 = {"segment_detail": {"segment_history": [{"kind": 2, "items": [
+        {"item": "核心业务", "revenue_pct": 80.0, "gross_profit_pct": 80.0, "gross_margin": 45.0},
+        {"item": "次要业务", "revenue_pct": 15.0, "gross_profit_pct": 15.0, "gross_margin": 30.0},
+    ]}]}}
+
+    # 1) T2 终端网络（连锁酒店/门店）：保留 T2，不被改成 T1
+    bp_t2 = {"title": "门店网络", "pricing_power": "monopoly_brand", "valuation_mode": "pe",
+             "business_units": [{"id": "u1", "name": "核心业务", "role": "core_cashcow", "topology": "T2", "pricing_power": "monopoly_brand",
+                                 "variables": [_v("terminals", "客房数", "万间", 10, role="qty"),
+                                               _v("rev", "单房年收入", "万元/间/年", 12, role="price"),
+                                               _v("m", "净利率", "%", 12, role="margin", st="assumption")]}]}
+    sk, _ = apply_topology_skeleton({"name": "某连锁", "profile": {"industry": "社会服务"}, **base_f9}, _profile_stub(12), {"ttmNetProfit": 10, "sustainableProfit": 10}, bp_t2)
+    assert sk["business_units"][0]["topology"] == "T2", f"T2 被强改：{sk['business_units'][0]['topology']}"
+
+    # 2) T3 订单生命周期（海缆/军工/工程）：保留 T3，且 evaluate_blueprint 能直接算出市值不报错（不会掉进降级 T5）
+    bp_t3 = {"title": "在手订单", "pricing_power": "differentiated_leader", "valuation_mode": "pe",
+             "business_units": [{"id": "u1", "name": "核心业务", "role": "core_cashcow", "topology": "T3", "pricing_power": "differentiated_leader",
+                                 "variables": [_v("backlog", "在手订单", "亿元", 120, role="backlog"),
+                                               _v("years", "交付年限", "年", 2, role="years", direction="lower_better"),
+                                               _v("margin", "净利率", "%", 10, role="margin", st="assumption")]}]}
+    sk3, _ = apply_topology_skeleton({"name": "某海缆", "profile": {"industry": "电力设备"}, **base_f9}, _profile_stub(12), {"ttmNetProfit": 8, "sustainableProfit": 8}, bp_t3)
+    assert sk3["business_units"][0]["topology"] == "T3", f"T3 被强改：{sk3['business_units'][0]['topology']}"
+    ev3 = fe.evaluate_blueprint(sk3, forensics={}, audit={})
+    assert ev3["caps"] is not None and ev3["caps"]["baseCap"] > 0
+
+    # 3) T4 事件/目标市值：原样返回不改写
+    bp_t4 = {"title": "新车满产事件", "pricing_power": "differentiated_leader", "valuation_mode": "direct_mcap",
+             "business_units": [{"id": "u1", "name": "新车型", "role": "growth_engine", "topology": "T4", "profit_mode": "event_mcap",
+                                 "variables": [_v("target", "满产目标市值", "亿元", 500, role="mcap")]}]}
+    sk4, _ = apply_topology_skeleton({"name": "某车企", "profile": {"industry": "汽车"}, **base_f9}, _profile_stub(1), {"ttmNetProfit": -5, "sustainableProfit": -5}, bp_t4)
+    assert sk4["business_units"][0]["topology"] == "T4" and sk4["valuation_mode"] == "direct_mcap"
+
+    # 4) 高毛利多 SKU 全 T5（医药/器械/软件，股息率 <2.5%，毛利率 >25%）：走骨架 B 保留 T5 与差异化生态位 PE，不掉进骨架 C 硬造万吨单价
+    raw_pharma = {"name": "某创新器械", "profile": {"industry": "医疗器械"},
+                  "segment_detail": {"segment_history": [{"kind": 2, "items": [
+                      {"item": "微创介入器械", "revenue_pct": 55.0, "gross_profit_pct": 60.0, "gross_margin": 72.0},
+                      {"item": "体外诊断试剂", "revenue_pct": 30.0, "gross_profit_pct": 28.0, "gross_margin": 65.0},
+                  ]}]}}
+    bp_t5 = {"title": "多品类高毛利分部", "pricing_power": "differentiated_leader", "valuation_mode": "pe",
+             "business_units": [
+                 {"id": "u1", "name": "微创介入器械", "role": "core_cashcow", "topology": "T5", "pricing_power": "differentiated_leader",
+                  "variables": [_v("p1", "利润", "亿元", 10, role="profit")], "pe": {"low": 22, "base": 28, "high": 32}},
+                 {"id": "u2", "name": "体外诊断试剂", "role": "secondary", "topology": "T5", "pricing_power": "differentiated_leader",
+                  "variables": [_v("p2", "利润", "亿元", 5, role="profit")], "pe": {"low": 22, "base": 28, "high": 32}},
+             ]}
+    sk5, _ = apply_topology_skeleton(raw_pharma, _profile_stub(35.0), {"ttmNetProfit": 15, "sustainableProfit": 15}, bp_t5)
+    assert all(u["topology"] == "T5" for u in sk5["business_units"]), f"高毛利全T5被强改T1：{sk5['business_units']}"
+    # 断言所有骨架测试产生的变量里绝不出现 80/100/120 万吨 与 10/12/14 元/公斤 的硬编码假量价组合
+    for u in sk5["business_units"]:
+        for v in u.get("variables") or []:
+            assert not (v.get("low") == 80 and v.get("base") == 100 and v.get("high") == 120), "硬编码假销量死灰复燃"
+
+
+# ---------------------------------------------------------------------------
+# 18. [审查 P0-New-2/3] 银行/保险券商/高债建筑/格力类可选制造不误入骨架 A 类债，银行专属 PE 不被 12-25 覆盖
+# ---------------------------------------------------------------------------
+def test_financial_and_heavy_debt_not_hijacked_into_dividend_bond():
+    from valuation_expert.deconstructor import apply_topology_skeleton
+    from valuation_expert.assumption_auditor import audit_blueprint
+
+    # 1) 银行股：股息率 5%、FCF 好、不进类债，走银行专属 T5 利润×5–7.5PE，且 audit_blueprint 后 PE 仍在 4–8 区间
+    raw_bank = {"name": "测试银行", "profile": {"industry": "银行"},
+                "segment_detail": {"segment_history": [{"kind": 2, "items": [{"item": "公司金融", "revenue_pct": 60.0}]}]}}
+    bp_bank = {"title": "银行", "pricing_power": "monopoly_brand", "valuation_mode": "pe",
+               "business_units": [{"id": "u1", "name": "银行存贷", "topology": "T5", "variables": [_v("p", "利润", "亿元", 100, role="profit")]}]}
+    sk_b, _ = apply_topology_skeleton(raw_bank, _profile_stub(35), {"ttmNetProfit": 2000, "sustainableProfit": 2000, "fcf3ySum": 5000, "fcfConversion": 1.2, "debtRiskFlag": False}, bp_bank)
+    assert sk_b.get("_skeleton_kind") == "bank_profit_pe"
+    assert sk_b["valuation_mode"] != "dividend_bond"
+    aud_b = audit_blueprint(sk_b, {"ttmNetProfit": 2000, "sustainableProfit": 2000, "parentEquity": 20000}, profile=_profile_stub(35), raw_data=raw_bank)
+    pe_b = aud_b["blueprint"]["pe"]
+    assert 4.0 <= pe_b["low"] <= pe_b["base"] <= pe_b["high"] <= 8.0, f"银行 PE 被消费品牌硬带拉高：{pe_b}"
+    assert aud_b["status"] == "reference_only"  # 银行强制 reference_only
+
+    # 2) 保险/券商：走 reference_only 骨架
+    raw_ins = {"name": "测试保险", "profile": {"industry": "保险"}}
+    sk_i, _ = apply_topology_skeleton(raw_ins, _profile_stub(15), {"ttmNetProfit": 500}, bp_bank)
+    assert sk_i["valuation_mode"] != "dividend_bond" and sk_i.get("force_reference_only") is True
+
+    # 3) 高股息建筑/基建（高净有息债 debtRiskFlag=True）：不得进类债
+    raw_cons = {"name": "某建筑央企", "profile": {"industry": "建筑装饰"},
+                "segment_detail": {"segment_history": [{"kind": 2, "items": [{"item": "工程承包", "revenue_pct": 85.0}]}]}}
+    bp_cons = {"title": "建筑", "pricing_power": "monopoly_brand", "valuation_mode": "pe",
+               "business_units": [{"id": "u1", "name": "工程承包", "topology": "T1",
+                                   "variables": [_v("rev", "结算收入", "亿元", 1000, role="revenue"), _v("m", "净利率", "%", 3, role="margin", st="assumption")]}]}
+    sk_c, _ = apply_topology_skeleton(raw_cons, _profile_stub(3), {"ttmNetProfit": 300, "sustainableProfit": 300, "dividend_yield": 4.5, "debtRiskFlag": True, "fcf3ySum": 100, "fcfConversion": 0.8}, bp_cons)
+    assert sk_c["valuation_mode"] != "dividend_bond", "高负债建筑被误拉入类债"
+
+    # 4) 格力式可选制造（家电制造，monopoly_brand 或 differentiated_leader，但 top_pp 非公用且可选制造属性强/行业非稳态公用）：即便 top_pp 标了 monopoly_brand，制造业股息率≥3% 也应满足 FCF 条件才进类债；
+    #    重点验证：若 debtRiskFlag=True（如格力带净债或借债分红）绝不可进类债
+    raw_mfg = {"name": "某家电制造", "profile": {"industry": "家用电器"}, "business_units": []}
+    fx_mfg = {"ttmNetProfit": 290, "sustainableProfit": 290, "debtRiskFlag": True, "fcf3ySum": 500, "fcfConversion": 1.0, "normalProfitRef": 285}
+    bp_mfg = {"title": "家电", "pricing_power": "monopoly_brand", "valuation_mode": "pe",
+              "business_units": [{"id": "u1", "name": "空调", "topology": "T1", "pricing_power": "monopoly_brand",
+                                  "variables": [_v("v", "销量", "万台", 4000, role="qty"), _v("pr", "均价", "元/台", 3000, role="price"), _v("m", "净利率", "%", 12, role="margin", st="assumption")]}]}
+    sk_m, _ = apply_topology_skeleton(raw_mfg, _profile_stub(15), fx_mfg, bp_mfg)
+    assert sk_m["valuation_mode"] != "dividend_bond"
+
+
+# ---------------------------------------------------------------------------
+# 19. [审查 P1-New-1] main_business_erosion（主业占比从75%跌到25%，新业务分散在20%分部）severity=high 且真实触发 reference_only
+# ---------------------------------------------------------------------------
+def test_main_business_erosion_actually_triggers_downgrade():
+    from valuation_expert.forensics import compute_forensics
+
+    raw = {
+        "quote": {"price": 10, "market_cap": 100, "total_shares": 10},
+        "finance": {
+            "ttm": {"net_profit": 10, "revenue": 100},
+            "income": [{"period": "2026-09-30", "net_profit": 8, "revenue": 80}],
+            "balance": [{"parent_equity": 50}],
+        },
+        "segment_detail": {"segment_history": [
+            {"kind": 2, "items": [{"item": "原主业饲料", "revenue_pct": 25.0}, {"item": "新业务A", "revenue_pct": 20.0}, {"item": "新业务B", "revenue_pct": 20.0}]},
+            {"kind": 2, "items": [{"item": "原主业饲料", "revenue_pct": 75.0}, {"item": "新业务A", "revenue_pct": 5.0}, {"item": "新业务B", "revenue_pct": 5.0}]},
+        ]},
+    }
+    fx = compute_forensics(raw)
+    flags = [f for f in fx["businessChangeFlags"] if f["type"] == "main_business_erosion"]
+    assert flags and flags[0]["severity"] == "high", f"主业占比暴跌未标 high：{fx['businessChangeFlags']}"
+    # 模拟 pipeline 降级护栏判断（driver_pipeline 检查 severity == "high"）
+    high_reasons = [f["note"] for f in fx["businessChangeFlags"] if f["severity"] == "high"]
+    assert high_reasons, "severity=high 列表为空，未触发降级"
+
+
+# ---------------------------------------------------------------------------
+# 20. 类债绝不硬编码 50–60 亿分红套到不同公司（长电/榨菜的类债分红基数各自不同）+ 利率三档不相等
+# ---------------------------------------------------------------------------
+def test_dividend_bond_params_derived_from_base_not_hardcoded():
+    def _run_div(ann_div, norm_np, fcf3, q_yoy=-5.0):
+        bp = {"title": "现金牛", "pricing_power": "monopoly_brand", "valuation_mode": "dividend_bond",
+              "business_units": [{"id": "u1", "name": "主业", "topology": "T5", "profit_mode": "dividend_bond",
+                                  "variables": [_v("d", "分红", "亿元", 10), _v("y", "利率", "%", 2.78)]}]}
+        class _P:
+            derived = {"annual_dividend_total": ann_div, "yield_10y": 1.56}
+        fx = {"ttmNetProfit": norm_np * 1.1, "normalProfitRef": norm_np, "fcf3ySum": fcf3, "profitPositive3Years": True,
+              "debtRiskFlag": False, "latestQuarterDeductYoy": q_yoy}
+        out, _, _ = resolve_assumptions(bp, _P(), fx, {"profile": {"industry": "公用事业"}}, {})
+        vs = out["business_units"][0]["variables"]
+        dv = next(v for v in vs if unit_group(v["unit"]) == "money")
+        yv = next(v for v in vs if unit_group(v["unit"]) == "percent")
+        return dv, yv
+
+    dv_dian, yv_dian = _run_div(ann_div=240.0, norm_np=300.0, fcf3=1400.0)
+    dv_zha, yv_zha = _run_div(ann_div=6.0, norm_np=8.0, fcf3=20.0)
+    # 长电基数 ≈ min(240, 300*0.6)=180 亿；榨菜基数 ≈ min(6, 8*0.6)=4.8 亿，绝不能相同！
+    assert dv_dian["base"] > 150.0 and dv_zha["base"] < 10.0 and dv_dian["base"] != dv_zha["base"]
+    # 利率三档恢复不同数值，且 direction=lower_better
+    assert yv_dian["low"] < yv_dian["base"] < yv_dian["high"] and yv_dian["direction"] == "lower_better"
+    # FCF 覆盖分红×80% 的真现金牛标 fact_base（长电 1400 ≥ 240*3*0.8=576，达标）；FCF 不足的标 assumption
+    assert dv_dian["source_type"] == "fact_base"
+    dv_low_fcf, _ = _run_div(ann_div=240.0, norm_np=300.0, fcf3=100.0)
+    assert dv_low_fcf["source_type"] == "assumption"
+
+
+# ---------------------------------------------------------------------------
+# 21. 高信号转型公告 vs 日常经营词分层（设立子公司/变更经营范围不误杀；控制权变更/筹划重组直接触发）
+# ---------------------------------------------------------------------------
+def test_transition_signal_high_vs_daily_noise():
+    from valuation_expert.forensics import compute_forensics
+
+    base_fin = {
+        "ttm": {"net_profit": 10, "revenue": 100},
+        "income": [{"period": "2026-09-30", "net_profit": 8, "revenue": 80}],
+        "balance": [{"parent_equity": 100}],  # 净资产 100 亿，15% 门槛 = 15 亿
+    }
+    # 日常：设立子公司 + 变更经营范围 + 3 亿元小额收购（<15亿门槛）→ 不触发 high
+    raw_daily = {
+        "quote": {"price": 10, "market_cap": 100, "total_shares": 10}, "finance": base_fin,
+        "announcements": [
+            {"title": "关于对外投资设立全资子公司的公告", "text": "拟出资人民币2亿元设立全资子公司", "tags": []},
+            {"title": "关于变更经营范围暨修订《公司章程》的公告", "text": "增加技术服务、房屋租赁等", "tags": []},
+            {"title": "关于收购控股子公司少数股东股权的公告", "text": "本次交易金额为3.2亿元", "tags": [], "deal_amount_yi": 3.2},
+        ],
+    }
+    fx_d = compute_forensics(raw_daily)
+    assert not any(f["severity"] == "high" for f in fx_d["businessChangeFlags"]), f"日常公告被误杀：{fx_d['businessChangeFlags']}"
+
+    # 高危 1：筹划重大资产重组（未出草案）→ 直接 high
+    raw_h1 = {**raw_daily, "announcements": [{"title": "关于筹划重大资产重组暨股票停牌的公告", "text": "正在筹划...", "tags": []}]}
+    fx_h1 = compute_forensics(raw_h1)
+    assert fx_h1["hasHighBusinessChange"] is True
+
+    # 高危 2：普通收购标题但交易对价 25 亿（25% 净资产 ≥15%）→ high
+    raw_h2 = {**raw_daily, "announcements": [{"title": "关于收购某科技有限公司股权的公告", "text": "交易对价合计25亿元", "tags": ["transition_sig"], "deal_amount_yi": 25.0}]}
+    fx_h2 = compute_forensics(raw_h2)
+    assert fx_h2["hasHighBusinessChange"] is True
+
+
+def test_cost_evidence_rejects_price_quote():
+    bp = {"title": "生猪量价", "pricing_power": "commodity_cyclical", "valuation_mode": "pe",
+          "business_units": [{"id": "u1", "name": "生猪", "topology": "T1", "pricing_power": "commodity_cyclical", "weight_kg": 120,
+                              "variables": [
+                                  _v("vol", "生猪出栏量", "万头", 7000, st="exchange_filing", role="qty"),
+                                  _v("price", "生猪均价", "元/公斤", 15.5, st="assumption", role="price"),
+                                  _v("cost", "完全成本", "元/公斤", 11.4, st="assumption", role="cost", direction="lower_better"),
+                              ]}]}
+    bp["business_units"][0]["variables"][1]["searched_missing"] = True
+    ev_map = {
+        "u1_1_cost": {"value": 8.93, "unit": "元/公斤", "source_type": "exchange_filing", "quote": "商品猪销售均价 8.93 元/公斤", "quote_verified": True},
+    }
+    # 用变量真实 id 做 key
+    real_cost_id = bp["business_units"][0]["variables"][2]["id"]
+    ev_map = {real_cost_id: ev_map["u1_1_cost"]}
+    out, _, _ = resolve_assumptions(bp, _profile_stub(-5.0), {"ttmNetProfit": -86.0, "sustainableProfit": -86.0}, {"finance": {"ttm": {"revenue": 1000}}}, ev_map)
+    cv = next(v for v in out["business_units"][0]["variables"] if v.get("var_role") == "cost")
+    assert cv["base"] != 8.93 and cv["base"] >= 11.0, f"成本被错填为猪价 8.93：{cv}"

@@ -168,14 +168,16 @@ def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
         # 董事会/监事会决议里重复出现的“关于XX公告”降权
         if "董事会" in title and score < 90:
             score -= 30
-        if score <= 0:
+        # 业务转型高信号公告（裁定 4）：单独标记 is_transition_signal，即使不在高价值经营词前列也保留供风控判断
+        _is_trans_sig = any(k in title for k in _TRANSITION_DIRECT_KWS) or bool(re.search(r"收购|购买.{0,6}股权|增资参股", title))
+        if score <= 0 and not _is_trans_sig:
             continue
         # 优先近期（同分按日期新者优先）
         age_days = (dt.date.today() - dt.date.fromisoformat(date_s)).days if date_s else 999
         rec_bonus = 25 if age_days <= 35 else (12 if age_days <= 90 else 0)
-        candidates.append({"title": title, "date": date_s, "kind": kind,
+        candidates.append({"title": title, "date": date_s, "kind": kind or "业务转型提示",
                            "score": score + rec_bonus, "kind_base": score,
-                           "art": art, "tags": rtags})
+                           "art": art, "tags": rtags, "transition_signal": bool(_is_trans_sig)})
 
     # 同类简报（如月度销售简报）只取最近 2 篇，避免挤占调研/重大合同位置
     candidates.sort(key=lambda x: (x["score"], x["date"]), reverse=True)
@@ -188,10 +190,16 @@ def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
             continue
         seen_kind[c["kind"]] = n + 1
         dedup_cands.append(c)
+    # 高信号转型公告单独保留最多 2 篇（附在常规经营公告之后，不挤占产销/调研名额）
+    trans_cands = [c for c in candidates if c.get("transition_signal") and c not in dedup_cands[:max(max_docs * 2, 8)]]
+    _to_fetch = list(dedup_cands[:max(max_docs * 2, 8)]) + trans_cands[:2]
     out: list[dict] = []
-    for c in dedup_cands[:max(max_docs * 2, 8)]:
-        if len(out) >= max_docs:
-            break
+    _normal_cnt = 0
+    for c in _to_fetch:
+        if not c.get("transition_signal"):
+            if _normal_cnt >= max_docs:
+                continue
+            _normal_cnt += 1
         text = ""
         if content_url and c["art"]:
             try:
@@ -216,9 +224,13 @@ def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
         # 跳过没有任何正文的（除非是很新的标题，供红队识别规划口径）
         if not text and len(out) >= max_docs:
             continue
+        _deal_yi = _extract_deal_amount_yi(text) if c.get("transition_signal") else None
+        _tags_out = list(c["tags"])
+        if c.get("transition_signal"):
+            _tags_out.append("transition_sig")
         out.append({
             "title": c["title"][:80], "date": c["date"], "kind": c["kind"],
-            "text": text, "tags": c["tags"],
+            "text": text, "tags": _tags_out, "transition_signal": bool(c.get("transition_signal")), "deal_amount_yi": _deal_yi,
             # url 仅供本地运行内部核对（不落公开报告）；域从配置接口地址推导，仓库不硬编码
             "url": (str(r.url).split("/api/")[0] + f"/notices/{c['art']}" if c["art"] and r is not None else ""),
         })
@@ -231,3 +243,27 @@ def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
     if out:
         logger.info(f"[ann] {code} 公告直连命中 {len(out)} 篇: " + "、".join(x["title"][:18] for x in out))
     return out
+
+
+_TRANSITION_DIRECT_KWS = (
+    "控制权拟发生变更", "控股股东拟发生变更", "实际控制人变更", "主营业务变更", "战略转型",
+    "筹划重大资产重组", "筹划发行股份购买资产", "签署股权收购意向", "重大资产出售", "资产剥离",
+)
+
+
+def _extract_deal_amount_yi(text: str):
+    """从公告正文前 1500 字提取交易金额（亿元）：支持 亿元 / 万元 / 元 表述，取合理匹配到的最大交易标的金额。"""
+    if not text:
+        return None
+    s = str(text)[:1500]
+    cands = []
+    for m in re.finditer(r"([-+]?\d[\d,]*(?:\.\d+)?)\s*(亿元|万元|亿|万)(?:元)?", s):
+        ctx = s[max(0, m.start() - 12):m.end() + 8]
+        if not any(k in ctx for k in ("交易", "金额", "价款", "对价", "作价", "出资", "增资", "收购", "购买", "估值", "投资", "受让", "转让")):
+            continue
+        val = float(m.group(1).replace(",", ""))
+        unit = m.group(2)
+        yi = val if unit in ("亿元", "亿") else (val / 10000.0 if unit in ("万元", "万") else val)
+        if 0.001 <= yi <= 100000:
+            cands.append(yi)
+    return round(max(cands), 3) if cands else None

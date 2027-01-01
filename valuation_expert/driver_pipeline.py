@@ -151,7 +151,7 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
         res_notes = list(res_notes or []) + _skel_notes
         logger.info(f"[{code}] 拓扑骨架对齐: {res_notes[-1] if _skel_notes else ''}")
         # 补入的 T5 变量尚未按真实 w_i 分配（上面骨架补了默认初值 5 亿）：再跑一次轻量利润份额回填（仅对 profit 变量按 w_i 重算）
-        if resolved_bp.get("_skeleton_kind") in ("t1_plus_secondary_t5", "pure_t5_by_f9"):
+        if resolved_bp.get("_skeleton_kind") in ("t1_plus_secondary_t5", "pure_t5_by_f9", "dividend_bond") or resolved_bp.get("valuation_mode") == "dividend_bond":
             resolved_bp, _rr2, _rn2 = resolve_assumptions(resolved_bp, profile, forensics, raw_data, ev_map)
             res_notes += (_rn2 or [])[:6]
     tops = [u.get("topology") for u in resolved_bp.get("business_units") or []]
@@ -876,13 +876,14 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
 
     if not isinstance(data.get("marketPricing"), str) or len(data["marketPricing"]) < 30:
         im_txt = ""
-        steps_im = next((l.steps for l in recipe.lenses if l.id == "market_implied"), [])
-        im_txt = "；".join(steps_im[:2])
+        steps_im = next((l.steps for l in (recipe.lenses or []) if l.id == "market_implied"), [])
+        im_txt = "；".join(str(s) for s in (steps_im or [])[:2])
+        _bc = (recipe.scenario_caps or {}).get("bearCap", "—") if recipe.scenario_caps else "—"
+        _mc = (recipe.scenario_caps or {}).get("baseCap", "—") if recipe.scenario_caps else "—"
+        _uc = (recipe.scenario_caps or {}).get("bullCap", "—") if recipe.scenario_caps else "—"
         data["marketPricing"] = sanitize_public_text(
-            f"按现价总市值反推，当前定价隐含的要求是：{im_txt}。对照公司当前经营运行率与主透镜三档情景（{recipe.scenario_caps.get('bearCap') if recipe.scenario_caps else '—'}/"
-            f"{recipe.scenario_caps.get('baseCap') if recipe.scenario_caps else '—'}/"
-            f"{recipe.scenario_caps.get('baseCap') if recipe.scenario_caps else '—'}亿元量级），"
-            "需要结合后续季报产销与毛利率数据验证预期能否落地。" * 3, 600)
+            f"按现价总市值反推，当前定价隐含的要求是：{im_txt}。对照主透镜三档情景市值 {_bc}/{_mc}/{_uc} 亿元量级，"
+            "现价所处的预期位置与后续季报产销、毛利率能否兑现假设直接相关，需结合核心变量跟踪验证。", 600)
     if not isinstance(data.get("footer"), str) or len(data["footer"]) < 10:
         data["footer"] = "数据来源：公开行情与财务数据、公司公告及公开检索。仅供研究参考，不构成投资建议。"
 

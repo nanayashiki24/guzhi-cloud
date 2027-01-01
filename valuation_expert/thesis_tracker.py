@@ -81,13 +81,15 @@ def compare_with_previous(prev: Optional[dict], cur_vars: dict[str, dict],
     prev_bu = prev_dt.get("businessUnits") if isinstance(prev_dt, dict) else None
     prev_sig = sorted((re.sub(r"(业务|产品|分部)$", "", str(u.get("name") or ""))[:6], str(u.get("topology") or "")) for u in (prev_bu or []) if isinstance(u, dict) and str(u.get("name") or "") not in ("其他", "其他业务"))
     cur_sig = sorted((re.sub(r"(业务|产品|分部)$", "", str(a))[:6], str(b)) for a, b in (cur_topology_sig or []))
+    # 估值范式字符串本身的变化（如引擎方法论升级从 sotp_pe 改为 dividend_bond）只作提示记录，不直接判定公司业务突变
     if prev_dt.get("valuationMode") and cur_val_mode and prev_dt.get("valuationMode") != cur_val_mode:
-        struct_shift = True
-        items.append({"label": "估值范式切换", "prevBase": str(prev_dt.get("valuationMode")), "curBase": str(cur_val_mode),
-                      "changePct": 0, "note": f"估值范式由 {prev_dt.get('valuationMode')} 变为 {cur_val_mode}"})
-    if prev_sig and cur_sig:
-        overlap = len(set(prev_sig) & set(cur_sig))
-        union_n = len(set(prev_sig) | set(cur_sig))
+        items.append({"label": "估值方法口径调整", "prevBase": str(prev_dt.get("valuationMode")), "curBase": str(cur_val_mode),
+                      "changePct": 0, "note": f"估值计算口径由 {prev_dt.get('valuationMode')} 调整为 {cur_val_mode}（可能系模型迭代或盈利形态变化）"})
+    prev_names = {n for n, _ in prev_sig}
+    cur_names = {n for n, _ in cur_sig}
+    if prev_names and cur_names:
+        overlap = len(prev_names & cur_names)
+        union_n = len(prev_names | cur_names)
         if union_n > 0 and overlap / union_n < 0.5:
             struct_shift = True
             items.append({"label": "分部结构显著变化", "prevBase": "/".join(n for n, _ in prev_sig[:3]),

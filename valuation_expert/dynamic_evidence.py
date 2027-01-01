@@ -283,7 +283,14 @@ def _local_announcement_extract(var: dict, announcements: list[dict], base_summa
         # 用句号/分号/换行切句
         segs = re.split("[。；;\n]", clean_text)
         best = None
+        _want_price_only = any(k in vlabel for k in ("均价", "单价", "售价", "价格")) and not any(k in vlabel for k in ("成本",))
+        _want_cost_only = any(k in vlabel for k in ("成本",)) and not any(k in vlabel for k in ("均价", "售价"))
         for si, seg in enumerate(segs):
+            # 价格与成本严格隔离：问价格的分句若主要是成本叙述（且无销售均价/猪价数字特征）则跳过；问成本的分句不拿猪价销售均价充数
+            if _want_cost_only and any(k in seg for k in ("销售均价", "商品猪价格", "毛猪价格")) and "成本" not in seg:
+                continue
+            if _want_price_only and ("成本" in seg and "价格" not in seg and "均价" not in seg and "售价" not in seg):
+                continue
             # 限定词一致性：变量问的是“生猪屠宰量”，而分句只讲“商品猪销售”未提“屠宰”（且后面表格虽有屠宰量在别的分句），不在销售句里硬拿数字
             if _specific_words and not any(w in seg for w in _specific_words):
                 # 允许看紧邻下一句是否含限定词

@@ -261,10 +261,19 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
     def _audit_one_pe(pp: str, pe_in: dict, label: str) -> dict:
         abs_min, abs_max, origin, note = ECO_PE_HARD.get(pp, ECO_PE_HARD["differentiated_leader"])
         if pp == "differentiated_leader" and fast_growth:
-            # 单季扣非增速>40%且处扩产：允许上探至利通 30–40PE 区间（author_case 利通 30–40）
-            abs_min, abs_max = 20.0, 40.0
-            origin = "author_case"
-            note = "利通/胜宏扩产高增案例 20–40PE（单季扣非增速>40%，代表上沿30–40）"
+            # 裁定 3：借钱买重资产扩产的高增长股不能在景气高点给 40PE——净有息债/归母净资产 >0.5 或触发高债红旗时，PE 硬上沿封顶 26–28PE
+            _eq_pp = _f(forensics.get("parentEquity")) or 0.0
+            _ibd_pp = _f(forensics.get("netIbDebt")) or 0.0
+            _ib_eq_pp = (_ibd_pp / _eq_pp) if _eq_pp > 0 else 0.0
+            _heavy_lev = bool(forensics.get("debtRiskFlag")) or _ib_eq_pp > 0.5
+            if _heavy_lev:
+                abs_min, abs_max = 15.0, 26.0
+                origin = "system"
+                note = "高负债重资产扩产（净有息债/净资产>0.5 或触发高债红旗）：高增不享受轻资产 40PE，上限压至 26PE（origin=system）"
+            else:
+                abs_min, abs_max = 20.0, 40.0
+                origin = "author_case"
+                note = "利通/胜宏扩产高增案例 20–40PE（单季扣非增速>40%，且净有息债/净资产≤0.5、无高债红旗）"
         if pp == "scarce_frontier":
             nonlocal status_cap
             status_cap = _min_status(status_cap, "reference_only")
@@ -278,9 +287,23 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
             pe_out["_origin"] = "system"
         return pe_out
 
+    # 银行专属 PE 硬带（4–8PE，origin=system，对应 PB 资产质量锚而非消费品牌 12–25PE）
+    _ind_bank_check = str(((raw_data or {}).get("profile") or {}).get("industry") or "")
+    _is_bank_bp = ("银行" in _ind_bank_check) or bp.get("_skeleton_kind") == "bank_profit_pe" or any("银行" in str(u.get("name") or "") for u in units if u.get("role") == "core_cashcow")
+    if _is_bank_bp:
+        _pin_b = bp.get("pe") or {}
+        bp["pe"] = {"low": round(max(4.0, min(8.0, float(_pin_b.get("low") or 5.0))), 2),
+                    "base": round(max(4.5, min(8.0, float(_pin_b.get("base") or 6.0))), 2),
+                    "high": round(max(5.0, min(8.0, float(_pin_b.get("high") or 7.5))), 2)}
+        _rule("system", "BANK_PE_BAND", "银行股 PE 采用 4–8 倍保守区间（PB 交叉为主），不套消费品牌 12–25PE")
     pp_top = str(bp.get("pricing_power") or units[0].get("pricing_power") or "differentiated_leader")
     _any_unit_direct_mcap = any(u.get("output_is_mcap") for u in units)
-    if (not _any_unit_direct_mcap and units[0].get("topology") != "T6"
+    if _is_bank_bp and val_mode != "sotp_pe":
+        _pin_b = bp.get("pe") or {}
+        bp["pe"] = {"low": round(max(4.0, min(8.0, float(_pin_b.get("low") or 5.0))), 2),
+                    "base": round(max(4.5, min(8.0, float(_pin_b.get("base") or 6.0))), 2),
+                    "high": round(max(5.0, min(8.0, float(_pin_b.get("high") or 7.5))), 2)}
+    elif (not _any_unit_direct_mcap and units[0].get("topology") != "T6"
             and val_mode not in ("direct_mcap", "event_mcap", "sotp_pe") and not (bp.get("valuation_mode") == "T5_div")):
         bp["pe"] = _audit_one_pe(pp_top, bp.get("pe") or {}, "主透镜")
     if val_mode == "sotp_pe":

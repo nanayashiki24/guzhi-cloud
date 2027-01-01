@@ -396,96 +396,201 @@ def _f9_clean_entity_segs(raw_data: dict) -> list[dict]:
     return out
 
 
-def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) -> tuple[dict, list[str]]:
-    """确定性拓扑骨架（只依据 F9 分部营收/毛利贡献、行业周期属性、股息率与盈利状态，不看 LLM 给的 role 标签）：
+_FIN_IND_KWS = ("银行", "证券", "保险", "多元金融", "券商", "金融")
+_UTIL_STABLE_KWS = ("水电", "核电", "水务", "高速", "收费公路", "铁路", "港口", "燃气", "电力", "公用事业")
+_STABLE_CASHCOW_PP = ("monopoly_brand",)
 
-    - 骨架 A（类债 dividend_bond）：股息率 ≥2.5%、非强周期、TTM 盈利 >0 的成熟品牌/公用事业现金牛（或 LLM 已选类债）→ 单单元 T5 dividend_bond。
-      伊利因此恒走类债（[fairLow, midPoint] 落在偏低区），长江电力亦走类债，两次绝不漂移到分部利润。
-    - 骨架 B（纯 T5 F9 闭合）：多品类组装代工（oem_contract_mfg、非强周期、TTM 盈利 >0）或 F9 ≥2 个实体分部且 LLM 全选 T5 的非强周期消费/医药多 SKU
-      → F9 毛利贡献前 3 大实体分部 T5（如立讯：消费电子、汽车电子、通讯及数据中心）。
-    - 骨架 C（主实体 T1 + 次要实体 T5）：**按 F9 分部营收占比（毛利占比为负时不用负权重）认定第一大实体分部为主业**，
-      固定做主 T1；其余 F9 收入占比 ≥5% 的实体分部按营收占比取最多 2 个做 T5 保守利润槽位。
-      → 牧原恒为 `生猪 T1 + 屠宰、肉食产品 T5`；利通恒为 `算力及相关服务 T1 + 精密金属冲压结构件 T5`（即使 LLM 把 role 标反也不受影响）。
+
+def _is_financial_industry(raw_data: dict) -> str:
+    """返回银行/保险/券商/金融类型字符串；非金融返回空字符串。"""
+    ind = str((raw_data.get("profile") or {}).get("industry") or "")
+    l3 = str(((raw_data.get("highlight") or {}).get("industry_l3")) or "")
+    txt = ind + " " + l3
+    if "银行" in txt:
+        return "bank"
+    if "保险" in txt or "证券" in txt or "券商" in txt or "多元金融" in txt:
+        return "nonbank_fin"
+    return ""
+
+
+def _is_financial_or_heavy_debt_excluded(raw_data: dict, forensics: dict) -> bool:
+    ind = str((raw_data.get("profile") or {}).get("industry") or "")
+    return _is_financial_industry(raw_data) != "" or any(k in ind for k in ("建筑", "基建", "工程", "施工", "房地产", "地产"))
+
+
+def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) -> tuple[dict, list[str]]:
+    """确定性拓扑骨架（收口版：防止把 T2/T3/T4/高毛利 T5/金融/高债股强转或套模板）。
+
+    优先级：金融专属骨架 > 类债骨架 A（严 5 条件，且参数从底座分红/净利动态推导，绝无写死 50/60 亿） >
+            纯 T5 骨架 B（多品类代工 或 LLM 全选 T5 且非强周期主业集中；倍数极差>1.35 时标 assumption） >
+            骨架 C（仅对适合做 T1 的物理量价主业改 T1；T2/T3 保留原拓扑；T4/T6 原样返回；无 T1 候选主业保持 T5，不硬造假销量单价）。
     """
     out = json.loads(json.dumps(bp, ensure_ascii=False))
     notes: list[str] = []
-    val_mode0 = str(out.get("valuation_mode") or "")
     units_in = [u for u in (out.get("business_units") or []) if u.get("topology") != "T6"]
+    val_mode0 = str(out.get("valuation_mode") or "")
     if not units_in:
+        return out, notes
+
+    # ---- 0. 金融股专属骨架（银行走归母利润×保守银行 PE；保险/券商强制 reference_only）----
+    fin_kind = _is_financial_industry(raw_data)
+    if fin_kind:
+        keep = json.loads(json.dumps(units_in[0]))
+        keep["id"] = "u1"
+        keep["name"] = str(raw_data.get("name") or "金融主业")[:14]
+        keep["topology"] = "T5"
+        keep["profit_mode"] = ""
+        keep["pricing_power"] = "monopoly_brand"
+        keep["role"] = "core_cashcow"
+        keep["profit_basis"] = "parent"
+        keep.pop("seg_f9_item", None)
+        keep["variables"] = [{
+            "id": "u1_profit", "orig_id": "profit", "var_role": "profit", "label": "可持续归母净利润", "unit": "亿元",
+            "low": 10.0, "base": 12.0, "high": 14.0, "direction": "higher_better", "source_type": "assumption", "critical": True,
+        }]
+        if fin_kind == "bank":
+            keep["pe"] = {"low": 5.0, "base": 6.0, "high": 7.5}
+            out["valuation_mode"] = "pe"
+            out["pricing_power"] = "monopoly_brand"
+            out["_skeleton_kind"] = "bank_profit_pe"
+            # 银行估值强依赖资产质量与 PB 历史分位，保守标 reference_only（cross 保留 asset_pb 透镜）
+            out["force_reference_only"] = True
+            notes.append("银行专属骨架：可持续归母净利×5–7.5PE 保守估值并与历史PB交叉，标 reference_only")
+        else:
+            keep["pe"] = {"low": 8.0, "base": 10.0, "high": 12.0}
+            out["valuation_mode"] = "pe"
+            out["_skeleton_kind"] = "nonbank_fin_ref"
+            out["force_reference_only"] = True
+            notes.append("非银金融（保险/券商）强周期属性：固定 reference_only 不给机械买点")
+        out["business_units"] = [keep]
+        return out, notes
+
+    # ---- 尊重 T4 / direct_mcap / T6：绝不强转 ----
+    if val_mode0 == "direct_mcap" or any(u.get("topology") in ("T4", "T6") or u.get("output_is_mcap") for u in units_in):
+        out["business_units"] = [u for u in (out.get("business_units") or [])]
+        out["_skeleton_kind"] = "passthrough_t4_t6"
+        notes.append("保留原 T4 事件/目标市值或 T6 资产底结构，不套骨架改写")
         return out, notes
 
     f9_segs = _f9_clean_entity_segs(raw_data)
     ttm_np = _f(forensics.get("ttmNetProfit")) or 0.0
     ind_s = str((raw_data.get("profile") or {}).get("industry") or "")
-    # 强周期行业词（除制造业通用词外）：按主业商业周期属性判断
     _cyc_ind_kw = ("养殖", "畜牧", "农林", "有色", "铜", "铝", "煤炭", "钢铁", "石油", "采矿", "磷", "化肥", "化工", "航运", "港口", "地产")
     is_cyc_ind = any(k in ind_s for k in _cyc_ind_kw) or str(out.get("pricing_power") or "") == "commodity_cyclical"
     div_y = _f((getattr(profile, "derived", {}) or {}).get("dividend_yield")) if profile is not None else None
+    fcf3 = _f(forensics.get("fcf3ySum"))
+    fcf_conv = _f(forensics.get("fcfConversion"))
+    debt_risk = bool(forensics.get("debtRiskFlag"))
+    q_ded_yoy = _f(forensics.get("latestQuarterDeductYoy"))
+    ann_np_yoy = _f(forensics.get("annualNetProfitYoy"))
+    # 盈利滑坡判定：最新单季扣非同比或最近年度归母净利同比 ≤ -20% 视为利润不稳
+    profit_sliding = ((q_ded_yoy is not None and q_ded_yoy < -20.5) or (ann_np_yoy is not None and ann_np_yoy < -20.5))
 
-    # ---- 骨架 A：类债分红（成熟高股息非周期现金牛，或 LLM 显式选择 dividend_bond）----
-    high_div_cashcow = (div_y is not None and div_y >= 2.5 and ttm_np > 0 and not is_cyc_ind
-                        and len([s for s in f9_segs if s.get("gm") is not None and (s.get("gm") or 0) < 2.0]) == 0)
-    # 若主业为强周期（尽管股息率高，如磷化工周期顶分红）不走类债，除非本身体内现金流极稳的水电（公用事业）
-    if val_mode0 == "dividend_bond" or out.get("_brand_div_bond_guard") or high_div_cashcow:
-        # 若股息极高但为强周期行业且非公用事业，仍优先物理/利润而非类债
-        if is_cyc_ind and "公用" not in ind_s and val_mode0 != "dividend_bond":
-            pass
-        else:
-            keep = json.loads(json.dumps(units_in[0]))
-            keep["id"] = "u1"
-            keep["name"] = "可持续分红类债估值"
-            keep["topology"] = "T5"
-            keep["profit_mode"] = "dividend_bond"
-            keep["pricing_power"] = "monopoly_brand"
-            keep["role"] = "core_cashcow"
-            keep["profit_basis"] = "parent"
-            keep["variables"] = [
-                {"id": "u1_div", "orig_id": "div", "var_role": "dividend", "label": "可持续年度分红总额", "unit": "亿元",
-                 "low": 50.0, "base": 55.0, "high": 60.0, "direction": "higher_better", "source_type": "assumption", "critical": True},
-                {"id": "u1_yield_pct", "orig_id": "yield_pct", "var_role": "yield", "label": "长期要求回报率", "unit": "%",
-                 "low": 2.78, "base": 2.78, "high": 2.78, "direction": "lower_better", "source_type": "assumption", "critical": True},
-            ]
-            out["business_units"] = [keep]
-            out["valuation_mode"] = "dividend_bond"
-            out["pricing_power"] = "monopoly_brand"
-            out["_skeleton_kind"] = "dividend_bond"
-            notes.append("成熟高股息/类债骨架：统一采用单单元可持续分红÷长期收益率模型（股息率参考值 " + str(div_y) + "%）")
-            return out, notes
+    # ---- 骨架 A：类债分红（严 5 条件 + 绝不套写死分红常数）----
+    llm_chose_div = (val_mode0 == "dividend_bond" or bool(out.get("_brand_div_bond_guard")))
+    top_pp = str(out.get("pricing_power") or units_in[0].get("pricing_power") or "")
+    _is_util_stable = any(k in ind_s for k in _UTIL_STABLE_KWS) and not any(k in ind_s for k in ("火电", "煤电", "热电", "新能源发电", "光伏", "风电"))
+    _disc_mfg_ind = any(k in ind_s for k in ("家电", "家用电器", "汽车", "机械", "工程机械", "军工", "国防", "电气设备", "通用设备", "专用设备", "自动化"))
+    _pp_ok_for_div = (top_pp == "monopoly_brand" and not _disc_mfg_ind) or _is_util_stable
+    _fin_or_heavy_debt_ind = _is_financial_or_heavy_debt_excluded(raw_data, forensics)
 
-    # 按 F9 营收占比降序排列实体分部（营收占比缺失时按毛利贡献）
+    # 5 条件（审查裁定）：
+    # ① 非金融/非建筑地产重债行业；
+    # ② 商业生态位匹配 monopoly_brand 或稳态公用基础设施；
+    # ③ 无高负债红旗（LLM 显式选类债的水电等公用事业可豁免，但必须不触发深亏且保留含债 EV 提示）；
+    # ④ 近3年累计 FCF>0 且 FCF/净利润转化率≥0.7；
+    # ⑤ 股息率与盈利稳态：自动触发要求股息率≥3.0%（LLM 显式类债 ≥2.5%）且单季/年度净利未滑坡超 20%。
+    cond1_fin_ok = not _fin_or_heavy_debt_ind
+    cond2_pp_ok = _pp_ok_for_div
+    _util_llm_exempt = (llm_chose_div and _is_util_stable and ttm_np > 0)
+    # 还债压力口径（作者格力/万科“含债看还债年数”）：净有息债 ÷ 近3年年均 FCF ≤3.5 年视为债务可控（伊利 3.2 年可控；长电水电豁免看 FCF 覆盖分红）；
+    # 若 debtRiskFlag 为 True 但仅因存贷双高且还债年数≤3.5、FCF 转化好，同样不阻碍进入类债估值（安全买点还要再乘 0.9 折）
+    _ib_debt_f = _f(forensics.get("netIbDebt")) or 0.0
+    _ann_fcf = (fcf3 / 3.0) if (fcf3 and fcf3 > 0) else None
+    _debt_payback_fcf_yrs = (_ib_debt_f / _ann_fcf) if (_ann_fcf and _ann_fcf > 0 and _ib_debt_f > 0) else 0.0
+    _debt_controllable = (not debt_risk) or (_debt_payback_fcf_yrs <= 3.5 and (fcf_conv or 0) >= 0.8)
+    cond3_debt_ok = _debt_controllable or _util_llm_exempt
+    cond4_fcf_ok = (fcf3 is not None and fcf3 > 0) and (fcf_conv is not None and fcf_conv >= 0.7)
+    _dy_need = 2.5 if llm_chose_div else 3.0
+    cond5_div_profit_ok = (div_y is not None and div_y >= _dy_need and ttm_np > 0 and not profit_sliding)
+
+    if cond1_fin_ok and cond2_pp_ok and cond3_debt_ok and cond4_fcf_ok and cond5_div_profit_ok and not is_cyc_ind:
+        keep = json.loads(json.dumps(units_in[0]))
+        keep["id"] = "u1"
+        keep["name"] = "可持续分红类债估值"
+        keep["topology"] = "T5"
+        keep["profit_mode"] = "dividend_bond"
+        keep["pricing_power"] = "monopoly_brand"
+        keep["role"] = "core_cashcow"
+        keep["profit_basis"] = "parent"
+        keep.pop("seg_f9_item", None)
+        # 分红初值仅作占位（真实数值在 resolve_assumptions 按底座年度分红与正常净利计算，绝不写死 50/60 亿）
+        _ann_div_init = _f((getattr(profile, "derived", {}) or {}).get("annual_dividend_total")) if profile is not None else None
+        _norm_np_init = _f(forensics.get("normalProfitRef")) or ttm_np
+        _div_init = min(_ann_div_init, round(_norm_np_init * 0.60, 2)) if _ann_div_init else round(_norm_np_init * 0.55, 2)
+        _div_init = max(0.5, _div_init)
+        keep["variables"] = [
+            {"id": "u1_div", "orig_id": "div", "var_role": "dividend", "label": "可持续年度分红总额", "unit": "亿元",
+             "low": round(_div_init * 0.95, 2), "base": round(_div_init, 2), "high": round(_div_init * 1.05, 2),
+             "direction": "higher_better", "source_type": "assumption", "critical": True},
+            {"id": "u1_yield_pct", "orig_id": "yield_pct", "var_role": "yield", "label": "长期要求回报率", "unit": "%",
+             "low": 2.67, "base": 2.78, "high": 3.06, "direction": "lower_better", "source_type": "assumption", "critical": True},
+        ]
+        out["business_units"] = [keep]
+        out["valuation_mode"] = "dividend_bond"
+        out["pricing_power"] = "monopoly_brand"
+        out["_skeleton_kind"] = "dividend_bond"
+        # 标记“该现金牛是否满足真现金牛类债给 reliable 的标准”（满足则 resolve 将变量标 fact_base）
+        _div_3y_cov = _f(forensics.get("cumulativeDividend3yEst"))
+        # FCF 覆盖分红：近3年 FCF ≥ 近3年分红×80%；或按年度分红×3 近似（若分红历史不足 2 年则参考分红×3）
+        _div3_ref = _div_3y_cov if _div_3y_cov is not None else (_ann_div_init * 3.0 if _ann_div_init else None)
+        _fcf_covers_div = (_div3_ref is not None and fcf3 is not None and fcf3 >= _div3_ref * 0.80)
+        # reliable 真现金牛判定：FCF 覆盖分红 + 近3年净利持续为正 + 无单季/年度滑坡
+        # 对 debtRiskFlag：普通制造/消费行业必须 not debt_risk；稳态公用事业（水电/核电等，LLM 选类债且 FCF 覆盖分红）豁免高债红旗但仍在 cross 保留含债 EV 提示
+        _debt_ok_for_reliable = (not debt_risk) or (_is_util_stable and _fcf_covers_div)
+        _cashcow_genuine = bool(_fcf_covers_div and forensics.get("profitPositive3Years", True) and not profit_sliding and _debt_ok_for_reliable)
+        out["_div_bond_fact_eligible"] = _cashcow_genuine
+        out["_div_bond_debt_controllable"] = _debt_controllable
+        if _is_util_stable and debt_risk:
+            notes.append("公用事业类债含债提示：公司净有息负债相对较高，但近3年自由现金流可覆盖分红，保留含债EV/还债年数交叉提示并给参考型买点" if _cashcow_genuine else "公用事业类债未完全满足分红FCF覆盖，保持 reference_only")
+        notes.append("严选类债骨架（5条件全过）：分红参数由底座年度分红与正常净利动态推导，不写死固定金额")
+        return out, notes
+
+    # ---- 骨架 B：纯 T5 F9 闭合（多品类代工 oem_assembly 或 LLM 全选 T5 且主业非强周期集中且盈利）----
     f9_by_rev = sorted(f9_segs, key=lambda x: (-(x["revenue_pct"] or 0), -(x["gp_pct"] or 0)))
     f9_by_gp = sorted(f9_segs, key=lambda x: (-(x["gp_pct"] or x["revenue_pct"] or 0), -(x["revenue_pct"] or 0)))
-
-    # ---- 骨架 B：纯 T5 F9 闭合（仅多品类组装代工或明确全 T5 且主业非强周期单品量价）----
     all_llm_t5 = all(u.get("topology") == "T5" for u in units_in)
-    top_pp = str(out.get("pricing_power") or units_in[0].get("pricing_power") or "")
-    # 强周期且第一大实体分部营收占比 ≥35% 时不走全 T5（牧原这类生猪主业必须用 T1 量价反映猪价弹性）
     main_rev_share0 = f9_by_rev[0]["revenue_pct"] if f9_by_rev else None
     cyclic_dominant_main = is_cyc_ind and (main_rev_share0 is None or main_rev_share0 >= 35.0)
-    # 仅多品类组装且第一大分部营收占比 <65%（立讯 70% 消费电子属多品类组装但 SKU 极分散；有明确物理量价主业如生猪 51%、算力 60% 走骨架 C）
-    # 用行业属性区分：农林/养殖/资源/算力/专用设备制造等明确物理量主业不走纯 T5，只有 top_pp==oem_contract_mfg 且第一大分部毛利率<25%（代工组装毛利低）才走骨架B
-    _m_gm0 = f9_by_rev[0].get("gm") if f9_by_rev else None
-    _m_gm_val = _f(_m_gm0)
-    _low_margin_assembly = (_m_gm_val is not None and _m_gm_val < 25.0) or ("消费电子" in str(f9_by_rev[0]["item"]) or "精密制造" in str(f9_by_rev[0]["item"]))
+    _m_gm_val = _f(f9_by_rev[0].get("gm")) if f9_by_rev else None
+    _low_margin_assembly = bool(f9_by_rev) and ((_m_gm_val is not None and _m_gm_val < 25.0) or ("消费电子" in str(f9_by_rev[0]["item"]) or "精密制造" in str(f9_by_rev[0]["item"])))
     oem_assembly = (top_pp == "oem_contract_mfg" and not cyclic_dominant_main and ttm_np > 0 and len(f9_segs) >= 2 and _low_margin_assembly)
+    # 高毛利多 SKU（医药/器械/软件/消费多品类，非强周期主业集中）LLM 选全 T5 时尊重 T5（修复审查 P0-New-1 漏写 all_llm_t5）
+    multi_sku_all_t5 = all_llm_t5 and not cyclic_dominant_main and ttm_np > 0 and not oem_assembly
 
-    if oem_assembly and len(f9_segs) >= 2:
+    if (oem_assembly or multi_sku_all_t5) and len(f9_segs) >= 2:
         ordered = f9_by_gp[:3]
         ordered = [s for s in ordered if (s["revenue_pct"] is None or s["revenue_pct"] >= 3.0)]
         if len(ordered) >= 2:
             base_pp = "oem_contract_mfg" if oem_assembly else (top_pp if top_pp in VALID_PRICING_POWER else "differentiated_leader")
+            # 非代工（如医药/软件差异化成长）：保持顶层生态位 base PE，由审计器按生态位硬区间校准；这里先给同生态位中值
+            _default_pe_map = {
+                "oem_contract_mfg": {"low": 10.0, "base": 13.0, "high": 15.0},
+                "monopoly_brand": {"low": 15.0, "base": 20.0, "high": 25.0},
+                "differentiated_leader": {"low": 18.0, "base": 24.0, "high": 28.0},
+                "commodity_cyclical": {"low": 8.0, "base": 10.0, "high": 11.0},
+                "toll_spread_processor": {"low": 8.0, "base": 11.0, "high": 14.0},
+                "scarce_frontier": {"low": 40.0, "base": 50.0, "high": 60.0},
+            }
             new_units = []
             for idx, s in enumerate(ordered):
                 uid = f"u{idx + 1}"
-                if base_pp == "oem_contract_mfg":
-                    pe_u = {"low": 10.0, "base": 13.0, "high": 15.0} if idx == 0 else {"low": 10.0, "base": 12.0, "high": 15.0}
-                    pp_unit = "oem_contract_mfg"
-                else:
-                    pe_u = {"low": 15.0, "base": 20.0, "high": 25.0}
-                    pp_unit = base_pp
+                m_u = next((u for u in units_in if _match_f9_segment(str(u.get("name") or ""), [{"item": s["item"]}])), None)
+                pe_u = dict((m_u or {}).get("pe")) if isinstance((m_u or {}).get("pe"), dict) and not oem_assembly else dict(_default_pe_map.get(base_pp, _default_pe_map["differentiated_leader"]))
                 new_units.append({
                     "id": uid, "name": s["item"][:20], "role": "core_cashcow" if idx == 0 else "secondary",
-                    "pricing_power": pp_unit, "topology": "T5", "profit_basis": "parent", "qty_is_capacity": False,
+                    "pricing_power": base_pp if base_pp in ("oem_contract_mfg", "monopoly_brand", "differentiated_leader") else "differentiated_leader",
+                    "topology": "T5", "profit_basis": "parent", "qty_is_capacity": False,
                     "seg_f9_item": s["item"],
                     "variables": [{
                         "id": f"{uid}_profit", "orig_id": "profit", "var_role": "profit",
@@ -495,63 +600,79 @@ def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) 
                     }],
                     "pe": pe_u,
                 })
+            # 裁定 1 防伪约束：前 3 分部营收覆盖 <75% 时，闭合分配不放大到 100%（按实际覆盖份额分配，剩余归总部/未分配不计杠杆），且强制 reference_only
+            _top3_rev_pct = sum(float(s["revenue_pct"] or 0) for s in ordered)
+            out["_skeleton_top3_rev_pct"] = round(_top3_rev_pct, 2)
+            out["_skeleton_multi_eco_t5"] = (not oem_assembly)
             out["business_units"] = new_units
             out["valuation_mode"] = "sotp_pe"
             out["_skeleton_kind"] = "pure_t5_by_f9"
-            notes.append("纯 T5 F9 分部骨架（" + "、".join(s["item"][:6] for s in ordered) + "）")
+            notes.append("纯 T5 F9 分部骨架（" + "、".join(s["item"][:6] for s in ordered) + f"，前3分部营收覆盖 {_top3_rev_pct:.1f}%）")
             return out, notes
 
-    # ---- 骨架 C：按 F9 营收占比第一大实体分部为主业（做主 T1）+ 其余重要实体分部做 T5 ----
+    # ---- 骨架 C：尊重合法 T2/T3；无物理量价候选的主业保持 T5（绝不硬造 80/100/120 万吨 × 10/12/14 元/公斤）----
     if not f9_by_rev:
         out["business_units"] = units_in
         return out, notes
     main_seg = f9_by_rev[0]
     main_item = main_seg["item"]
 
-    # 在 units_in 中找与 main_seg 匹配的最佳业务单元（优先 T1 且有量价变量的）
+    # 寻找匹配主业的 LLM 单元（先看 seg_f9_item 再模糊匹配）
     m_cands = []
     for u in units_in:
         mseg = _match_f9_segment(str(u.get("name") or ""), [s["raw"] for s in f9_segs])
         if (mseg and str(mseg.get("item")) == main_item) or u.get("seg_f9_item") == main_item:
             m_cands.append(u)
-    # 若 LLM 给的单元名字没匹配上 F9（如“算力租赁业务”与 F9“算力及相关服务”差异大），但 LLM 只有一个主驱动 T1 且主业相符，则借用它的量价变量
     if not m_cands:
         t1_llm = [u for u in units_in if u.get("topology") in ("T1", "T2", "T3")]
-        # 判定某 T1 是否属于主业：变量标签与主业核心词有重叠，或它是唯一 T1 且 F9 主业营收占比>50%
         for u in t1_llm:
             lbl_all = str(u.get("name") or "") + " ".join(str(v.get("label") or "") for v in (u.get("variables") or []))
             m_core = _clean_seg_name(main_item)
             m_words = [w for w in (m_core[:2], m_core[-2:] if len(m_core) >= 2 else m_core) if len(w) >= 2]
             if any(w in lbl_all for w in m_words) or (len(t1_llm) == 1 and (main_seg["revenue_pct"] or 0) >= 50.0):
                 m_cands.append(u)
-    main_u = None
-    # 优先选择 topology=T1 的候选（而不是 LLM 把主业错标成 T5 的候选）
-    m_cands.sort(key=lambda u: (0 if u.get("topology") == "T1" else 1))
+
+    # 优先选 T1/T2/T3 候选，其次 T5 候选
+    m_cands.sort(key=lambda u: (0 if u.get("topology") in ("T1", "T2", "T3") else 1))
     if m_cands:
         main_u = json.loads(json.dumps(m_cands[0]))
-        main_u["topology"] = "T1"
+        # 保留 T2/T3 原拓扑！只有原本就是 T5 但主业适合物理量价（强周期/工业制造且 F9 主分部毛利率<40%非酒店服务）时才评估 T1
+        orig_topo_m = str(main_u.get("topology") or "T1")
+        if orig_topo_m in ("T2", "T3"):
+            main_u["topology"] = orig_topo_m
+        elif orig_topo_m == "T1":
+            main_u["topology"] = "T1"
+        else:
+            # LLM 给主业选了 T5：若主业是强周期实物商品（牧原等）且有价格/成本概念，建 T1 需有量价变量——由于不能硬造假单价，若 m_cands 全是 T5 则主业保持 T5（按 F9 利润份额）
+            # 但牧原类：若其它非匹配单元有 T1 且语义近似主业（如名字包含猪/养殖），借用其量价变量给主业 T1；否则保持 T5
+            _borrow_u = next((u for u in units_in if u is not main_u and u.get("topology") == "T1" and any(k in str(u.get("name") or "") for k in (main_item[:2], _clean_seg_name(main_item)[:2]))), None)
+            if _borrow_u is not None and is_cyc_ind:
+                main_u["topology"] = "T1"
+                main_u["variables"] = json.loads(json.dumps(_borrow_u.get("variables") or []))
+            else:
+                main_u["topology"] = "T5"
     else:
-        # 兜底：从其它 T1 单元借物理量价变量或按标准量价生成占位 T1（交由 resolve_assumptions 用 F9 营收与证据回填）
-        src_t1 = next((u for u in units_in if u.get("topology") == "T1"), units_in[0])
+        # m_cands 为空：绝不硬造 80/100/120 万吨假量价！主业直接建 T5 利润槽位（按 F9 权重在 resolve 回填）
         main_u = {
-            "id": "u1", "name": main_item, "topology": "T1", "role": "core_cashcow",
-            "pricing_power": src_t1.get("pricing_power") or out.get("pricing_power") or "differentiated_leader",
-            "qty_is_capacity": False,
-            "variables": [
-                {"id": "u1_vol", "orig_id": "vol", "var_role": "qty", "label": f"{main_item[:8]}销量", "unit": "万吨",
-                 "low": 80, "base": 100, "high": 120, "direction": "higher_better", "source_type": "assumption", "critical": True},
-                {"id": "u1_price", "orig_id": "price", "var_role": "price", "label": f"{main_item[:8]}单价", "unit": "元/公斤",
-                 "low": 10, "base": 12, "high": 14, "direction": "higher_better", "source_type": "assumption", "critical": True},
-            ],
+            "id": "u1", "name": main_item, "topology": "T5", "role": "core_cashcow",
+            "pricing_power": top_pp if top_pp in VALID_PRICING_POWER else "differentiated_leader",
+            "qty_is_capacity": False, "seg_f9_item": main_item,
+            "variables": [{
+                "id": "u1_profit", "orig_id": "profit", "var_role": "profit", "label": f"{main_item[:10]}正常化归母利润", "unit": "亿元",
+                "low": 5.0, "base": 10.0, "high": 15.0, "direction": "higher_better", "source_type": "assumption", "critical": True,
+            }],
+            "pe": {"low": 12.0, "base": 16.0, "high": 20.0},
         }
 
-    # 规范主单元 id 为 u1，变量前缀为 u1_
     main_u["id"] = "u1"
     new_vars = []
     for vi, v in enumerate(main_u.get("variables") or []):
         vv = dict(v)
         old_vid = str(vv.get("id") or f"v{vi}")
         orig = str(vv.get("orig_id") or (old_vid.split("_", 1)[1] if "_" in old_vid else old_vid))
+        # 保证 orig 是合法变量标识符（小写字母数字下划线）
+        import re as _re_vid
+        orig = _re_vid.sub(r"[^a-zA-Z0-9_]", "_", orig).strip("_") or f"v{vi}"
         vv["orig_id"] = orig
         vv["id"] = f"u1_{orig}" if not orig.startswith("u1_") else orig
         new_vars.append(vv)
@@ -559,13 +680,13 @@ def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) 
     main_u["seg_f9_item"] = main_item
     main_u["name"] = main_item
     main_u["role"] = "core_cashcow"
-    # 主业在强周期行业时 pricing_power 强制 commodity_cyclical 以便触发正常猪价中枢校准（牧原 L1081 口径）
-    if is_cyc_ind and top_pp == "commodity_cyclical":
-        main_u["pricing_power"] = "commodity_cyclical"
-    else:
-        main_u["pricing_power"] = main_u.get("pricing_power") or out.get("pricing_power") or "differentiated_leader"
+    # 主业若保持 T5（如 LLM 全选 T5 但强周期主业或单 SKU T5）：给一个保守同生态位 PE
+    if main_u.get("topology") == "T5" and not isinstance(main_u.get("pe"), dict):
+        main_u["pe"] = {"low": 12.0, "base": 16.0, "high": 20.0}
+    if is_cyc_ind and main_u.get("topology") == "T1":
+        main_u["pricing_power"] = "commodity_cyclical" if top_pp == "commodity_cyclical" else main_u.get("pricing_power") or "commodity_cyclical"
 
-    # 次要实体分部：F9 中排除主业后收入占比 ≥5% 的前 2 个
+    # 次要实体分部：F9 中排除主业后收入占比 ≥5% 的前 2 个，固定 T5 保守利润槽位
     sec_segs = []
     for s in f9_by_rev:
         if s["item"] == main_item:
@@ -573,7 +694,6 @@ def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) 
         rp = s["revenue_pct"]
         if rp is not None and rp < 5.0:
             continue
-        # 排除与主业名字高度包含的子项（如主业“生猪”与次项“种猪”若重叠）——这里不做复杂排除，只靠 F9 行互斥（F9 分部本身互斥且剔除抵消）
         sec_segs.append(s)
         if len(sec_segs) >= 2:
             break
@@ -581,13 +701,10 @@ def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) 
     final_units = [main_u]
     for idx, s in enumerate(sec_segs):
         uid = f"u{idx + 2}"
-        m_u = next((u for u in units_in if _match_f9_segment(str(u.get("name") or ""), [{"item": s["item"]}])), None)
-        pp_s = "oem_contract_mfg"
-        # 若 F9 分部毛利率较高（>35%）用 toll_spread_processor 或保持中性保守；为稳定起见统一 T5 保守 PE 10–15
         pe_s = {"low": 10.0, "base": 13.0, "high": 15.0}
         final_units.append({
             "id": uid, "name": s["item"][:20], "role": "secondary",
-            "pricing_power": pp_s, "topology": "T5", "profit_basis": "parent", "qty_is_capacity": False,
+            "pricing_power": "oem_contract_mfg", "topology": "T5", "profit_basis": "parent", "qty_is_capacity": False,
             "seg_f9_item": s["item"],
             "variables": [{
                 "id": f"{uid}_profit", "orig_id": "profit", "var_role": "profit",
@@ -598,9 +715,10 @@ def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) 
             "pe": pe_s,
         })
     out["business_units"] = final_units
+    # 若主单元也是 T5（如主业 T5 + 次要 T5），使用 sotp_pe 且单元各自有 PE
     out["valuation_mode"] = "sotp_pe" if len(final_units) > 1 else "pe"
-    out["_skeleton_kind"] = "t1_plus_secondary_t5" if len(final_units) > 1 else "t1_main"
-    notes.append("主量价 T1 + F9 次要实体分部 T5 骨架对齐：" + " + ".join(f"{u['name'][:6]}({u['topology']})" for u in final_units))
+    out["_skeleton_kind"] = "t1_plus_secondary_t5"
+    notes.append("主单元 + F9 次要实体分部 T5 骨架对齐：" + " + ".join(f"{u['name'][:6]}({u['topology']})" for u in final_units))
     return out, notes
 
 
@@ -721,35 +839,6 @@ def deconstruct(raw_data: dict, profile, forensics: dict, case_cards_text: str,
             # 保存 LLM 自报变量来源（official/exchange_filing 初值须经证据核验才能进 reliable）
             # 第一步：统一变量命名空间（所有 id 加单元前缀 u1_xxx），同步重写 custom_expression，杜绝跨单元同名串台
             bp = _namespace_bp_at_parse(bp)
-            # 确定性成熟品牌护栏：股息率≥2.5%、TTM 盈利 >0 且非强周期行业，若被拆成 ≥2 个拍净利率的 T1 分部 → 收敛为单单元类债分红 T5（作者伊利 L1114 口径）
-            try:
-                _ind_s = str((raw_data.get("profile") or {}).get("industry") or "")
-                _cyc_s = any(k in _ind_s for k in ("养殖", "畜牧", "有色", "煤炭", "钢铁", "化工", "航运", "石油", "采矿"))
-                _div_y_s = _f((getattr(profile, "derived", {}) or {}).get("dividend_yield")) or 0.0
-                _np_s = _f(forensics.get("ttmNetProfit")) or 0.0
-                _t1_like = [u for u in (bp.get("business_units") or []) if u.get("topology") == "T1"]
-                _has_assumed_m = any(any(v.get("source_type") in ("assumption",) and ("净利率" in str(v.get("label")) or unit_group(v.get("unit") or "") == "percent") for v in (u.get("variables") or [])) for u in _t1_like)
-                if not _cyc_s and _div_y_s >= 2.5 and _np_s > 0 and len(_t1_like) >= 2 and _has_assumed_m:
-                    _y10_s = _f((getattr(profile, "derived", {}) or {}).get("yield_10y")) or 2.2
-                    bp["valuation_mode"] = "dividend_bond"
-                    bp["pricing_power"] = "monopoly_brand"
-                    bp["business_units"] = [{
-                        "id": "u1", "name": str(raw_data.get("name") or "主营消费业务") + "整体类债分红估值",
-                        "role": "core_cashcow", "pricing_power": "monopoly_brand", "topology": "T5",
-                        "profit_mode": "dividend_bond", "qty_is_capacity": False, "profit_basis": "parent",
-                        "variables": [
-                            {"id": "u1_div", "orig_id": "div", "var_role": "dividend", "label": "可持续年度分红总额", "unit": "亿元",
-                             "low": 50.0, "base": 55.0, "high": 60.0, "direction": "higher_better", "source_type": "assumption", "critical": True},
-                            {"id": "u1_yield_pct", "orig_id": "yield_pct", "var_role": "yield", "label": "长期要求回报率", "unit": "%",
-                             "low": max(2.78, round(_y10_s * 1.3, 2)), "base": max(2.78, round(_y10_s * 1.3, 2)), "high": max(2.78, round(_y10_s * 1.3, 2)),
-                             "direction": "lower_better", "source_type": "assumption", "critical": True},
-                        ],
-                    }]
-                    bp["pe"] = {"low": 15, "base": 15, "high": 15}
-                    bp["why_not_volume_price"] = f"公司股息率 {_div_y_s:.2f}% 且持续盈利，属于多品类成熟现金牛，按作者分红÷长期收益率类债口径锚定，避免拍分部净利率放大区间。"
-                    bp["_brand_div_bond_guard"] = True
-            except Exception:
-                pass
             for u in bp["business_units"]:
                 for v in u.get("variables") or []:
                     init_st = str(v.get("source_type") or "assumption").lower()
@@ -1006,24 +1095,47 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
     _norm_np_div = _f(forensics.get("normalProfitRef")) or (_f(forensics.get("ttmNetProfit")) if (_f(forensics.get("ttmNetProfit")) or 0) > 0 else None)
     _ann_div_tot = _f((getattr(profile, "derived", {}) or {}).get("annual_dividend_total")) if profile is not None else None
     _y10_raw = _f((getattr(profile, "derived", {}) or {}).get("yield_10y")) if profile is not None else None
-    if _is_div_bond and _norm_np_div and _norm_np_div > 0:
-        _div_base_pool = min(_ann_div_tot, round(_norm_np_div * 0.60, 2)) if _ann_div_tot else round(_norm_np_div * 0.55, 2)
-        # 长期要求回报率：不低于 2.5%（10Y 国债低于 2.5% 时按长期正常化利率下限 2.5–3.1% 计，标 assumption → reference_only 保守口径）
-        _y_base_req = max(2.78, round((_y10_raw or 2.2) * 1.35, 2), 2.78)
-        _y_low_req = round(_y_base_req * 0.96, 2)
-        _y_high_req = round(max(3.1, _y_base_req * 1.10), 2)
+    if _is_div_bond:
+        # 分子：可持续年度分红 = min(底座近12月年度分红, 正常净利中位数×60%)；若底座无分红记录则用正常净利×50%（审慎）
+        _np_ref_d = _norm_np_div or (_f(forensics.get("sustainableProfit")) if (_f(forensics.get("sustainableProfit")) or 0) > 0 else None) or 10.0
+        _div_base_pool = min(_ann_div_tot, round(_np_ref_d * 0.60, 2)) if _ann_div_tot else round(_np_ref_d * 0.50, 2)
+        _div_base_pool = max(0.2, round(_div_base_pool, 2))
+        # 长期要求回报率：10Y 低于 2.78% 时垫高到 2.78% 下限（防超低利率放大分母倒数）；10Y ≥2.78% 时尊重市场即期利率
+        _y_base_req = round(max(2.78, float(_y10_raw)), 4) if _y10_raw is not None else 2.78
+        # 长期要求回报率三档：bear 取更高要求回报（估值更低），bull 取更低要求回报；方向 lower_better
+        _y_low_req = round(_y_base_req * 0.98, 2)
+        _y_high_req = round(_y_base_req * 1.02, 2)
+        # 裁定 2：只有分红有 FCF 覆盖（近3年 FCF ≥ 近3年分红×80% 或 ≥ 年度分红×3×0.8）且利润 3 年持续为正、无滑坡、满足杠杆约束时，才标 fact_base（reliable 给 0.9 折买点）
+        _fcf3_d = _f(forensics.get("cumulativeDividend3yEst"))
+        _div3_need = (_fcf3_d if _fcf3_d is not None else ((_ann_div_tot or (_div_base_pool * 2.0)) * 3.0)) * 0.80
+        _fcf_covers = (_f(forensics.get("fcf3ySum")) is not None and _f(forensics.get("fcf3ySum")) >= _div3_need)
+        _fcf_ratio3 = _f(forensics.get("fcf3ySum")) / max(_div3_need, 0.01) if _f(forensics.get("fcf3ySum")) is not None and _div3_need > 0 else None
+        # 原德审查裁定：“分红与自由现金流双达标（近3年 FCF ≥ 近3年分红×80%）的真现金牛恢复 reliable，标 fact_base”
+        _ind_d = str((raw_data.get("profile") or {}).get("industry") or "")
+        _is_util_d = any(k in _ind_d for k in ("水电", "核电", "公用事业", "水务", "高速"))
+        # 严格遵循裁定：双达标核心条件 = FCF 覆盖分红 80% + 分红/盈利稳定（debtRiskFlag 在 non-util 上也要求 False；util 若 FCF 覆盖极厚可豁免，但此处先按裁定主文 not debtRiskFlag 对非公用执行，并如实记录）
+        # 与骨架 A 债务可控口径一致（存贷双高但净有息债÷年均FCF≤3.5年且FCF转化≥0.8 视为可控；长电等公用现金流可覆盖分红亦可控）
+        _ib_fx = _f(forensics.get("netIbDebt")) or 0.0
+        _fcfy = (_f(forensics.get("fcf3ySum")) / 3.0) if _f(forensics.get("fcf3ySum")) else 0.0
+        _payback_fcf = (_ib_fx / _fcfy) if _fcfy > 0 else 999.0
+        _debt_ok_d = (not forensics.get("debtRiskFlag")) or (_payback_fcf <= 3.5 and (_f(forensics.get("fcfConversion")) or 0) >= 0.8) or (_is_util_d and (_fcf_ratio3 or 0) >= 2.0)
+        _can_fact_d = bool(_fcf_covers and _debt_ok_d and forensics.get("profitPositive3Years", True))
+        if not _can_fact_d:
+            out["_div_bond_fact_eligible"] = False
         for u in units:
             u["profit_basis"] = "parent"
             for v in u.get("variables") or []:
                 ug_v = unit_group(v.get("unit") or "")
                 if ug_v == "percent" and ("yield" in str(v.get("id")).lower() or "利率" in str(v.get("label")) or "国债" in str(v.get("label"))):
-                    v.update({"low": _y_base_req, "base": _y_base_req, "high": _y_base_req,
-                              "unit": "%", "direction": "lower_better", "source_type": "assumption",
-                              "source_quote": f"长期要求回报率取 {_y_low_req}/{_y_base_req}/{_y_high_req}%（当期10Y国债 {_y10_raw}% 偏低，按长期利率下限保守锚定，origin=system）"})
+                    v.update({"low": _y_low_req, "base": _y_base_req, "high": _y_high_req,
+                              "unit": "%", "direction": "lower_better",
+                              "source_type": "fact_base" if _can_fact_d else "assumption",
+                              "source_quote": f"长期要求回报率 {_y_low_req}/{_y_base_req}/{_y_high_req}%（当期10Y国债 {_y10_raw}% 偏低，按 2.78% 长期下限保守垫高分母，单向降低估值更安全，origin=system）"})
                 elif ug_v == "money":
-                    v.update({"low": round(_div_base_pool, 2), "base": round(_div_base_pool * 1.05, 2), "high": round(_div_base_pool * 1.2, 2),
-                              "unit": "亿元", "_unit_already_yi": True, "source_type": "assumption",
-                              "source_quote": f"可持续年度分红参考（年度分红 {_ann_div_tot} 亿 vs 正常净利中位数 {_norm_np_div}亿×60%={round(_norm_np_div*0.60,1)}亿 取审慎值）"})
+                    v.update({"low": round(_div_base_pool * 0.925, 2), "base": _div_base_pool, "high": round(_div_base_pool * 1.08, 2),
+                              "unit": "亿元", "_unit_already_yi": True,
+                              "source_type": "fact_base" if _can_fact_d else "assumption",
+                              "source_quote": f"可持续年度分红审慎取 {round(_div_base_pool*0.925,2)}/{_div_base_pool}/{round(_div_base_pool*1.08,2)} 亿（底座年度分红 {_ann_div_tot} 亿与正常净利×60% 孰低；近3年FCF {forensics.get('fcf3ySum')} 亿 vs 3年分红×80%门槛 {round(_div3_need,1)} 亿）"})
 
     for u in units:
         uid = u["id"]
@@ -1051,6 +1163,12 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
                 eu_unit = str(ev.get("unit") or v.get("unit") or "")
                 lbl_v = str(v.get("label") or "")
                 reject_why = ""
+                # 拒收：成本/价格证据语义张冠李戴（research 常把同一句“销售均价 8.93”同时填给猪价和完全成本）
+                _eq_quote_all = str(ev.get("quote") or "")
+                if any(k in lbl_v for k in ("成本",)) and ("均价" in _eq_quote_all or "售价" in _eq_quote_all) and "成本" not in _eq_quote_all:
+                    reject_why = "成本变量收到的是均价/售价引文（无成本字样），拒收以防成本错填为猪价"
+                if any(k in lbl_v for k in ("均价", "售价")) and ("成本" in _eq_quote_all) and not any(k in _eq_quote_all for k in ("均价", "售价", "猪价")):
+                    reject_why = "价格变量收到的是纯成本引文，拒收"
                 # 拒收：利润金额超过合并利润 3 倍（搜成营收）
                 if val is not None and unit_group(eu_unit) == "money" and "利润" in lbl_v and np_ttm and np_ttm > 0:
                     val_yi = val * money_unit_to_yi_factor(eu_unit)
@@ -1066,13 +1184,31 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
                             hi = hi * 12.0
                         ev = dict(ev, source_type="industry_data")
                         notes.append(f"{lbl_v} 证据为单月值，按月×12 折年化参考（非官方全年累计）")
+                # 物理量纲前缀换算（P vs 万P、吨 vs 万吨、元/Wh vs 元/kWh 等）：把证据值归一转换到变量声明的 unit 上！
+                _var_u_orig = str(v.get("unit") or "")
+                _var_base_orig = _f(v.get("base"))
+                _prefix_scale_note = ""
+                if val is not None and unit_group(eu_unit) == unit_group(_var_u_orig) and _var_u_orig != eu_unit:
+                    _scale = _unit_equiv_ratio(eu_unit, _var_u_orig)
+                    if _scale is not None and _scale != 1.0:
+                        _before_v = val
+                        val = val * _scale
+                        if hi is not None:
+                            hi = hi * _scale
+                        eu_unit = _var_u_orig
+                        _prefix_scale_note = f"（由 {_before_v} {ev.get('unit')} 换算为 {_var_u_orig}）"
+                # 量纲数值异常拒收：与解构合理初值相比偏离超过 25 倍，且非明确单位换算引起（常见于抓了产能/营收/总需求当本变量）
+                if val is not None and _var_base_orig and _var_base_orig > 0 and not _prefix_scale_note and unit_group(_var_u_orig) in ("volume", "price"):
+                    _ratio_vs_init = val / _var_base_orig
+                    if _ratio_vs_init > 25.0 or _ratio_vs_init < 0.04:
+                        # 若价格与价格初值偏离>25倍或销量偏离>25倍，极可能口径不一致（如把全行业产能当公司产能）
+                        reject_why = f"证据数值 {val}{eu_unit} 与解构初值 {_var_base_orig} 偏离超 25 倍且无法通过单位前缀换算解释，拒收"
                 if not reject_why and val is not None and unit_group(eu_unit) == unit_group(v.get("unit") or ""):
-                    # 体重类单位特殊处理已在前端拦截
                     lo_v, hi_v = (min(val, hi), max(val, hi)) if hi is not None else (val * 0.95, val * 1.05)
                     v["low"], v["base"], v["high"] = round(lo_v, 4), round(val, 4), round(hi_v, 4)
                     v["unit"] = eu_unit
                     v["source_type"] = str(ev.get("source_type") or "industry_data")
-                    v["source_quote"] = sanitize_public_text(str(ev.get("quote") or ev.get("source_label") or ""), 160)
+                    v["source_quote"] = sanitize_public_text((str(ev.get("quote") or ev.get("source_label") or "")[:110] + _prefix_scale_note) if _prefix_scale_note else str(ev.get("quote") or ev.get("source_label") or ""), 160)
                     v["period"] = str(ev.get("period") or "")
                     v["origin"] = "evidence"
                     filled_by_ev = True
@@ -1144,7 +1280,39 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
                         v["source_type"] = "assumption"
                         v["source_quote"] = f"合并当期净利率{nm_ttm}%为周期谷底值不作分部永续基准，保守取 {safe_m}%"
 
-            # E. 剩余未命中变量：凡被联网查过且标记 missing 的，清成 not_found(None)
+            # E. 剩余未命中变量：
+            # 核心量价保活：T1 单元若 price/cost 联网未查到，但仍有其它可锚信息（成本已知可推正常价格带；或有销量+利润池可推单位净利），
+            # 保留在 T1 内并给保守非空区间（标 assumption → reference_only），避免“没搜到猪价就把生猪主业清零”。
+            _u_topo_e = str(u.get("topology") or "")
+            _ug_e = unit_group(u_s)
+            _is_price_like_e = (_ug_e == "price" or v.get("var_role") in ("price", "cost") or "价" in lbl_v or "成本" in lbl_v)
+            _can_keep_t1_price = False
+            if _u_topo_e == "T1" and _is_price_like_e and (v.get("searched_missing") or v.get("_searched_missing")):
+                _peers_u = u.get("variables") or []
+                _cost_pe = next((cv for cv in _peers_u if (cv.get("var_role") == "cost" or "成本" in str(cv.get("label"))) and _f(cv.get("base")) and cv.get("source_type") not in ("not_found", "unverified_text")), None)
+                _vol_pe = next((vv2 for vv2 in _peers_u if (vv2.get("var_role") == "qty" or unit_group(vv2.get("unit") or "") == "volume") and _f(vv2.get("base")) and "体重" not in str(vv2.get("label")) and vv2.get("source_type") not in ("not_found", "unverified_text")), None)
+                _orig_base = _f(v.get("base"))
+                # 1) 价格缺失但成本已知（周期品如牧原猪价未搜到）：按成本正常化倍数给价格带
+                if v is not _cost_pe and _cost_pe is not None and _f(_cost_pe.get("base")) > 0 and _ug_e == "price":
+                    _cb = float(_cost_pe["base"])
+                    v["low"], v["base"], v["high"] = round(_cb * 1.22, 4), round(_cb * 1.34, 4), round(_cb * 1.46, 4)
+                    v["source_type"] = "assumption"
+                    v["source_quote"] = f"单价检索未获一手核验值：按已核实单位成本 {_cb} 的正常价格带（1.22–1.46倍）估算（assumption，不进可执行买点）"
+                    _can_keep_t1_price = True
+                # 2) 成本缺失但单价已知：按成本占售价常规比重（或原初值非空时保守保留标 assumption）——严禁凭空造脱离初值数量级的值
+                elif v is _cost_pe and _vol_pe is not None and _orig_base and _orig_base > 0:
+                    v["low"], v["base"], v["high"] = round(_orig_base * 0.95, 4), _orig_base, round(_orig_base * 1.05, 4)
+                    v["source_type"] = "assumption"
+                    v["source_quote"] = "成本检索未获一手核验值，沿用解构合理区间并标 assumption（reference_only，不冒充事实）"
+                    _can_keep_t1_price = True
+                # 3) 量价双缺但有销量与利润参考池（下面 unit_np_proxy 分支处理，此处先保留非空初值待后面 unit_np_proxy 接管移除 price/cost）
+                elif _vol_pe is not None and _orig_base and _orig_base > 0:
+                    v["low"], v["base"], v["high"] = round(_orig_base * 0.95, 4), _orig_base, round(_orig_base * 1.05, 4)
+                    v["source_type"] = "assumption"
+                    v["source_quote"] = "量价未直接检索到，暂保留解构估计区间待单位净利代理接管（assumption → reference_only）"
+                    _can_keep_t1_price = True
+            if _can_keep_t1_price:
+                continue
             if v.get("searched_missing") or v.get("_searched_missing"):
                 v["source_type"] = "not_found"
                 v["low"] = v["base"] = v["high"] = None
@@ -1240,13 +1408,30 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
             ws = [max(0.02, weights.get(u["id"], 0.2)) for u, _ in t5_vars]
             sw = sum(ws) or 1.0
             use_norm_pool = not (np_sus and np_sus > 0)
+            # 裁定 1 防伪约束：倍数极差比与营收覆盖率检查
+            _pe_bases_t5 = []
+            for u, _ in t5_vars:
+                if isinstance(u.get("pe"), dict) and _f(u["pe"].get("base")):
+                    _pe_bases_t5.append(float(u["pe"]["base"]))
+            _pe_spread_ratio = (max(_pe_bases_t5) / max(min(_pe_bases_t5), 0.1)) if len(_pe_bases_t5) >= 2 else 1.0
+            _rev_cov_pct = _f(out.get("_skeleton_top3_rev_pct"))
+            # 若未显式记录 top3 覆盖率，则用 t5_vars 对应分部权重之和近似
+            _w_sum_t5 = sum(weights.get(u["id"], 0.0) for u, _ in t5_vars)
+            _low_cov = (_rev_cov_pct is not None and _rev_cov_pct < 75.0) or (_rev_cov_pct is None and _w_sum_t5 < 0.75)
+            _cross_eco_gap = (_pe_spread_ratio > 1.35)
+            _closure_factor = (1.0 if not _low_cov else max(0.3, _w_sum_t5))
+            _can_t5_fact = (not use_norm_pool) and (not _cross_eco_gap) and (not _low_cov)
             for (u, v), w in zip(t5_vars, ws):
-                alloc = round(_np_t5_pool * (w / sw) * (0.85 if use_norm_pool else 1.0), 4)
+                # 注意：_low_cov 时按实际权重份额 _np_t5_pool*w 分配（不除以 sw 放大到 100%！），权重之和即覆盖份额
+                alloc = round(_np_t5_pool * ((w if _low_cov else w / sw) * _closure_factor if _low_cov else (w / sw)) * (0.85 if use_norm_pool else 1.0), 4)
+                if _low_cov:
+                    alloc = round(_np_t5_pool * w * 0.85, 4)
                 v["low"], v["base"], v["high"] = round(alloc * 0.88, 4), alloc, round(alloc * 1.15, 4)
                 v["unit"] = "亿元"
                 v["_unit_already_yi"] = True
-                # 纯 F9 毛利权重闭合分配完全由财报合并归母净利×F9披露毛利占比推导（非LLM拍数），标 fact_base；历史利润池/单分部保守估净利率标 assumption
-                v["source_type"] = "assumption" if use_norm_pool else ("fact_base" if not use_norm_pool else "assumption")
+                v["source_type"] = "fact_base" if _can_t5_fact else "assumption"
+                if not _can_t5_fact and not use_norm_pool:
+                    notes.append(f"纯 T5 拆分未满足同生态位/高覆盖闭合条件（PE极差比 {round(_pe_spread_ratio,2)}、覆盖度 {round(_w_sum_t5*100,1)}%），标 assumption → reference_only")
                 v["profit_basis"] = "parent"
                 u["profit_basis"] = "parent"
                 v["source_quote"] = (f"合并当期亏损，分部利润按近几个盈利年度参考利润池 {round(_np_t5_pool,1)}亿×权重份额{round(w/sw*100,1)}%审慎分配（非当期实际利润）"
@@ -1295,11 +1480,12 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
             _vol_v = None
         _missing_price_cost = [v for v in u.get("variables") or [] if v is not _vol_v and v.get("source_type") == "not_found"
                                and (unit_group(v.get("unit") or "") == "price" or v.get("var_role") in ("price", "cost") or "价" in str(v.get("label")) or "成本" in str(v.get("label")))]
-        if _vol_v and _missing_price_cost and _vol_v.get("source_type") in ("exchange_filing", "company_ir", "fact_base", "industry_data") and np_sus and np_sus > 0:
+        _np_unit_pool = (np_sus if (np_sus and np_sus > 0) else _f(forensics.get("normalProfitRef"))) or None
+        if _vol_v and _missing_price_cost and _vol_v.get("source_type") in ("exchange_filing", "company_ir", "fact_base", "industry_data") and _np_unit_pool and _np_unit_pool > 0:
             qu = str(_vol_v.get("unit") or "万吨")
             den_tok = qu[1:] if qu.startswith(("万", "亿")) else qu
             up_unit = f"元/{den_tok}"
-            share_np = np_sus * w_i  # 只拿本单元份额利润！
+            share_np = _np_unit_pool * w_i  # 只拿本单元份额利润（亏损期用正常利润参考池）！
             try:
                 _f_up, _ = revenue_factor_yi(qu, up_unit)
                 # 若销量来自单季（明确季度且无累计），把销量三档同步年化×4
@@ -1322,7 +1508,7 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
                                 "label": f"单位净利代理（每{den_tok}归母净利）", "unit": up_unit,
                                 "low": round(up_np * 0.82, 4), "base": up_np, "high": round(up_np * 1.22, 4),
                                 "direction": "higher_better", "source_type": "derived_proxy",
-                                "source_quote": f"单价/成本未直接查到：按本业务利润份额 {round(share_np,2)}亿（合并利润{round(np_sus,1)}亿×权重{round(w_i*100,1)}%）÷销量{round(vol_b,1)}{qu}推算",
+                                "source_quote": f"单价/成本未直接查到：按本业务利润份额 {round(share_np,2)}亿（参考利润池{round(_np_unit_pool,1)}亿×权重{round(w_i*100,1)}%）÷销量{round(vol_b,1)}{qu}推算",
                                 "critical": True, "origin": "derived_proxy", "profit_basis": "parent",
                             })
                         u["profit_mode"] = "unit_profit_direct"
@@ -1339,7 +1525,11 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
         has_null = any(v.get("base") is None for v in u.get("variables") or [])
         if has_null:
             continue
-        has_profit_direct = any(v.get("var_role") == "unit_profit" or "均净利" in str(v.get("label")) or "单位净利" in str(v.get("label")) for v in u.get("variables") or [])
+        has_profit_direct = any(
+            v.get("var_role") in ("unit_profit", "profit", "profit_margin") or
+            any(w in str(v.get("label") or "") for w in ("均净利", "单位净利", "每吨净利", "头均利润", "单P年化净利", "头均净利"))
+            for v in u.get("variables") or []
+        )
         has_cost = any(v.get("var_role") == "cost" or ("成本" in str(v.get("label")) and unit_group(v.get("unit") or "") == "price") for v in u.get("variables") or [])
         has_margin = any(unit_group(v.get("unit") or "") == "percent" for v in u.get("variables") or [])
         # 若公式为 营收×净利率（有 money 收入变量与 percent）也视为完整
@@ -1355,6 +1545,47 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
             notes.append(f"{u.get('name')} 缺少成本/净利率输入，注入代理净利率 {round(nm_def,2)}%（assumption → reference_only）")
 
     # 头数→公斤折算代理标记
+    # ---- 利润守恒校准：任何非周期极端反转分部的 T1 推算利润不得超过合并正常利润池的合理上限（防单位错配放大 5~50 倍利润）----
+    _np_guard_pool = (np_sus if (np_sus and np_sus > 0) else _f(forensics.get("normalProfitRef"))) or None
+    if _np_guard_pool and _np_guard_pool > 0:
+        from .formula_engine import build_unit_expression as _bue_g, scenario_env as _se_g, eval_expr as _ee_g
+        for u in profit_units:
+            if u.get("topology") not in ("T1", "T2", "T3"):
+                continue
+            try:
+                _spg = _bue_g(u, str(out.get("valuation_mode") or ""))
+                if _spg.get("kind") != "unit_profit" or not _spg.get("profit_expr"):
+                    continue
+                _envg = {vv["id"]: _se_g(vv, "base") for vv in (u.get("variables") or [])}
+                for _gv in (out.get("global_variables") or []):
+                    _envg[_gv["id"]] = _se_g(_gv, "base")
+                _p_est = float(_ee_g(_spg["profit_expr"], _envg))
+                _w_g = weights.get(u["id"], 1.0 / max(1, len(profit_units)))
+                # 允许分部有超额盈利能力（例如算力占 89% 毛利，利润占合并 85%），上限 = max(np_pool*1.05, np_pool*w_g*2.2)
+                _p_ceiling = _np_guard_pool * max(1.05, min(1.6, _w_g * 1.8))
+                if _p_est > _p_ceiling and _p_est > 0:
+                    _ratio_shrink = _p_ceiling / _p_est
+                    # 守恒收敛优先下调净利率 margin（最可能拍高）；无 margin 时下调单位净利或销量，绝不篡改猪价等单价价差带！
+                    _adj_vars = [vv for vv in (u.get("variables") or []) if vv.get("var_role") == "margin" or "净利率" in str(vv.get("label"))]
+                    if not _adj_vars:
+                        _adj_vars = [vv for vv in (u.get("variables") or []) if vv.get("var_role") == "unit_profit"]
+                    if not _adj_vars and str(u.get("pricing_power") or out.get("pricing_power") or "") != "commodity_cyclical":
+                        _adj_vars = [vv for vv in (u.get("variables") or []) if vv.get("var_role") == "price"]
+                    if not _adj_vars and str(u.get("pricing_power") or "") == "commodity_cyclical":
+                        # 周期品价差模型在成本价差合理的情况下若仍超上限，仅当价格超出成本 2 倍以上时下调价格超额部分，否则放过（由正常猪价规则管）
+                        continue
+                    for vv in _adj_vars:
+                        if vv.get("source_type") in ("exchange_filing", "fact_base") and vv.get("var_role") != "margin":
+                            continue
+                        for kk in ("low", "base", "high"):
+                            if _f(vv.get(kk)) is not None:
+                                vv[kk] = round(float(vv[kk]) * _ratio_shrink, 4)
+                        vv["source_type"] = "assumption"
+                        vv["source_quote"] = (str(vv.get("source_quote") or "")[:80] + f"｜利润守恒校准：原推算分部利润 {round(_p_est,1)}亿 超正常利润参考池 {_np_guard_pool:.1f}亿 合理份额上限，按份额收敛").strip("｜")
+                    notes.append(f"业务[{u.get('name')}]推算利润 {round(_p_est,1)} 亿超出合并正常利润池合理上限（可能系单位错配），已按利润守恒收敛至 {round(_p_ceiling,1)} 亿并标 assumption")
+            except Exception:
+                pass
+
     out["weight_kg_assumed"] = any(u.get("_weight_kg_assumed") for u in units)
     out["unit_weights"] = weights
     out["run_rate_hints"] = run_rate_hints
@@ -1365,3 +1596,62 @@ def _missing_others_safe(x, _missing_others, all_v):
     """兼容保留：判断变量 x 是否不在待移除列表中（按对象 id 比较）。"""
     miss_ids = {id(o) for o in (_missing_others or [])}
     return id(x) not in miss_ids
+
+
+
+def _unit_equiv_ratio(ev_unit: str, var_unit: str):
+    """计算把 ev_unit 数值转换为 var_unit 数值所需的乘数（如 ev='38000 P', var='万P' → 返回 0.0001，得 3.8 万P）。
+    无法确认属于同一量纲族且已知前缀时返回 None（不冒险换算）。
+    """
+    u1 = str(ev_unit or "").replace(" ", "")
+    u2 = str(var_unit or "").replace(" ", "")
+    if not u1 or not u2 or u1 == u2:
+        return 1.0
+    # 纯货币单位
+    if "/" not in u1 and "/" not in u2 and unit_group(u1) == "money" and unit_group(u2) == "money":
+        m1 = money_unit_to_yi_factor(u1)
+        m2 = money_unit_to_yi_factor(u2)
+        return (m1 / m2) if m2 > 0 else None
+    # 单价或物理量：比较去掉常见十进制前缀后的分母/主体是否相同
+    prefixes = (("亿", 1e8), ("千万", 1e7), ("百万", 1e6), ("十万", 1e5), ("万", 1e4), ("千", 1e3), ("百", 1e2), ("十", 1e1))
+    def _strip_pf(u):
+        # 处理复合单位（如 万元/P/年 vs 元/P/年）：拆分子分母分别去前缀
+        parts = u.split("/")
+        # 分子货币前缀单独处理
+        return parts
+    # 简单单段（无 '/'）物理量：万头 vs 头、万吨 vs 吨、万P vs P、GW vs MW、GWh vs MWh
+    if "/" not in u1 and "/" not in u2:
+        def _fac_single(s):
+            for pf, mul in prefixes:
+                if s.startswith(pf) and len(s) > len(pf):
+                    return s[len(pf):], mul
+            if s.startswith("M") and len(s) > 2:
+                return s[1:], 1e-3  # MW -> GW 用相对 1e-3；更通用用字典
+            if s.startswith("G"):
+                return s[1:], 1.0
+            return s, 1.0
+        b1, m1 = _fac_single(u1)
+        b2, m2 = _fac_single(u2)
+        if b1 and b1 == b2:
+            # GW vs MW 特殊处理：1 GW = 1000 MW；1 GWh = 1000 MWh
+            if m1 != m2 or u1.startswith(("G", "M")) or u2.startswith(("G", "M")):
+                if b1 == u1 and b2 == u2:  # 都未被中文前缀剥离，说明是 GW/MW 类
+                    if u1 == b2:  # 相同已早退
+                        return 1.0
+                    # 用明确表查
+                    _gm_map = {"GW": (1.0, "GW"), "MW": (1e-3, "GW"), "KW": (1e-6, "GW"), "GW/h": (1.0, "GW")}
+                    if u1 in _gm_map and u2 in _gm_map and _gm_map[u1][1] == _gm_map[u2][1]:
+                        return _gm_map[u1][0] / _gm_map[u2][0]
+                    _gm_map2 = {"GWh": (1.0, "GWh"), "MWh": (1e-3, "GWh"), "KWh": (1e-6, "GWh"), "kWh": (1e-6, "GWh")}
+                    if u1 in _gm_map2 and u2 in _gm_map2 and _gm_map2[u1][1] == _gm_map2[u2][1]:
+                        return _gm_map2[u1][0] / _gm_map2[u2][0]
+            return m1 / m2 if m2 > 0 else None
+    # 单价类（元/吨 vs 万元/吨 等）：只换算分子货币前缀，分母必须完全一致
+    if "/" in u1 and "/" in u2:
+        n1, d1 = u1.split("/", 1)[0], u1.split("/", 1)[1]
+        n2, d2 = u2.split("/", 1)[0], u2.split("/", 1)[1]
+        if d1 == d2:
+            _m_y = {"元": 1.0, "十元": 10.0, "百元": 100.0, "千元": 1000.0, "万元": 10000.0}
+            if n1 in _m_y and n2 in _m_y:
+                return _m_y[n1] / _m_y[n2]
+    return None

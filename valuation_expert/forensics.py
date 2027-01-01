@@ -11,6 +11,7 @@
   不采用蓝图自创的“票据0.85/应收0.5/存货0.3/固资0.35”混合系数（无原文出处）。
 """
 from __future__ import annotations
+import re
 
 from typing import Any, Optional
 
@@ -248,6 +249,38 @@ def compute_forensics(raw_data: dict, profile=None) -> dict:
             continue
         if "reorg" in (a.get("tags") or []) or any(k in str(a.get("title") or "") for k in ("重大资产重组", "发行股份购买资产", "重大资产出售", "资产置换")):
             reorg_titles.append(str(a.get("title") or "")[:36])
+    # 裁定 4：高信号转型公告（直接高危词 或 普通收购金额≥归母净资产15%），日常“设立子公司/变更经营范围/小额收购”不触发
+    _direct_kw = ("控制权拟发生变更", "控股股东拟发生变更", "实际控制人变更", "主营业务变更", "战略转型",
+                  "筹划重大资产重组", "筹划发行股份购买资产", "签署股权收购意向", "重大资产出售", "资产剥离")
+    for _ta in _l(raw_data.get("announcements")):
+        if not isinstance(_ta, dict):
+            continue
+        _tt = str(_ta.get("title") or "")
+        _tx = str(_ta.get("text") or "")
+        _eq_th = (equity * 0.15) if equity and equity > 0 else None
+        _hit_direct = any(k in _tt for k in _direct_kw)
+        _hit_acq_title = bool(re.search(r"收购|购买.{0,6}股权|增资参股", _tt))
+        if not (_hit_direct or (_hit_acq_title and "transition_sig" in (_ta.get("tags") or []))):
+            continue
+        if _hit_direct:
+            biz_change_signals.append({"type": "transition_high_signal", "severity": "high",
+                                       "note": f"公告出现高信号转型/筹划重组事项《{_tt[:28]}》（尚未体现在财报分部中，进入观察期）", "origin": "system"})
+            break
+        # 普通收购标题：必须有正文且能提取到金额 ≥ 归母净资产×15%（提取不到金额时不误杀）
+        import re as _re_amt
+        _amt_yi = _f(_ta.get("deal_amount_yi"))
+        if _amt_yi is None and _tx:
+            for _m in _re_amt.finditer(r"(\d[\d,]*(?:\.\d+)?)\s*(亿元|万元|亿|万)(?:元)?", _tx[:1500]):
+                _ctx = _tx[:1500][max(0, _m.start()-12):_m.end()+8]
+                if any(k in _ctx for k in ("交易", "价款", "对价", "作价", "收购", "购买", "出资", "增资")):
+                    _vv = float(_m.group(1).replace(",", ""))
+                    _yi = _vv if _m.group(2) in ("亿元", "亿") else _vv / 10000.0
+                    _amt_yi = max(_amt_yi or 0, round(_yi, 3))
+        if _amt_yi is not None and _eq_th is not None and _amt_yi >= _eq_th:
+            biz_change_signals.append({"type": "large_acquisition_deal", "severity": "high",
+                                       "note": f"收购交易金额约 {_amt_yi} 亿元达归母净资产 {round(_eq_th,1)} 亿元的 {_amt_yi/max(_eq_th,0.01)*100:.0f}%（≥15%门槛）《{_tt[:26]}》", "origin": "system"})
+            break
+
     if reorg_titles:
         biz_change_signals.append({"type": "reorg_announcement", "severity": "high",
                                    "note": "近180天存在重大资产重组/购买出售资产公告：" + "；".join(reorg_titles[:2]), "origin": "system"})
@@ -271,10 +304,41 @@ def compute_forensics(raw_data: dict, profile=None) -> dict:
                     biz_change_signals.append({"type": "segment_share_surge", "severity": "high",
                                                "note": f"分部[{it_name}]营收占比由 {round(old_rp,1)}% 快速升至 {round(rp_now,1)}%，新业务正成为重要支柱", "origin": "system"})
                 elif old_rp is not None and old_rp >= 40.0 and (old_rp - rp_now) >= 25.0:
-                    biz_change_signals.append({"type": "main_business_erosion", "severity": "medium",
+                    biz_change_signals.append({"type": "main_business_erosion", "severity": "high",
                                                "note": f"原主要分部[{it_name}]营收占比由 {round(old_rp,1)}% 降至 {round(rp_now,1)}%，主业结构明显迁移", "origin": "system"})
 
+    # 近 3 年累计分红估算：分红记录按 date(报告期)/ex_date 归年汇总每股现金分红×股本（只取“实施分配”或含现金分红记录，近 3 个自然年）
+    import datetime as _dt_div
+    _yr_now = _dt_div.date.today().year
+    _div_by_yr: dict[int, float] = {}
+    for _drec in _l(raw_data.get("dividend")):
+        if not isinstance(_drec, dict):
+            continue
+        _prog = str(_drec.get("progress") or "")
+        if _prog and ("未通过" in _prog or "终止" in _prog or "预案" == _prog):
+            continue
+        _dstr = str(_drec.get("ex_date") or _drec.get("date") or "")[:10]
+        try:
+            _yy = int(_dstr[:4])
+        except Exception:
+            continue
+        if _yr_now - 4 <= _yy <= _yr_now:
+            _c10 = _f(_drec.get("cash_div_per_10")) or 0.0
+            if _c10 > 0 and shares and shares > 0:
+                _div_by_yr[_yy] = _div_by_yr.get(_yy, 0.0) + (_c10 / 10.0) * shares
+    _sorted_yrs = sorted(_div_by_yr.keys(), reverse=True)[:3]
+    _cum_div_3y = round(sum(_div_by_yr[y] for y in _sorted_yrs), 2) if len(_sorted_yrs) >= 2 else None
+    # 最近年度归母净利同比与近 3 年净利是否持续为正
+    _np_ann_0 = _f(annual[0].get("net_profit")) if len(annual) >= 1 else None
+    _np_ann_1 = _f(annual[1].get("net_profit")) if len(annual) >= 2 else None
+    _np_ann_2 = _f(annual[2].get("net_profit")) if len(annual) >= 3 else None
+    _ann_np_yoy = round((_np_ann_0 - _np_ann_1) / abs(_np_ann_1) * 100.0, 2) if (_np_ann_0 is not None and _np_ann_1 and abs(_np_ann_1) > 0) else None
+    _3y_prof_pos = all(v is not None and v > 0 for v in (_np_ann_0, _np_ann_1, _np_ann_2))
+
     return {
+        "cumulativeDividend3yEst": _cum_div_3y,
+        "annualNetProfitYoy": _ann_np_yoy,
+        "profitPositive3Years": _3y_prof_pos,
         "businessChangeFlags": biz_change_signals[:5],
         "hasHighBusinessChange": any(x.get("severity") == "high" for x in biz_change_signals),
         "mcap": mcap, "shares": shares, "price": price, "parentEquity": equity,
