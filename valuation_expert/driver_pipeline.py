@@ -151,7 +151,7 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
         res_notes = list(res_notes or []) + _skel_notes
         logger.info(f"[{code}] 拓扑骨架对齐: {res_notes[-1] if _skel_notes else ''}")
         # 补入的 T5 变量尚未按真实 w_i 分配（上面骨架补了默认初值 5 亿）：再跑一次轻量利润份额回填（仅对 profit 变量按 w_i 重算）
-        if resolved_bp.get("_skeleton_kind") in ("t1_plus_secondary_t5", "pure_t5_by_f9", "dividend_bond") or resolved_bp.get("valuation_mode") == "dividend_bond":
+        if resolved_bp.get("_skeleton_kind") in ("t1_plus_secondary_t5", "pure_t5_by_f9", "dividend_bond", "bank_profit_pe", "nonbank_fin_ref") or resolved_bp.get("valuation_mode") == "dividend_bond":
             resolved_bp, _rr2, _rn2 = resolve_assumptions(resolved_bp, profile, forensics, raw_data, ev_map)
             res_notes += (_rn2 or [])[:6]
     tops = [u.get("topology") for u in resolved_bp.get("business_units") or []]

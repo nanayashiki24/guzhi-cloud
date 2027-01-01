@@ -397,7 +397,7 @@ def _f9_clean_entity_segs(raw_data: dict) -> list[dict]:
 
 
 _FIN_IND_KWS = ("银行", "证券", "保险", "多元金融", "券商", "金融")
-_UTIL_STABLE_KWS = ("水电", "核电", "水务", "高速", "收费公路", "铁路", "港口", "燃气", "电力", "公用事业")
+_UTIL_STABLE_KWS = ("水电", "水力发电", "核电", "核力发电", "水务", "供水", "高速", "收费公路", "铁路", "港口", "燃气")
 _STABLE_CASHCOW_PP = ("monopoly_brand",)
 
 
@@ -446,7 +446,10 @@ def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) 
         keep.pop("seg_f9_item", None)
         keep["variables"] = [{
             "id": "u1_profit", "orig_id": "profit", "var_role": "profit", "label": "可持续归母净利润", "unit": "亿元",
-            "low": 10.0, "base": 12.0, "high": 14.0, "direction": "higher_better", "source_type": "assumption", "critical": True,
+            "low": round((forensics.get("sustainableProfit") or forensics.get("ttmNetProfit") or 10.0) * 0.95, 2),
+            "base": round(forensics.get("sustainableProfit") or forensics.get("ttmNetProfit") or 10.0, 2),
+            "high": round((forensics.get("sustainableProfit") or forensics.get("ttmNetProfit") or 10.0) * 1.05, 2),
+            "direction": "higher_better", "source_type": "fact_base", "critical": True,
         }]
         if fin_kind == "bank":
             keep["pe"] = {"low": 5.0, "base": 6.0, "high": 7.5}
@@ -489,7 +492,9 @@ def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) 
     # ---- 骨架 A：类债分红（严 5 条件 + 绝不套写死分红常数）----
     llm_chose_div = (val_mode0 == "dividend_bond" or bool(out.get("_brand_div_bond_guard")))
     top_pp = str(out.get("pricing_power") or units_in[0].get("pricing_power") or "")
-    _is_util_stable = any(k in ind_s for k in _UTIL_STABLE_KWS) and not any(k in ind_s for k in ("火电", "煤电", "热电", "新能源发电", "光伏", "风电"))
+    _ind_l3_s = " ".join(str(x) for x in ((raw_data.get("highlight") or {}).get("industry_l3") or []))
+    ind_full_s = ind_s + " " + _ind_l3_s
+    _is_util_stable = any(k in ind_full_s for k in _UTIL_STABLE_KWS) and not any(k in ind_full_s for k in ("火电", "火力发电", "煤电", "热电", "新能源发电", "光伏", "风电"))
     _disc_mfg_ind = any(k in ind_s for k in ("家电", "家用电器", "汽车", "机械", "工程机械", "军工", "国防", "电气设备", "通用设备", "专用设备", "自动化"))
     _pp_ok_for_div = (top_pp == "monopoly_brand" and not _disc_mfg_ind) or _is_util_stable
     _fin_or_heavy_debt_ind = _is_financial_or_heavy_debt_excluded(raw_data, forensics)
@@ -547,7 +552,8 @@ def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) 
         _fcf_covers_div = (_div3_ref is not None and fcf3 is not None and fcf3 >= _div3_ref * 0.80)
         # reliable 真现金牛判定：FCF 覆盖分红 + 近3年净利持续为正 + 无单季/年度滑坡
         # 对 debtRiskFlag：普通制造/消费行业必须 not debt_risk；稳态公用事业（水电/核电等，LLM 选类债且 FCF 覆盖分红）豁免高债红旗但仍在 cross 保留含债 EV 提示
-        _debt_ok_for_reliable = (not debt_risk) or (_is_util_stable and _fcf_covers_div)
+        _util_fcf_2x = (_fcf3_ref_val is not None and fcf3 is not None and fcf3 >= _fcf3_ref_val * 2.0) if (_fcf3_ref_val := _div3_ref) is not None else False
+        _debt_ok_for_reliable = _debt_controllable or (_util_fcf_2x if _is_util_stable else False)
         _cashcow_genuine = bool(_fcf_covers_div and forensics.get("profitPositive3Years", True) and not profit_sliding and _debt_ok_for_reliable)
         out["_div_bond_fact_eligible"] = _cashcow_genuine
         out["_div_bond_debt_controllable"] = _debt_controllable
@@ -864,9 +870,35 @@ _REGION_TOKENS = ("境内", "境外", "国内", "海外", "内销", "外销", "�
 _GENERIC_SUFFIXES = ("业务", "产品", "分部", "板块", "及其他", "及其他业务", "其他业务", "及其他产品", "主营", "主营业务收入", "营业收入", "收入", "营收", "销售额")
 
 
+_PURE_REGION_TOKENS = {
+    "境内", "境外", "国内", "海外", "内销", "外销", "国际", "大陆", "中国", "全国",
+    "华东", "华南", "华北", "华中", "西南", "西北", "东北", "北方", "南方",
+    "亚洲", "欧洲", "美洲", "非洲", "大洋洲", "东南亚", "欧美", "国内地区", "国外地区", "境内地区", "境外地区",
+}
+
+
 def _is_region_item(name: str) -> bool:
-    t = str(name or "")
-    return any(k in t for k in _REGION_TOKENS)
+    """严格判断是否为纯地区维度分部：
+    - “境内”“海外”“华东”等纯地区名 → True；
+    - “境内水电行业”“海外工程业务”“国内汽车销售”含具体行业/业务名词 → False（它是行业分部带地域前缀，绝不能当纯地区丢掉！）。
+    """
+    t = str(name or "").strip()
+    if not t:
+        return False
+    t_clean = re.sub(r"[\s（）()\-—]", "", t)
+    if t_clean in _PURE_REGION_TOKENS:
+        return True
+    # 以地区词开头但后面是行业名（如“境内水电”“境外电站”“国内地产”）：若长度≥5且含行业特征词则不算纯地区
+    if any(t_clean.startswith(p) for p in ("境内", "境外", "国内", "海外")) and len(t_clean) >= 5:
+        if any(ind in t_clean for ind in ("水电", "火电", "核电", "电力", "风电", "光伏", "煤炭", "油气", "银行", "保险", "金融", "地产", "工程", "制造", "销售", "零售", "行业", "业务", "产品", "收入")):
+            # 排除“境内地区”“海外地区”等纯地域后缀
+            if not any(r in t_clean for r in ("地区", "市场", "板块地区", "分部地区")) or ("水电" in t_clean or "行业" in t_clean):
+                return False
+    # 含省份城市名且不含行业业务词的算地区
+    _prov_prefix = ("北京", "上海", "广东", "浙江", "江苏", "山东", "四川", "湖北", "湖南", "河南", "河北", "福建", "安徽", "辽宁", "陕西", "云南", "贵州", "广西", "江西", "山西", "黑龙江", "吉林", "天津", "重庆", "内蒙古", "新疆", "甘肃", "海南")
+    if t_clean.startswith(_prov_prefix) and len(t_clean) <= 5 and not any(w in t_clean for w in ("行业", "业务", "产品", "销售", "制造")):
+        return True
+    return False
 
 
 _SEG_SYNONYMS = (
@@ -1109,10 +1141,14 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
         _fcf3_d = _f(forensics.get("cumulativeDividend3yEst"))
         _div3_need = (_fcf3_d if _fcf3_d is not None else ((_ann_div_tot or (_div_base_pool * 2.0)) * 3.0)) * 0.80
         _fcf_covers = (_f(forensics.get("fcf3ySum")) is not None and _f(forensics.get("fcf3ySum")) >= _div3_need)
-        _fcf_ratio3 = _f(forensics.get("fcf3ySum")) / max(_div3_need, 0.01) if _f(forensics.get("fcf3ySum")) is not None and _div3_need > 0 else None
+        # 严格对齐“近3年累计 FCF ≥ 近3年累计分红 × 2”：_div3_raw_need 不乘 0.8 折扣
+        _div3_raw_need = (_fcf3_d if _fcf3_d is not None else ((_ann_div_tot or (_div_base_pool * 2.0)) * 3.0))
+        _fcf_ratio3 = _f(forensics.get("fcf3ySum")) / max(_div3_raw_need, 0.01) if _f(forensics.get("fcf3ySum")) is not None and _div3_raw_need > 0 else None
         # 原德审查裁定：“分红与自由现金流双达标（近3年 FCF ≥ 近3年分红×80%）的真现金牛恢复 reliable，标 fact_base”
         _ind_d = str((raw_data.get("profile") or {}).get("industry") or "")
-        _is_util_d = any(k in _ind_d for k in ("水电", "核电", "公用事业", "水务", "高速"))
+        _l3_d = " ".join(str(x) for x in ((raw_data.get("highlight") or {}).get("industry_l3") or []))
+        _ind_full_d = _ind_d + " " + _l3_d
+        _is_util_d = any(k in _ind_full_d for k in ("水电", "水力发电", "核电", "核力发电", "水务", "供水", "高速", "收费公路")) and not any(k in _ind_full_d for k in ("火电", "煤电", "热电"))
         # 严格遵循裁定：双达标核心条件 = FCF 覆盖分红 80% + 分红/盈利稳定（debtRiskFlag 在 non-util 上也要求 False；util 若 FCF 覆盖极厚可豁免，但此处先按裁定主文 not debtRiskFlag 对非公用执行，并如实记录）
         # 与骨架 A 债务可控口径一致（存贷双高但净有息债÷年均FCF≤3.5年且FCF转化≥0.8 视为可控；长电等公用现金流可覆盖分红亦可控）
         _ib_fx = _f(forensics.get("netIbDebt")) or 0.0
@@ -1585,6 +1621,79 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
                     notes.append(f"业务[{u.get('name')}]推算利润 {round(_p_est,1)} 亿超出合并正常利润池合理上限（可能系单位错配），已按利润守恒收敛至 {round(_p_ceiling,1)} 亿并标 assumption")
             except Exception:
                 pass
+
+    # ---- 量价守恒与外部均衡价锚（保证 量×价 = 分部真实营收，且均衡价不随单家成本高低浮动）----
+    # 1) 计算近 4 个完整年度合并营业收入中位数（亿元）作为外部实现收入规模锚；分部按 w_rev 折算
+    _ann_revs = sorted([_f(a.get("revenue")) for a in ((fin_raw.get("annual") or [])[:4]) if _f(a.get("revenue")) and _f(a.get("revenue")) > 0])
+    _med_ann_rev = None
+    if _ann_revs:
+        _m = len(_ann_revs) // 2
+        _med_ann_rev = _ann_revs[_m] if len(_ann_revs) % 2 else (_ann_revs[_m - 1] + _ann_revs[_m]) / 2.0
+
+    for u in profit_units:
+        uid = u["id"]
+        if u.get("topology") != "T1":
+            continue
+        # 提取销量变量（排除体重/单价/百分率）与单价变量
+        vol_v = None
+        for vv in (u.get("variables") or []):
+            _uuv = str(vv.get("unit") or "")
+            if vv.get("var_role") == "qty" or (unit_group(_uuv) == "volume" and "/" not in _uuv and "%" not in _uuv):
+                if "体重" not in str(vv.get("label") or "") and "成本" not in str(vv.get("label") or "") and _f(vv.get("base")):
+                    vol_v = vv
+                    break
+        price_v = next((vv for vv in (u.get("variables") or []) if vv.get("var_role") == "price" or (unit_group(vv.get("unit") or "") == "price" and vv is not vol_v and "成本" not in str(vv.get("label")))), None)
+        if vol_v is None:
+            continue
+        vol_b = _f(vol_v.get("base")) or 0.0
+        vol_u_s = str(vol_v.get("unit") or "")
+        # 销量是“季度”口径识别：source_quote / label / period 含“季度”且非累计 → 年化 ×4 后用于全年营收守恒
+        q_s = str(vol_v.get("source_quote") or "") + str(vol_v.get("label") or "") + str(vol_v.get("period") or "")
+        _is_q_vol = bool(re.search(r"(第[一二三四1-4]季度|Q[1-4]|季度)", q_s)) and "累计" not in q_s and "年化" not in str(vol_v.get("label") or "")
+        _vol_label_orig = str(vol_v.get("label") or "")
+        mseg_u = matched_segs.get(uid) or {}
+        _seg_rev_f9 = _f(mseg_u.get("revenue"))
+        _seg_rev_pct_u = _f(mseg_u.get("revenue_pct"))
+        # 估算该主业 TTM 分部营收：优先 F9 分部 revenue_pct×合并TTM营收（F9 revenue 是半年/年报时点收入，不直接当 TTM 全年收入！）
+        _ttm_seg_rev_est = round(ttm_rev * (_seg_rev_pct_u / 100.0), 4) if (ttm_rev and _seg_rev_pct_u and _seg_rev_pct_u > 0) else None
+
+        if price_v is not None:
+            price_u_s = str(price_v.get("unit") or "")
+            # 用 _unit_equiv_ratio 或 revenue_factor_yi 计算：volume_unit × price_unit 得到亿元营收的系数
+            # 若 vol 是季度值且 price 是年度均价，二者周期不一致导致营收对不上——先把 vol 年化（标 assumption），再用 TTM 分部营收校验 price
+            _vol_ann_factor = 4.0 if _is_q_vol else 1.0
+            if _is_q_vol and _vol_ann_factor == 4.0:
+                # 季度销量年化处理（仅当单位是物理量而非“家/店”等时点存量）
+                if any(w in _vol_u_s for w in ("吨", "条", "件", "台", "头", "辆", "P", "GW", "Wh", "公斤")):
+                    for kk in ("low", "base", "high"):
+                        if _f(vol_v.get(kk)) is not None:
+                            vol_v[kk] = round(float(vol_v[kk]) * 4.0, 4)
+                    vol_v["label"] = _vol_label_orig[:12] + "（年化）"
+                    vol_v["source_type"] = "assumption"
+                    vol_v["source_quote"] = f"销量取自季度经营公告（原季度销量 {vol_b}{vol_u_s}），按 ×4 年化匹配年度均价与营收口径"
+                    vol_b = float(vol_v["base"])
+            # 计算 销量(年化) × 当前 price_base 对应的营收（亿元）
+            try:
+                from .formula_engine import revenue_factor_with_weight as _rfww
+                _f_yp, _ = _rfww(vol_u_s, price_u_s, _f(u.get("weight_kg")) or 0.0)
+            except Exception:
+                _f_yp = None
+            # 若 price 单位是“元/头”且 vol 是“万头”（头均口径），revenue_factor_yi 自带处理
+            if _f_yp and vol_b > 0 and _ttm_seg_rev_est and _ttm_seg_rev_est > 0 and unit_group(price_u_s) == "price":
+                _rev_at_price = vol_b * float(_f_yp) * (_f(price_v.get("base")) or 0)
+                _implied_price_from_rev = (_ttm_seg_rev_est / (vol_b * float(_f_yp)))
+                if _implied_price_from_rev > 0 and _rev_at_price > 0:
+                    _ratio_dev = _rev_at_price / _ttm_seg_rev_est
+                    # 偏离超过 ±35% 说明单价或销量口径错配（如把季度销量配错小 10 倍的单价 43 元 vs 真实 330 元）：
+                    # 强制用“分部 TTM 营收 ÷ 年化销量”校准单价，使 量×价 = 真实分部营收 恒等成立！
+                    # 只纠“数量级错配”（如把季度销量配错小 10 倍单价），不干预正常情景价（如未来正常猪价 20 vs 当期均价 13）
+                    if _ratio_dev > 3.5 or _ratio_dev < 0.28:
+                        _imp = _implied_price_from_rev
+                        price_v["low"], price_v["base"], price_v["high"] = round(_imp * 0.92, 4), round(_imp, 4), round(_imp * 1.12, 4)
+                        price_v["source_type"] = "assumption"
+                        price_v["origin"] = "revenue_consistency_calibrated"
+                        price_v["source_quote"] = f"量价营收守恒校准：按分部TTM营收约 {_ttm_seg_rev_est} 亿元 ÷ 年化销量 {round(vol_b,1)} {vol_u_s} 反推单价约 {round(_imp,2)} {price_u_s}（原初值与分部营收偏离 {_ratio_dev:.1f} 倍已纠正）"
+                        notes.append(f"[{u.get('name')}] 单价初值与分部营收×销量不匹配（偏离 {_ratio_dev:.2f}x），已按分部TTM营收 {round(_ttm_seg_rev_est,1)} 亿÷年化销量校准单价为 {round(_imp,2)} {price_u_s}")
 
     out["weight_kg_assumed"] = any(u.get("_weight_kg_assumed") for u in units)
     out["unit_weights"] = weights

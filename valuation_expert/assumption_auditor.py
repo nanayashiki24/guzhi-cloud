@@ -13,7 +13,7 @@ import copy
 import re
 from typing import Any, Optional
 
-from .formula_engine import FACT_SOURCE_TYPES, PROXY_SOURCE_TYPES, unit_group
+from .formula_engine import FACT_SOURCE_TYPES, PROXY_SOURCE_TYPES, unit_group, revenue_factor_yi
 
 # 生态位 PE 矩阵：字段 origin 标明该边界是否有作者案例直接背书
 # 生态位 PE 硬边界： (low_hard_band, base_hard_band, high_hard_band, origin, note)
@@ -172,9 +172,25 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
                 trigger_hints.append(
                     f"{u.get('name', '')}{v.get('label')}：后续季报/月报实际进度需达到全年规划节奏（年化不低于 {round(target_ba,1)} 方向）方可上调中枢；当前保守年化基数为 {new_low}")
 
-    # ---- 3a. 周期品价格正常化中枢（牧原作者 L1081–1088 口径：猪价 20 / 22、成本 15.5、出栏 6000 / 7000、10PE → 53–87 元窄区间）----
-    # 作者明确不用当期跌破成本的现货价（当时现货 14 元）做估值锚，而是用正常猪价带定区间；
-    # 为避免“猪价×销量×价差×PE”四重杠杆把正常化带放大成 5 倍宽区间，正常化时同步收敛成本带（±1%）、出栏带与 PE（固定 10PE）。
+    # ---- 3a. 周期品正常价格锚（牧原作者口径 + 外部均衡价经济学逻辑：均衡价由市场历史周期均价决定，不由单家公司成本决定！）----
+    # 逻辑：正常猪价/铜价/煤价锚取“公司近 4 个完整年度营业收入中位数 ÷ 当前年化销量”反推的历史实现均价带（波动 ±8%）。
+    # 这样低成本龙头在均衡价下赚超额价差（如成本 11.4 赚 3 元），高成本企业（成本 18 元）在均衡价下少赚甚至亏损，
+    # 彻底消除“自身成本×1.35 导致成本越烂毛利越高”的逆向激励。
+    # 计算年化销量：
+    def _annual_vol_base_for_unit(u_obj: dict):
+        for vv in (u_obj.get("variables") or []):
+            _vu = str(vv.get("unit") or "")
+            if unit_group(_vu) == "volume" and _f(vv.get("base")) and _f(vv.get("base")) > 0 and "体重" not in str(vv.get("label") or "") and "成本" not in str(vv.get("label") or ""):
+                _vb = float(vv["base"])
+                _qtxt = str(vv.get("source_quote") or "") + str(vv.get("label") or "") + str(vv.get("period") or "")
+                if re.search(r"(第[一二三四1-4]季度|Q[1-4]|季度)", _qtxt) and "累计" not in _qtxt and "年化" not in str(vv.get("label") or ""):
+                    _vb *= 4.0
+                return _vb, _vu
+        return None, ""
+
+    _fin_annual = (((raw_data or {}).get("finance") or {}).get("annual")) or []
+    _ann_revs_all = sorted([_f(a.get("revenue")) for a in _fin_annual[:4] if isinstance(a, dict) and _f(a.get("revenue")) and _f(a.get("revenue")) > 0])
+
     for u in units:
         if str(u.get("pricing_power") or bp.get("pricing_power")) != "commodity_cyclical" or u.get("topology") != "T1":
             continue
@@ -186,44 +202,75 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
         p_base = _f(pr_v.get("base"))
         if not c_base or c_base <= 0 or p_base is None:
             continue
-        if p_base < c_base * 1.10:
+        if p_base < c_base * 1.05:
             spot_price = p_base
-            # 价格三档：成本×1.24 / ×1.35 / ×1.46（对应牧原成本 15.5 时 19.2 / 20.9 / 22.6，贴近作者 20–22 波动区间）
-            pr_v["low"] = round(c_base * 1.24, 4)
-            norm_price = round(c_base * 1.35, 4)
+            pr_v["_orig_high_for_eq"] = _f(pr_v.get("high")) or p_base
+            # 计算外部均衡价中枢：优先用“近4年营收中位数 ÷ 年化销量”推历史实现均价；推不出时用当前价的周期恢复参照（仍不与自身成本挂钩）
+            _eq_price = None
+            _vb, _vu = _annual_vol_base_for_unit(u)
+            if _ann_revs_all and _vb and _vu and _vb > 0:
+                _m = len(_ann_revs_all) // 2
+                _med_rev_yi = _ann_revs_all[_m] if len(_ann_revs_all) % 2 else (_ann_revs_all[_m - 1] + _ann_revs_all[_m]) / 2.0
+                # 若分部是部分业务（营收占比<60%），按 F9 营收占比折算分部营收中位数
+                _seg_r_pct = None
+                try:
+                    from .deconstructor import _match_f9_segment as _mf9_eq
+                    _f9_s = ((((raw_data or {}).get("segment_detail") or {}).get("segment_history") or [{}])[0].get("items")) or []
+                    _ms_eq = _mf9_eq(str(u.get("name") or ""), _f9_s)
+                    if _ms_eq and _f(_ms_eq.get("revenue_pct")):
+                        _seg_r_pct = float(_ms_eq["revenue_pct"]) / 100.0
+                except Exception:
+                    pass
+                _rev_for_eq = _med_rev_yi * (_seg_r_pct if (_seg_r_pct and _seg_r_pct > 0) else 1.0)
+                try:
+                    from .formula_engine import revenue_factor_with_weight as _rfw_eq
+                    _fp_eq, _ = _rfw_eq(_vu, str(pr_v.get("unit") or ""), _f(u.get("weight_kg")) or 0.0)
+                    if _fp_eq and _vb * _fp_eq > 0:
+                        _eq_price = _rev_for_eq / (_vb * _fp_eq)
+                except Exception:
+                    pass
+            # 反推均衡价合理性校验：历史均价与当前现货价的比值通常处于 0.6~3.5 倍周期带内；若反推出极端失真值（如夹具营收占位 100 亿导致算成 1.2 元猪价），弃用该反推
+            if _eq_price is not None and (spot_price <= 0 or _eq_price < spot_price * 0.6 or _eq_price > spot_price * 3.5):
+                _eq_price = None
+            if _eq_price is None or _eq_price <= 0:
+                # 历史收入序列缺失时的兜底参照：只取价格变量自身原始输入的上沿/初值，绝不引用 c_base（避免成本越高估值价越高）！
+                _p_hi_orig = _f(pr_v.get("_orig_high_for_eq")) or _f(pr_v.get("high")) or _f(pr_v.get("base")) or p_base
+                # 兜底也与本公司成本 c_base 无关：只由现货价 spot_price 与原始价格三档上沿决定（消除任何 c_base 依赖）
+                _eq_price = max(spot_price * 1.45, _p_hi_orig)
+            # 均衡价三档：中枢±8% 窄幅波动带（贴近作者 20–22 元均衡波动带宽度，区间宽度约 1.6–1.9x）
+            pr_v["low"] = round(_eq_price * 0.94, 4)
+            norm_price = round(_eq_price, 4)
             pr_v["base"] = norm_price
-            pr_v["high"] = round(c_base * 1.46, 4)
-            cost_v["low"] = round(c_base * 0.99, 4)
+            pr_v["high"] = round(_eq_price * 1.08, 4)
+            # 成本三档保持实测/合理成本 ±3% 窄幅（不因本公司成本高就把售价同步抬更高）
+            cost_v["low"] = round(c_base * 0.97, 4)
             cost_v["base"] = round(c_base, 4)
-            cost_v["high"] = round(c_base * 1.01, 4)
-            cost_v["source_type"] = "assumption" if cost_v.get("source_type") != "fact_base" else "fact_base"
-            # 出栏/销量若为非空数值，区间同步收窄到 ±4%（正常化年均出栏，避免悲观出栏与悲观价差叠加）
+            cost_v["high"] = round(c_base * 1.03, 4)
+            cost_v["source_type"] = "assumption"
+            # 销量若为非空，收敛到 ±5% 窄幅（避免量差与价差双重杠杆）
             for vv in (u.get("variables") or []):
-                if (vv.get("var_role") == "qty" or unit_group(vv.get("unit") or "") == "volume") and vv is not pr_v and vv is not cost_v:
+                if (vv.get("var_role") == "qty" or unit_group(vv.get("unit") or "") == "volume") and vv not in (pr_v, cost_v):
                     vb = _f(vv.get("base"))
-                    if vb and vb > 0 and "体重" not in str(vv.get("label")):
-                        vv["low"], vv["base"], vv["high"] = round(vb * 0.96, 4), vb, round(vb * 1.04, 4)
-            # 周期正常化 PE 固定为中枢（10 倍或原 base 夹到 9.5–10.5），不随情景扩张（作者牧原案例 10PE）
-            if isinstance(u.get("pe"), dict):
-                pe_b = _f(u["pe"].get("base")) or 10.0
-                pe_fix = round(min(10.5, max(9.5, pe_b)), 2)
-                u["pe"] = {"low": pe_fix, "base": pe_fix, "high": pe_fix}
-            bp["_cycle_pe_fixed_val"] = round((_f(u["pe"]["base"]) if u.get("pe") else 10.0) or 10.0, 2)
+                    if vb and vb > 0 and "体重" not in str(vv.get("label") or ""):
+                        vv["low"], vv["base"], vv["high"] = round(vb * 0.95, 4), vb, round(vb * 1.05, 4)
+            # 周期中枢 PE 固定为 10（作者牧原口径，不随乐观扩张）
+            pe_fix = 10.0
+            u["pe"] = {"low": pe_fix, "base": pe_fix, "high": pe_fix}
+            bp["_cycle_pe_fixed_val"] = pe_fix
             if bp.get("valuation_mode") not in ("sotp_pe", "dividend_bond"):
-                bp["pe"] = {"low": bp["_cycle_pe_fixed_val"], "base": bp["_cycle_pe_fixed_val"], "high": bp["_cycle_pe_fixed_val"]}
+                bp["pe"] = {"low": pe_fix, "base": pe_fix, "high": pe_fix}
             pr_v["_spot_price_low_ref"] = spot_price
             pr_v["source_type"] = "assumption"
-            pr_v["source_quote"] = (str(pr_v.get("source_quote") or "") + f"｜正常化猪价区间按完全成本 {c_base} 的 1.24–1.46 倍推演（当期现货 {spot_price} 低于成本不作估值锚，作者牧原口径）")[:160]
+            pr_v["source_quote"] = (f"周期外部均衡价锚：按近4年历史实现收入中位数与当前销量推算的均衡均价约 {norm_price} {pr_v.get('unit','')}（波动带 {pr_v['low']}–{pr_v['high']}），"
+                                    f"与单家成本 {c_base} 解耦（低成本者赚超额、高成本者少赚）；当期现货 {spot_price} 跌破成本不作永续锚")[:170]
             _rule("author_case", "CYCLE_NORMAL_PRICE",
-                  f"周期正常猪价锚（牧原 L1081–1088 口径：不用现货 {spot_price} 亏损价当锚，改用正常猪价 {pr_v['low']}/{norm_price}/{pr_v['high']}、固定成本与中枢PE）",
+                  f"周期均衡价由外部历史均价锚定（非自身成本加成）：中枢 {norm_price}，现价现货 {spot_price}、完全成本 {c_base} → 价差由公司成本竞争力决定",
                   "cycle_normalization")
-            _rule("system", "CYCLE_NORM_BAND", "正常猪价倍数带（成本×1.24–1.46）为系统代理参数（非作者固定原话），区间标 reference_only")
+            _rule("system", "CYCLE_NORM_BAND", "均衡价波动带取中枢 ±6~8%（系统代理参数），正常化价格情景标 reference_only")
             status_cap = _min_status(status_cap, "reference_only")
-            gaps.append(f"当期猪价（{spot_price}）低于完全成本（{c_base}）：估值区间按正常猪价中枢 {norm_price} 推演而非当期亏损外推，仅作周期情景参考，不生成机械买点")
-            # 周期正常价情景显式给少数股东折算锚（牧原作者 324×0.9=291，10% 少数股东）
+            gaps.append(f"当期售价（{spot_price}）低于完全成本（{c_base}）：估值区间按外部均衡均价 {norm_price} 推演，利润取决于公司成本竞争力而非成本加成，区间仅作周期参考")
             if _f(bp.get("minority_ratio_override")) is None and (_f(forensics.get("minorityRatioEst")) or 0.0) < 0.05 and "猪" in str(u.get("name") or "") + str(raw_data.get("name") or ""):
                 bp["minority_ratio_override"] = 0.1
-                bp["_minority_origin_note"] = "牧原案例少数股东权益折算惯例 10%（origin=author_case）"
 
     # ---- 3. 高景气均值回归（天齐/牧原/海控案例：商品价格周期不做暴利永续 PE）----
     gm_med5 = _f(forensics.get("annualGrossMarginMedian5"))
@@ -473,7 +520,7 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
                       f"主透镜部分核心输入来自公开代理量/行业估算/假设而非财报或公告事实（{'、'.join(non_fact_reasons[:4])}）：降为 reference_only、不设买点",
                       "reference_only")
                 gaps.append("核心输入含公开推算/行业代理量或假设（" + "、".join(non_fact_reasons[:3]) + "），区间仅作参考，不生成可执行买点")
-            if forensics.get("debtRiskFlag") and _f(forensics.get("ibRepayYears")) is not None and forensics["ibRepayYears"] > 6.0:
+            if forensics.get("debtRiskFlag") and not bp.get("_div_bond_fact_eligible") and _f(forensics.get("ibRepayYears")) is not None and forensics["ibRepayYears"] > 6.0:
                 status_cap = _min_status(status_cap, "reference_only")
                 _rule("system", "DEBT_REPAY_LONG_REF",
                       f"净有息债还债年数 {forensics['ibRepayYears']} 年（>6 年系统阈值），债权人风险偏高，区间仅参考", "reference_only")
@@ -544,3 +591,8 @@ _ORDER = {"reliable": 2, "reference_only": 1, "insufficient_anchor": 0}
 
 def _min_status(a: str, b: str) -> str:
     return a if _ORDER.get(a, 0) <= _ORDER.get(b, 0) else b
+
+
+def _eq_price_global_ready(raw_data, ann_revs_all, u, pr_v) -> bool:
+    """判断历史营收序列是否足以支撑统一外部均衡价锚（只要拿得到历史营收中位数，周期品就统一走外部均衡价，保证跨公司成本无关）。"""
+    return bool(ann_revs_all)

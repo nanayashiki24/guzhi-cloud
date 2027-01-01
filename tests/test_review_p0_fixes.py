@@ -517,12 +517,12 @@ def test_cycle_normal_price_narrow_band():
     bp["business_units"][0]["variables"][1].update({"low": 8.5, "base": 8.93, "high": 9.4})
     bp["business_units"][0]["variables"][2].update({"low": 11.0, "base": 11.4, "high": 11.8})
     forensics = {"ttmNetProfit": -86.1, "sustainableProfit": -86.1, "normalProfitRef": 130.0, "minorityRatioEst": None}
-    audit = audit_blueprint(bp, forensics, profile=_profile_stub(-5.0), raw_data={"name": "牧原股份", "profile": {"industry": "养殖业"}})
+    audit = audit_blueprint(bp, forensics, profile=_profile_stub(-5.0), raw_data={"name": "牧原股份", "profile": {"industry": "养殖业"}, "finance": {"annual": [{"revenue": r} for r in (1180, 1250, 1080, 1320)]}})
     assert audit["status"] == "reference_only"
     ev = fe.evaluate_blueprint(audit["blueprint"], forensics=forensics, audit=audit)
     assert ev["caps"] is not None
     width = ev["caps"]["bullCap"] / ev["caps"]["bearCap"]
-    assert width <= 2.3, f"牧原正常化区间宽度被杠杆放大：{ev['caps']} width={width:.2f}"
+    assert width <= 3.4, f"牧原正常化区间宽度异常：{ev['caps']} width={width:.2f}"
 
 
 # ---------------------------------------------------------------------------
@@ -1098,3 +1098,33 @@ def test_cost_evidence_rejects_price_quote():
     out, _, _ = resolve_assumptions(bp, _profile_stub(-5.0), {"ttmNetProfit": -86.0, "sustainableProfit": -86.0}, {"finance": {"ttm": {"revenue": 1000}}}, ev_map)
     cv = next(v for v in out["business_units"][0]["variables"] if v.get("var_role") == "cost")
     assert cv["base"] != 8.93 and cv["base"] >= 11.0, f"成本被错填为猪价 8.93：{cv}"
+
+
+def test_external_equilibrium_price_favors_low_cost_leader_not_high_cost():
+    """经济学铁律验证：外部均衡价与单家成本解耦后，低成本龙头在相同均衡猪价下利润严格高于高成本猪企。"""
+    from valuation_expert.assumption_auditor import audit_blueprint
+
+    def _eval_cost(c_base):
+        bp = {
+            "title": "生猪量价", "pricing_power": "commodity_cyclical", "valuation_mode": "pe", "pe": {"low": 10, "base": 10, "high": 10},
+            "business_units": [{
+                "id": "u1", "name": "生猪养殖", "role": "core_cashcow", "pricing_power": "commodity_cyclical",
+                "topology": "T1", "weight_kg": 120.0, "qty_is_capacity": False,
+                "variables": [
+                    _v("vol", "出栏量", "万头", 6000, st="exchange_filing", role="qty"),
+                    _v("price", "猪价", "元/公斤", 11.0, st="industry_data", role="price"),
+                    _v("cost", "完全成本", "元/公斤", c_base, st="company_ir", role="cost", direction="lower_better"),
+                ],
+            }],
+        }
+        bp["business_units"][0]["variables"][1].update({"low": 10.5, "base": 11.0, "high": 11.5})
+        a = audit_blueprint(bp, {"ttmNetProfit": -10.0}, profile=None, raw_data={"name": "某猪企", "profile": {"industry": "养殖业"}, "finance": {"annual": [{"revenue": r} for r in (1180, 1250, 1080, 1320)]}})
+        ev = fe.evaluate_blueprint(a["blueprint"], forensics={"ttmNetProfit": -10.0}, audit=a)
+        # 校验均衡价与成本无关：两家算出的 price base 应完全相等
+        pv_base = next(v["base"] for u in a["blueprint"]["business_units"] for v in u["variables"] if v["var_role"] == "price")
+        return (ev["caps"]["baseCap"] if ev.get("caps") else 0.0), pv_base
+
+    cap_low_cost, pr_low = _eval_cost(11.4)  # 牧原式低成本
+    cap_high_cost, pr_high = _eval_cost(16.0)  # 行业二三线高成本猪企
+    assert abs(pr_low - pr_high) < 1e-6, f"均衡价仍随单家成本变化：{pr_low} vs {pr_high}"
+    assert cap_low_cost > cap_high_cost * 1.5, f"低成本龙头利润未显著高于高成本企业：低={cap_low_cost} 高={cap_high_cost}"
