@@ -12,6 +12,7 @@ import copy
 import datetime as dt
 import json
 import logging
+import re
 import time
 import uuid
 from typing import Any, Optional
@@ -1643,6 +1644,8 @@ def _enrich_six_sections(data: dict, raw_data: dict, forensics: dict, recipe, au
 
     # weighing 红框：优先用 LLM 写的总裁决（融汇多空+收购者机会成本），并把程序多空权重比分带上
     w_llm = str(data.get("weighing") or "").strip()
+    # 清理 LLM 从审计 note 里学去的“系统按生态位将主透镜PE边界…”纯技术腔句子（保留商业语言）
+    w_llm = re.sub(r"系统按生态位将[^。]{0,60}。", "", w_llm).strip()
     if len(w_llm) >= 60:
         _ratio_pct_b, _ratio_pct_s = round(b_sc / tot_sc * 100), round(s_sc / tot_sc * 100)
         _ratio_tail = f"（多空量化权重 { _ratio_pct_b }:{_ratio_pct_s}）" if abs(_ratio_pct_b - _ratio_pct_s) >= 8 else ""
