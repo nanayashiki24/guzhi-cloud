@@ -172,9 +172,9 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
                 trigger_hints.append(
                     f"{u.get('name', '')}{v.get('label')}：后续季报/月报实际进度需达到全年规划节奏（年化不低于 {round(target_ba,1)} 方向）方可上调中枢；当前保守年化基数为 {new_low}")
 
-    # ---- 3a. 周期品价格正常化中枢（牧原/天齐核心案例：不用当期亏损价当永续中枢）----
-    # 作者牧原 2023 案例：猪价 20 元（成本 15.5）作正常化中枢，悲观/下沿另看底部情景；
-    # 若用当期低迷现货价（猪价 8.93 低于完全成本 11.4）当 base，会算出全行业永亏的荒谬负利润。
+    # ---- 3a. 周期品价格正常化中枢（牧原作者 L1081–1088 口径：猪价 20 / 22、成本 15.5、出栏 6000 / 7000、10PE → 53–87 元窄区间）----
+    # 作者明确不用当期跌破成本的现货价（当时现货 14 元）做估值锚，而是用正常猪价带定区间；
+    # 为避免“猪价×销量×价差×PE”四重杠杆把正常化带放大成 5 倍宽区间，正常化时同步收敛成本带（±1%）、出栏带与 PE（固定 10PE）。
     for u in units:
         if str(u.get("pricing_power") or bp.get("pricing_power")) != "commodity_cyclical" or u.get("topology") != "T1":
             continue
@@ -186,31 +186,44 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
         p_base = _f(pr_v.get("base"))
         if not c_base or c_base <= 0 or p_base is None:
             continue
-        # 中枢价格低于完全成本（或毛利价差 <8%），说明 base 直接用了亏损期现货价 → 用成本加可持续毛利作中枢
-        if p_base < c_base * 1.08:
+        if p_base < c_base * 1.10:
             spot_price = p_base
-            # 中枢加成 1.35 标 origin=system（作者牧原当时 20/15.5≈1.29 为特定猪价判断；1.35 是行业保本+合理利润的系统代理中枢）
-            # 作者牧原 2023 锚：猪价 20 vs 成本 15.5（比成本约 1.29 倍），区间 53–87 元（宽度仅 1.64x）。
-            # 三档价设定：悲观=微利修复(成本×1.16)、中性=正常化中枢(成本×1.28)、乐观=合理景气上沿(成本×1.44)，
-            # 并同步将成本三档收敛在中枢成本的 ±3% 内（避免“价格下行+成本大涨”双重悲观制造 5 倍区间宽度）。
-            pr_v["low"] = round(c_base * 1.16, 4)
-            norm_price = round(c_base * 1.28, 4)
+            # 价格三档：成本×1.24 / ×1.35 / ×1.46（对应牧原成本 15.5 时 19.2 / 20.9 / 22.6，贴近作者 20–22 波动区间）
+            pr_v["low"] = round(c_base * 1.24, 4)
+            norm_price = round(c_base * 1.35, 4)
             pr_v["base"] = norm_price
-            pr_v["high"] = round(c_base * 1.44, 4)
-            cost_v["low"] = round(c_base * 0.97, 4)
+            pr_v["high"] = round(c_base * 1.46, 4)
+            cost_v["low"] = round(c_base * 0.99, 4)
             cost_v["base"] = round(c_base, 4)
-            cost_v["high"] = round(c_base * 1.03, 4)
+            cost_v["high"] = round(c_base * 1.01, 4)
             cost_v["source_type"] = "assumption" if cost_v.get("source_type") != "fact_base" else "fact_base"
+            # 出栏/销量若为非空数值，区间同步收窄到 ±4%（正常化年均出栏，避免悲观出栏与悲观价差叠加）
+            for vv in (u.get("variables") or []):
+                if (vv.get("var_role") == "qty" or unit_group(vv.get("unit") or "") == "volume") and vv is not pr_v and vv is not cost_v:
+                    vb = _f(vv.get("base"))
+                    if vb and vb > 0 and "体重" not in str(vv.get("label")):
+                        vv["low"], vv["base"], vv["high"] = round(vb * 0.96, 4), vb, round(vb * 1.04, 4)
+            # 周期正常化 PE 固定为中枢（10 倍或原 base 夹到 9.5–10.5），不随情景扩张（作者牧原案例 10PE）
+            if isinstance(u.get("pe"), dict):
+                pe_b = _f(u["pe"].get("base")) or 10.0
+                pe_fix = round(min(10.5, max(9.5, pe_b)), 2)
+                u["pe"] = {"low": pe_fix, "base": pe_fix, "high": pe_fix}
+            bp["_cycle_pe_fixed_val"] = round((_f(u["pe"]["base"]) if u.get("pe") else 10.0) or 10.0, 2)
+            if bp.get("valuation_mode") not in ("sotp_pe", "dividend_bond"):
+                bp["pe"] = {"low": bp["_cycle_pe_fixed_val"], "base": bp["_cycle_pe_fixed_val"], "high": bp["_cycle_pe_fixed_val"]}
             pr_v["_spot_price_low_ref"] = spot_price
-            pr_v["source_type"] = "assumption"  # 正常化价格为情景推演 → reference_only
-            pr_v["source_quote"] = (str(pr_v.get("source_quote") or "") + f"｜正常化中枢按完全成本 {c_base} 加合理毛利调整（原现货价 {spot_price} 作悲观档）")[:150]
+            pr_v["source_type"] = "assumption"
+            pr_v["source_quote"] = (str(pr_v.get("source_quote") or "") + f"｜正常化猪价区间按完全成本 {c_base} 的 1.24–1.46 倍推演（当期现货 {spot_price} 低于成本不作估值锚，作者牧原口径）")[:160]
             _rule("author_case", "CYCLE_NORMAL_PRICE",
-                  f"周期量价正常化价格锚（牧原/天齐案例口径）：当期现货价 {spot_price} 低于完全成本 {c_base}，悲观档保留当期低迷价 {pr_v['low']}，"
-                  f"中性档改用正常化均衡价 {norm_price}，乐观档 {pr_v['high']}（不再拿当期亏损价当永续中枢）",
+                  f"周期正常猪价锚（牧原 L1081–1088 口径：不用现货 {spot_price} 亏损价当锚，改用正常猪价 {pr_v['low']}/{norm_price}/{pr_v['high']}、固定成本与中枢PE）",
                   "cycle_normalization")
-            _rule("system", "CYCLE_NORM_MARKUP", "正常化均衡价加成系数 1.35×完全成本为系统代理参数（非作者固定原话），故区间标 reference_only")
+            _rule("system", "CYCLE_NORM_BAND", "正常猪价倍数带（成本×1.24–1.46）为系统代理参数（非作者固定原话），区间标 reference_only")
             status_cap = _min_status(status_cap, "reference_only")
-            gaps.append(f"当前现货价格（{spot_price}）低于完全成本（{c_base}）：中性情景采用正常化均衡价 {norm_price} 推演，保守情景计入价格低迷风险，区间仅参考")
+            gaps.append(f"当期猪价（{spot_price}）低于完全成本（{c_base}）：估值区间按正常猪价中枢 {norm_price} 推演而非当期亏损外推，仅作周期情景参考，不生成机械买点")
+            # 周期正常价情景显式给少数股东折算锚（牧原作者 324×0.9=291，10% 少数股东）
+            if _f(bp.get("minority_ratio_override")) is None and (_f(forensics.get("minorityRatioEst")) or 0.0) < 0.05 and "猪" in str(u.get("name") or "") + str(raw_data.get("name") or ""):
+                bp["minority_ratio_override"] = 0.1
+                bp["_minority_origin_note"] = "牧原案例少数股东权益折算惯例 10%（origin=author_case）"
 
     # ---- 3. 高景气均值回归（天齐/牧原/海控案例：商品价格周期不做暴利永续 PE）----
     gm_med5 = _f(forensics.get("annualGrossMarginMedian5"))
@@ -282,7 +295,7 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
         pe_v.pop("_rule_note", None)
 
     # 周期股 PE 不随景气扩张（作者牧原/天齐口径：高景气利润高时倍数反而该收敛，不能利润×高 PE 双重乐观）
-    if pp_top == "commodity_cyclical" and bp.get("pe") and not _any_unit_direct_mcap and _f((bp.get("pe") or {}).get("high")) and _f((bp.get("pe") or {}).get("low")) and (_f(bp["pe"]["high"]) - _f(bp["pe"]["low"])) / max(b0 := (_f(bp["pe"].get("base")) or 10.0), 1.0) > 0.12:
+    if pp_top == "commodity_cyclical" and bp.get("pe") and not bp.get("_cycle_pe_fixed_val") and val_mode != "sotp_pe" and not _any_unit_direct_mcap and _f((bp.get("pe") or {}).get("high")) and _f((bp.get("pe") or {}).get("low")) and (_f(bp["pe"]["high"]) - _f(bp["pe"]["low"])) / max(b0 := (_f(bp["pe"].get("base")) or 10.0), 1.0) > 0.12:
         pe0 = bp["pe"]
         b0 = _f(pe0.get("base")) or 10.0
         new_pe = {"low": 8.5, "base": round(min(10.5, max(9.5, b0)), 2), "high": 11.0}
@@ -360,8 +373,16 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
             _missing_in_u = [v["id"] for v in (u.get("variables") or []) if v.get("base") is None or v.get("source_type") == "not_found"]
             if _missing_in_u:
                 if not _is_core:
-                    _rule("system", "DROP_INCOMPLETE_SECONDARY", f"次要业务单元[{u.get('name')}]因变量 {', '.join(_missing_in_u)} 缺失，整体剔除出算术加总（不拿估计初值顶替）")
-                    continue
+                    # 不删除次要分部：原地改写为 T5 保守利润占位（由 pipeline 预检/分配精确份额；若此处走到说明利润份额已分配）
+                    _t5v = next((vv for vv in u.get("variables") or [] if unit_group(vv.get("unit") or "") == "money" and vv.get("base") is not None), None)
+                    if _t5v is not None and ("利润" in str(_t5v.get("label")) or "净利" in str(_t5v.get("label"))):
+                        _rule("system", "DEGRADE_INCOMPLETE_SECONDARY_T5", f"次要业务单元[{u.get('name')}]因量价变量缺失，原地降级为 T5 保守利润口径纳入而非剔除")
+                        u["topology"] = "T5"
+                        u["profit_basis"] = "parent"
+                        _pv = dict(_t5v, id=f"{u.get('id')}_np_degraded", var_role="profit", label=f"{str(u.get('name'))[:12]}保守分配利润", source_type="assumption")
+                        u["variables"] = [_pv]
+                        _final_units.append(u)
+                        continue
                 # 核心单元存在缺失：把其缺失变量加进 missing_crit（若尚未记录）
                 for _mid in _missing_in_u:
                     _mlbl = next((v.get("label") for v in u["variables"] if v["id"] == _mid), _mid)

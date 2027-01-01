@@ -44,14 +44,14 @@ DECONSTRUCT_SPEC = """## 输出 JSON 结构（字段名严格按此）
       "topology": "T1 | T2 | T3 | T4 | T5",
       "qty_is_capacity": true,
       "variables": [
-        {"id": "vol", "var_role": "qty", "label": "具体物理量名称（如商品猪出栏量/榨菜销量/可用客房数）", "unit": "万头/万吨/万间等", "low": 数值, "base": 数值, "high": 数值, "direction": "higher_better", "critical": true, "rationale": "一句话初值依据"}
+        {"id": "vol", "var_role": "qty", "label": "具体物理量名称（如商品猪出栏量/榨菜销量/可用客房数）", "unit": "万头/万吨/万间等", "low": 数值, "base": 数值, "high": 数值, "direction": "higher_better", "critical": true}
       ],
       "pe": {"low": 10, "base": 12, "high": 15},
       "pe_overall_skip": false
     }
   ],
   "bridge_items": [
-    {"id": "b1", "label": "亏损子公司或新业务投入扣减项（无则空数组）", "low": 数值, "base": 数值, "high": 数值, "sign": -1}
+    {"id": "b1", "label": "扣减项短名(≤8字，无则空数组)", "low": 数值, "base": 数值, "high": 数值, "sign": -1}
   ],
   "pe": {"low": 10, "base": 15, "high": 20},
   "search_queries": ["3到5条高度具体的公开数据检索问题，每条必须含公司简称+具体产品/原料/竞品名称与需要的物理量"],
@@ -82,10 +82,11 @@ DECONSTRUCT_SPEC = """## 输出 JSON 结构（字段名严格按此）
 - **建模黄金纪律（务必遵守）**：
   1) 业务单元控制在 1~3 个（只拆核心盈利基盘与核心增量引擎，不要把“其他零散业务”单独列成需要查利润的业务单元）；
   2) 严禁凭空给各分部拍互不相关的利润额——全公司归母净利总额以底座 TTM/近 4 季为锚（当利润可用“合并利润×分部毛利贡献占比”分配时系统会自动校准）；
-  3) **有明确物理销量的主业必须优先用 T1 量价建模**（有单位成本用 `量×(单价−完全成本)`，无单位成本用 `量×单价×净利率`）；
+  3) **产品单一、量价口径清晰的实物主业优先用 T1 量价建模**（有单位成本用 `量×(单价−完全成本)`，无单位成本且分部净利率有披露时用 `量×单价×净利率`）；
   4) **严禁以“底座没披露销量/间夜/单价”为理由放弃 T1 量价改用 T5！** 判断用不用 T1/T2 的唯一标准是“这门生意的产品或服务有没有可量化的物理单位”（榨菜有吨销量→T1，酒店有间夜数与 RevPAR→T2，铜冶炼有阴极铜万吨产量与加工费→T1，养殖有出栏与猪价→T1，水泥有吨销量→T1）。**底座没披露的销量正是后续联网定向检索要去查的数据，你在初值里给出合理估计区间并标 critical=true 即可（引擎会把查不到销量的非主业务降级，而不是让你提前放弃量价）。** 只有多品类无统一量纲（如综合医疗器械、多 SKU 游戏矩阵、分散商贸）或纯类债分红资产才选 T5，并在 why_not_volume_price 说明具体业务原因（不得写“因为底座没披露销量”）。
   5) **bridge_items 只放利润表上的利润/费用收支项（如未并表/亏损子公司利润拖累、新业务期初投入费用，单位亿元）**，严禁把资产负债表科目（有息负债、净负债、净资产、商誉、货币资金）放进 bridge_items 当利润扣减！债务问题由含债EV交叉透镜单独诊断。
-  6) **生猪/养殖/有色/煤炭/锂/化工等周期品即便当期产品售价低于完全成本（当期亏损）也必须选 T1 量价，绝对禁止因为当期亏损就放弃量价改用 T5 拍利润额！** 周期品 price 三档：low 填当前现货价（如生猪现价 8.93 元/kg），base 填正常化均衡价格预期（如 14~16 元/kg），high 填景气上沿（如 20 元/kg），cost 填公司实际完全成本（如 11.4~15.5 元/kg，direction="lower_better"）；系统会把低于成本×1.08 的中枢自动修正为成本×1.35 正常化价格，保守档保留现货价以表达底部压力（复刻作者牧原 2023“区间下沿看保守、中枢看正常化盈利”的实战做法）。
+  5.5 **乳制品/调味品/食品饮料/家电等多品类成熟品牌消费龙头，以及水电/高速/公用事业高分红现金牛：必须用单单元 T5（优先 `"profit_mode": "dividend_bond"` 分红债 或 `"topology": "T5"` 可持续归母净利），严禁拆成 3 个产品线 T1 后各自拍一个无财报披露的分部净利率（拍分部净利率会人为制造 3~4 倍虚宽区间）！**
+  6) **生猪/养殖/有色/煤炭/锂/化工等周期品即便当期产品售价低于完全成本（当期亏损）也必须选 T1 量价，绝对禁止因为当期亏损就放弃量价改用 T5 拍利润额！** 周期品 price 三档：low 填当前现货价（如生猪现价 8.93 元/kg），base 填正常化均衡价格预期（如 14~16 元/kg），high 填景气上沿（如 20 元/kg），cost 填公司实际完全成本（如 11.4~15.5 元/kg，direction="lower_better"）；若 price 中枢低于完全成本，系统会自动按正常猪价区间（成本×1.24–1.46）与固定中枢 PE 校准（复刻作者牧原 L1081–1088 正常猪价 20–22 元定区间 53–87 元的实战口径），三档猪价直接围绕正常猪价波动带填写。
 - pricing_power 含义要按“商业定价权生态位”判断，不要只看行业名称：
   * oem_contract_mfg：无终端定价权的代工/组装/客户高度集中配套（PE 10–15）；
   * toll_spread_processor：赚固定加工费/通道费/冶炼加工 TC（不给资源涨价的高 PE）；
@@ -156,7 +157,7 @@ def build_base_summary(raw_data: dict, profile, forensics: dict) -> str:
         lines.append(f"体检：净有息债 {forensics.get('netIbDebt')} 亿、还债年数 {forensics.get('ibRepayYears')}、"
                      f"负债风险标志 {forensics.get('debtRiskFlag')}、红旗 {[f.get('metric') for f in (forensics.get('redFlags') or [])[:4]]}")
     s = "\n".join(lines)
-    return s[:3200]
+    return s[:2100]
 
 
 def build_deconstruct_prompt(raw_data: dict, profile, forensics: dict, case_cards_text: str) -> str:
@@ -166,7 +167,7 @@ def build_deconstruct_prompt(raw_data: dict, profile, forensics: dict, case_card
     if anns:
         bits = []
         for a in anns[:3]:
-            txt = re.sub(r"\s+", " ", str(a.get("text") or ""))[:700]
+            txt = re.sub(r"\s+", " ", str(a.get("text") or ""))[:380]
             bits.append(f"[{a.get('date')}]{a.get('title')}：{txt}")
         ann_txt = "\n## 近 180 天官方公告原文摘录（可直接作为变量初值来源，标 exchange_filing）\n" + "\n".join(bits)
     return (
@@ -175,6 +176,9 @@ def build_deconstruct_prompt(raw_data: dict, profile, forensics: dict, case_card
         f"{ann_txt}\n\n"
         f"{case_cards_text}\n\n"
         "请基于该公司真实卖什么产品、各分部收入与毛利贡献占比、单季运行率与公告原文，输出 ValuationBlueprint JSON。"
+        "【输出长度硬约束】整个 JSON 序列化后不得超过 2000 字符！"
+        "每个变量只输出 id、var_role、label（≤10字）、unit、low、base、high 和 critical，禁止输出 rationale 和 source_quote 字段；"
+        "title ≤22 字；search_queries 只写 3 条、每条 ≤25 字；bridge_items 最多 2 项（无则 []）。"
         "特别注意：variables 里的 low/base/high 要填具体数字（不要填字符串或 null，除非该拓扑明确无 variables），单位必须写标准中文物理/金额/百分号单位。"
     )
 
@@ -483,6 +487,35 @@ def deconstruct(raw_data: dict, profile, forensics: dict, case_cards_text: str,
             # 保存 LLM 自报变量来源（official/exchange_filing 初值须经证据核验才能进 reliable）
             # 第一步：统一变量命名空间（所有 id 加单元前缀 u1_xxx），同步重写 custom_expression，杜绝跨单元同名串台
             bp = _namespace_bp_at_parse(bp)
+            # 确定性成熟品牌护栏：股息率≥2.5%、TTM 盈利 >0 且非强周期行业，若被拆成 ≥2 个拍净利率的 T1 分部 → 收敛为单单元类债分红 T5（作者伊利 L1114 口径）
+            try:
+                _ind_s = str((raw_data.get("profile") or {}).get("industry") or "")
+                _cyc_s = any(k in _ind_s for k in ("养殖", "畜牧", "有色", "煤炭", "钢铁", "化工", "航运", "石油", "采矿"))
+                _div_y_s = _f((getattr(profile, "derived", {}) or {}).get("dividend_yield")) or 0.0
+                _np_s = _f(forensics.get("ttmNetProfit")) or 0.0
+                _t1_like = [u for u in (bp.get("business_units") or []) if u.get("topology") == "T1"]
+                _has_assumed_m = any(any(v.get("source_type") in ("assumption",) and ("净利率" in str(v.get("label")) or unit_group(v.get("unit") or "") == "percent") for v in (u.get("variables") or [])) for u in _t1_like)
+                if not _cyc_s and _div_y_s >= 2.5 and _np_s > 0 and len(_t1_like) >= 2 and _has_assumed_m:
+                    _y10_s = _f((getattr(profile, "derived", {}) or {}).get("yield_10y")) or 2.2
+                    bp["valuation_mode"] = "dividend_bond"
+                    bp["pricing_power"] = "monopoly_brand"
+                    bp["business_units"] = [{
+                        "id": "u1", "name": str(raw_data.get("name") or "主营消费业务") + "整体类债分红估值",
+                        "role": "core_cashcow", "pricing_power": "monopoly_brand", "topology": "T5",
+                        "profit_mode": "dividend_bond", "qty_is_capacity": False, "profit_basis": "parent",
+                        "variables": [
+                            {"id": "u1_div", "orig_id": "div", "var_role": "dividend", "label": "可持续年度分红总额", "unit": "亿元",
+                             "low": 50.0, "base": 55.0, "high": 60.0, "direction": "higher_better", "source_type": "assumption", "critical": True},
+                            {"id": "u1_yield_pct", "orig_id": "yield_pct", "var_role": "yield", "label": "长期要求回报率", "unit": "%",
+                             "low": max(2.78, round(_y10_s * 1.3, 2)), "base": max(2.78, round(_y10_s * 1.3, 2)), "high": max(2.78, round(_y10_s * 1.3, 2)),
+                             "direction": "lower_better", "source_type": "assumption", "critical": True},
+                        ],
+                    }]
+                    bp["pe"] = {"low": 15, "base": 15, "high": 15}
+                    bp["why_not_volume_price"] = f"公司股息率 {_div_y_s:.2f}% 且持续盈利，属于多品类成熟现金牛，按作者分红÷长期收益率类债口径锚定，避免拍分部净利率放大区间。"
+                    bp["_brand_div_bond_guard"] = True
+            except Exception:
+                pass
             for u in bp["business_units"]:
                 for v in u.get("variables") or []:
                     init_st = str(v.get("source_type") or "assumption").lower()
@@ -695,9 +728,10 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
         for uid in weights:
             weights[uid] = round(weights[uid] / tot_w * 0.99, 4)
 
+    _is_div_bond = (str(out.get("valuation_mode") or "") == "dividend_bond")
     # 判定是否“全 T5 正常化/利润”模式（只有这种纯利润模式下，全部分部利润份额闭合归一到合并利润）
     profit_units = [u for u in units if u.get("topology") != "T6" and u.get("role") != "pass_through_trade"]
-    all_profit_t5 = bool(profit_units) and all(
+    all_profit_t5 = (not _is_div_bond) and bool(profit_units) and all(
         u.get("topology") == "T5" or u.get("profit_mode") == "unit_profit_direct"
         for u in profit_units
         if u.get("profit_mode") != "unit_profit_direct" or u.get("topology") == "T5"
@@ -713,6 +747,30 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
                     ev_by_scoped[v["id"]] = evidence_map[cand_key]
                     break
 
+    # 类债分红模型（dividend_bond）专用变量校准（必须在通用 _fill_from_base 填当期分红之前执行）：
+    # 作者伊利案例（L1114–1116）用“未来 10 年保守分红 50–60 亿 ÷ 约 2.78% 长期收益率”，而不是拿 1.56% 的超低当期国债倒数放大 64 倍，也不是把 75% 派息率当永续保底。
+    _norm_np_div = _f(forensics.get("normalProfitRef")) or (_f(forensics.get("ttmNetProfit")) if (_f(forensics.get("ttmNetProfit")) or 0) > 0 else None)
+    _ann_div_tot = _f((getattr(profile, "derived", {}) or {}).get("annual_dividend_total")) if profile is not None else None
+    _y10_raw = _f((getattr(profile, "derived", {}) or {}).get("yield_10y")) if profile is not None else None
+    if _is_div_bond and _norm_np_div and _norm_np_div > 0:
+        _div_base_pool = min(_ann_div_tot, round(_norm_np_div * 0.60, 2)) if _ann_div_tot else round(_norm_np_div * 0.55, 2)
+        # 长期要求回报率：不低于 2.5%（10Y 国债低于 2.5% 时按长期正常化利率下限 2.5–3.1% 计，标 assumption → reference_only 保守口径）
+        _y_base_req = max(2.78, round((_y10_raw or 2.2) * 1.35, 2), 2.78)
+        _y_low_req = round(_y_base_req * 0.96, 2)
+        _y_high_req = round(max(3.1, _y_base_req * 1.10), 2)
+        for u in units:
+            u["profit_basis"] = "parent"
+            for v in u.get("variables") or []:
+                ug_v = unit_group(v.get("unit") or "")
+                if ug_v == "percent" and ("yield" in str(v.get("id")).lower() or "利率" in str(v.get("label")) or "国债" in str(v.get("label"))):
+                    v.update({"low": _y_base_req, "base": _y_base_req, "high": _y_base_req,
+                              "unit": "%", "direction": "lower_better", "source_type": "assumption",
+                              "source_quote": f"长期要求回报率取 {_y_low_req}/{_y_base_req}/{_y_high_req}%（当期10Y国债 {_y10_raw}% 偏低，按长期利率下限保守锚定，origin=system）"})
+                elif ug_v == "money":
+                    v.update({"low": round(_div_base_pool, 2), "base": round(_div_base_pool * 1.05, 2), "high": round(_div_base_pool * 1.2, 2),
+                              "unit": "亿元", "_unit_already_yi": True, "source_type": "assumption",
+                              "source_quote": f"可持续年度分红参考（年度分红 {_ann_div_tot} 亿 vs 正常净利中位数 {_norm_np_div}亿×60%={round(_norm_np_div*0.60,1)}亿 取审慎值）"})
+
     for u in units:
         uid = u["id"]
         w_i = weights.get(uid, 0.5)
@@ -727,6 +785,9 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
             seg_nm_est = round(max(1.2, min(seg_gm * 0.55, seg_gm - 5.0)), 2)
 
         for v in u.get("variables") or []:
+            if _is_div_bond and (unit_group(v.get("unit") or "") in ("percent", "money")):
+                # dividend_bond 变量已在上面统一校准为长期要求回报率与可持续分红，不再被当期分红/1.56% 利率覆盖
+                continue
             # A. 已核验证据回填（排除 amount mismatch 与月度混年）
             ev = ev_by_scoped.get(v["id"])
             filled_by_ev = False
@@ -851,26 +912,39 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
                         notes.append(f"{lbl_v} 解构初值量级 {round(b_cur,1)} 亿超本分部合理份额，按权重收敛为 {alloc_p} 亿")
                 v["source_type"] = "assumption" if v.get("source_type") not in ("fact_base",) else v["source_type"]
 
-    # ---- 纯 T5 全利润模式：按 w_i 闭合归一到合并可持续利润（分部之和=总利润）----
+    # ---- 纯 T5 全利润模式：按 w_i 闭合归一到合并可持续利润（若当期亏损则用正常利润参考池做情景利润分配，绝不保留拍的负利润初值）----
+    _np_t5_pool = (np_sus if (np_sus and np_sus > 0) else None) or (_f(forensics.get("normalProfitRef")) or None)
     t5_vars = []
-    if all_profit_t5 and np_sus and np_sus > 0:
+    if all_profit_t5 and not _is_div_bond and _np_t5_pool and _np_t5_pool > 0:
         for u in profit_units:
             if u.get("topology") != "T5":
                 continue
             for v in u.get("variables") or []:
                 if unit_group(v.get("unit") or "") == "money" and ("利润" in str(v.get("label")) or v.get("var_role") == "profit" or "净利" in str(v.get("label"))):
                     t5_vars.append((u, v))
-        if len(t5_vars) >= 2:
-            ws = [weights.get(u["id"], 0.2) for u, _ in t5_vars]
+        if t5_vars:
+            ws = [max(0.02, weights.get(u["id"], 0.2)) for u, _ in t5_vars]
             sw = sum(ws) or 1.0
-            for (_, v), w in zip(t5_vars, ws):
-                alloc = round(np_sus * (w / sw), 4)
+            use_norm_pool = not (np_sus and np_sus > 0)
+            for (u, v), w in zip(t5_vars, ws):
+                alloc = round(_np_t5_pool * (w / sw) * (0.85 if use_norm_pool else 1.0), 4)
                 v["low"], v["base"], v["high"] = round(alloc * 0.88, 4), alloc, round(alloc * 1.15, 4)
                 v["unit"] = "亿元"
                 v["_unit_already_yi"] = True
-                v["source_type"] = "fact_base"
-                v["source_quote"] = f"全利润口径分部模型：合并可持续归母净利{round(np_sus,2)}亿按分部权重{round(w/sw*100,1)}%闭合分配"
-            notes.append(f"纯 T5 分部模型：全部分部利润之和严格归一为合并可持续归母净利 {round(np_sus,2)} 亿")
+                v["source_type"] = "assumption" if use_norm_pool else "fact_base"
+                v["profit_basis"] = "parent"
+                u["profit_basis"] = "parent"
+                v["source_quote"] = (f"合并当期亏损，分部利润按近几个盈利年度参考利润池 {round(_np_t5_pool,1)}亿×权重份额{round(w/sw*100,1)}%审慎分配（非当期实际利润）"
+                                     if use_norm_pool else
+                                     f"全利润口径分部模型：合并可持续归母净利{round(np_sus,2)}亿按分部权重{round(w/sw*100,1)}%闭合分配")
+            notes.append(f"纯 T5 分部模型：分部利润份额合计闭合于参考利润池 {round(_np_t5_pool,2)} 亿（当期{'亏损期审慎分配' if use_norm_pool else '可持续净利'}）")
+    elif all_profit_t5 and not _is_div_bond:
+        for u in profit_units:
+            if u.get("topology") == "T5":
+                for v in u.get("variables") or []:
+                    if unit_group(v.get("unit") or "") == "money" and ("利润" in str(v.get("label")) or "净利" in str(v.get("label")) or v.get("var_role") == "profit"):
+                        v["source_type"] = "not_found"
+                        v["low"] = v["base"] = v["high"] = None
     elif not all_profit_t5:
         # 混合 T1+T5：T5 辅助分部的利润额只允许是 np_sus × w_i（绝不乘 1/Σw_T5 放大）
         # 若 T5 利润初值远超 w_i×np_sus，夹逼到该份额

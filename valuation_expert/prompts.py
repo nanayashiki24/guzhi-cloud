@@ -430,52 +430,35 @@ def build_full_system_prompt() -> str:
 #  2027-01-01 DriverTree 通用引擎专用精简提示词（LLM 只写定性文本，数值与结构化数值字段 100% 程序生成）
 # ================================================================
 
-DRIVER_WRITER_CONTRACT = """请只输出下面这个精简 JSON 对象（不要输出任何其它字段、不要代码块标记、不要 Markdown）：
+DRIVER_WRITER_CONTRACT = """请只输出下面这个精简 JSON 对象（不要输出任何其它字段、不要代码块标记、不要 Markdown，总字数 ≤650 字）：
 {
-  "coreLogic": "110~180字：一句话点明公司赚钱方式、主估值逻辑与现价隐含预期的核心判断（必须引用给定三档市值或变量数字）",
-  "scenariosNote": "90~150字：解释为什么选这个主透镜、三档差异由哪些假设驱动、关键风险是什么",
+  "coreLogic": "70~110字：点明赚钱方式、主估值逻辑与现价相对三档市值的位置",
+  "scenariosNote": "50~80字：三档差异由哪几个假设驱动、最大风险是什么",
   "traps": [
-    {"k": "陷阱1短标题≤10字", "fact": "具体事实与数字≤35字", "meaning": "对估值的影响≤25字"},
-    {"k": "陷阱2短标题≤10字", "fact": "具体事实与数字≤35字", "meaning": "对估值的影响≤25字"},
-    {"k": "陷阱3短标题≤10字", "fact": "具体事实与数字≤35字", "meaning": "对估值的影响≤25字"}
+    {"k": "陷阱1短标题≤8字", "fact": "事实数字≤25字", "meaning": "影响≤16字"},
+    {"k": "陷阱2短标题≤8字", "fact": "事实数字≤25字", "meaning": "影响≤16字"}
   ],
   "segmentsText": [
-    {"biz": "业务/产品名≤14字", "fin": "分部收入/毛利率/利润数字≤32字", "moat": "定价权/壁垒一句话≤22字", "anchor": "该业务估值锚或PE区间≤20字"},
-    {"biz": "...", "fin": "...", "moat": "...", "anchor": "..."},
-    {"biz": "...", "fin": "...", "moat": "...", "anchor": "..."}
+    {"biz": "业务/产品名（必须对应输入分部名）≤12字", "moat": "定价权/壁垒一句话≤18字"}
   ],
   "bullBearBalance": {
-    "bullArgs": [
-      {"point": "看多理由1（含具体数字）≤32字", "weight": 25, "evidence": "依据出处/指标≤22字"},
-      {"point": "看多理由2 ≤32字", "weight": 22, "evidence": "..."},
-      {"point": "看多理由3 ≤32字", "weight": 20, "evidence": "..."},
-      {"point": "看多理由4 ≤32字", "weight": 18, "evidence": "..."},
-      {"point": "看多理由5 ≤32字", "weight": 15, "evidence": "..."}
-    ],
-    "bearArgs": [
-      {"point": "看空理由1（含具体数字）≤32字", "weight": 25, "evidence": "..."},
-      {"point": "看空理由2 ≤32字", "weight": 22, "evidence": "..."},
-      {"point": "看空理由3 ≤32字", "weight": 20, "evidence": "..."},
-      {"point": "看空理由4 ≤32字", "weight": 18, "evidence": "..."},
-      {"point": "看空理由5 ≤32字", "weight": 15, "evidence": "..."}
-    ]
+    "bullArgs": [{"point": "看多理由1（含数字）≤24字", "weight": 30, "evidence": "出处≤14字"}, {"point": "看多理由2 ≤24字", "weight": 25, "evidence": "≤14字"}, {"point": "看多理由3 ≤24字", "weight": 20, "evidence": "≤14字"}],
+    "bearArgs": [{"point": "看空理由1（含数字）≤24字", "weight": 30, "evidence": "≤14字"}, {"point": "看空理由2 ≤24字", "weight": 25, "evidence": "≤14字"}, {"point": "看空理由3 ≤24字", "weight": 20, "evidence": "≤14字"}]
   },
   "triggers": [
-    {"t": "下期跟踪指标1≤14字", "confirm": "确认条件（含数值门槛）≤25字", "falsify": "证伪条件（含数值门槛）≤25字", "action": "应对动作≤14字"},
-    {"t": "下期跟踪指标2≤14字", "confirm": "...", "falsify": "...", "action": "..."},
-    {"t": "下期跟踪指标3≤14字", "confirm": "...", "falsify": "...", "action": "..."}
+    {"t": "跟踪指标1≤12字", "confirm": "确认门槛≤20字", "falsify": "证伪门槛≤20字", "action": "动作≤10字"},
+    {"t": "跟踪指标2≤12字", "confirm": "≤20字", "falsify": "≤20字", "action": "≤10字"}
   ],
   "zoneViews": {
-    "hit": "价格低于保守买价时的核心判断一句话（20~38字）",
-    "low": "价格处于合理区间下半区时的核心判断（20~38字）",
-    "rich": "价格处于合理区间上半区时的核心判断（20~38字）",
-    "extreme": "价格高于乐观上沿时的风险判断（25~45字，说明靠预期支撑）"
+    "hit": "低于买价时的一句话判断（≤25字）",
+    "low": "合理偏低区的一句话判断（≤25字）",
+    "rich": "偏贵区的一句话判断（≤25字）",
+    "extreme": "高于乐观上沿的风险判断（≤30字）"
   },
-  "gaps": [{"item": "数据缺口≤16字", "impact": "影响≤24字", "verify": "如何核实≤24字"}]
+  "gaps": [{"item": "缺口≤12字", "impact": "影响≤18字", "verify": "核实≤18字"}]
 }
 
-严禁在任何字符串里出现：原作者笔名、GPT-5.5、模型（语言模型/模型输出/模型生成/AI模型）、skill、软件组件/系统组件、工具调用、调用、WorkBuddy、程序内、换到、估值专家框架、低估可买、持有观望、观察区、观察线、追高赔率转差。
-（替代说法：光伏组件→光伏下游产品；模型输出→测算结果；调用→援引。）
+严禁出现：原作者笔名、GPT-5.5、模型、skill、软件组件/系统组件、调用、WorkBuddy、程序内、换到、估值专家框架、低估可买、持有观望、观察区、观察线、追高赔率转差。
 """
 
 
@@ -527,7 +510,7 @@ def build_driver_user_prompt(code: str, data_context: str, peers_context: str, r
     if thesis_review and thesis_review.get("summary"):
         lines.append(f"## 上期假设追踪：{thesis_review.get('summary')}")
     lines.append("## 四、参考实战案例")
-    lines.append(case_cards_text[:900])
+    lines.append(case_cards_text[:600])
 
     ev_lines = []
     for uid, ev in (evidence_map or {}).items():
@@ -535,11 +518,11 @@ def build_driver_user_prompt(code: str, data_context: str, peers_context: str, r
             ev_lines.append(f"- [{uid}] {ev.get('value')} {ev.get('unit') or ''}（{ev.get('source_type')}）：{str(ev.get('quote') or '')[:70]}")
     if ev_lines:
         lines.append("## 五、已核验证据")
-        lines += ev_lines[:10]
+        lines += ev_lines[:8]
     lines.append("## 六、底座核心数据（已精简）")
-    lines.append(str(data_context or "")[:6500])
+    lines.append(str(data_context or "")[:4200])
     if peers_context:
         lines.append("## 七、同业行情")
         lines.append(str(peers_context)[:1500])
-    lines.append("请输出严格符合格式要求的精简 JSON（总字数控制在 1500 字以内）。")
+    lines.append("请严格按精简契约输出 JSON（总字数 ≤650 字，segmentsText 只给 biz 和 moat）。")
     return nl.join(lines)

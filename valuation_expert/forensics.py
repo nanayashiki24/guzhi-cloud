@@ -89,8 +89,23 @@ def compute_forensics(raw_data: dict, profile=None) -> dict:
         ded_ttm_est = round(np_ttm * (ded_ytd / np_ytd), 4) if ded_ytd is not None and np_ytd > 0 else np_ttm
     else:
         ded_ttm_est = None
-    cand_np = [x for x in (np_ttm, ded_ttm_est) if x is not None and x > 0]
-    np_sus = min(cand_np) if cand_np else (np_ttm if np_ttm is not None else None)
+    # 可持续利润（当期口径）：扣非与归母 TTM 均不为 None 时取较保守者（亏损期如实保留负值，不再只挑正值导致虚增！）
+    cand_np_all = [x for x in (np_ttm, ded_ttm_est) if x is not None]
+    np_sus = min(cand_np_all) if cand_np_all else None
+    # 正常化利润参考（用于周期亏损期“子业务保守利润份额”分配基数，绝不用于给整股硬拍现价估值）：
+    # 近 4 个完整年度归母净利中正值年份的中位数；若近 4 年均非正，用归母净资产×6% 保守盈利力代理。
+    pos_ann_nps = sorted([_f(a.get("net_profit")) for a in annual[:4] if _f(a.get("net_profit")) is not None and _f(a.get("net_profit")) > 0])
+    if pos_ann_nps:
+        m_idx = len(pos_ann_nps) // 2
+        norm_np_ref = pos_ann_nps[m_idx] if len(pos_ann_nps) % 2 else (pos_ann_nps[m_idx - 1] + pos_ann_nps[m_idx]) / 2.0
+        norm_np_ref = round(norm_np_ref, 4)
+        norm_np_origin = f"近{len(pos_ann_nps)}个盈利年度归母净利中位数 {norm_np_ref} 亿（避免合并当期亏损倒扣子业务）"
+    elif equity and equity > 0:
+        norm_np_ref = round(equity * 0.06, 4)
+        norm_np_origin = f"历史盈利年度不足，按归母净资产×6%保守盈利力参考 {norm_np_ref} 亿"
+    else:
+        norm_np_ref = None
+        norm_np_origin = None
 
     # 还债年数与三口径含债真实PE（所有口径明写公式，不伪造唯一“作者统一公式”）
     true_pe_ib = round((mcap + net_ib_debt) / np_sus, 2) if (mcap and net_ib_debt is not None and net_ib_debt > 0 and np_sus and np_sus > 0) else None
@@ -229,6 +244,8 @@ def compute_forensics(raw_data: dict, profile=None) -> dict:
     return {
         "mcap": mcap, "shares": shares, "price": price, "parentEquity": equity,
         "sustainableProfit": round(np_sus, 4) if np_sus is not None else None,
+        "normalProfitRef": norm_np_ref,
+        "normalProfitRefNote": norm_np_origin,
         "ttmNetProfit": np_ttm,
         "broadCash": broad_cash, "cashBasisNote": "货币资金+交易性金融资产(理财)×0.85（0.85为系统折扣）",
         "interestBearingDebt": ib_v if ib_known else None,

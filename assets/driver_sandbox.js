@@ -159,9 +159,10 @@
       });
       var bAdj = 0;
       bridgeItems.forEach(function (b) {
-        var sign = (Number(b.sign) < 0 || b.effect === "deduct") ? -1 : 1;
-        var vv = scenarioVal({ id: b.id, low: b.low, base: b.base, high: b.high, unit: b.unit || "亿元", direction: b.direction }, scen, overrides);
-        bAdj += sign * vv;
+        var isDed = (Number(b.sign) < 0 || b.effect === "deduct");
+        var sign = isDed ? -1 : 1;
+        var vv = scenarioVal({ id: b.id, low: b.low, base: b.base, high: b.high, unit: b.unit || "亿元", direction: isDed ? "lower_better" : b.direction }, scen, overrides);
+        bAdj += sign * Math.abs(vv);
       });
       var mcap = null;
       if (valMode === "direct_mcap" || valMode === "dividend_bond") {

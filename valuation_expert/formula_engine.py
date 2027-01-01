@@ -332,6 +332,10 @@ def build_unit_expression(unit: dict, global_val_mode: str = "") -> dict:
         if d_id not in vid_map or y_id not in vid_map:
             raise FormulaError("dividend_bond 模式缺少分红或利率变量")
         # yield 是百分数（如 2.78），市值亿 = div / (y/100) = div*100/y
+        # 利率分母越高估值越低：自动标记 direction=lower_better（原地写入 variables 对象，scenario_env 读取时生效）
+        for _vv in (unit.get("variables") or []):
+            if _vv.get("id") == y_id:
+                _vv["direction"] = "lower_better"
         expr = f"{d_id} * 100 / {y_id}"
         return {
             "kind": "direct_mcap", "mcap_expr": expr, "profit_expr": None,
@@ -595,6 +599,8 @@ def scenario_env(v: dict, scen: str, overrides: Optional[dict[str, float]] = Non
         raise FormulaError(f"变量 {v.get('id')} 缺少数值（{key}）")
     x = float(val)
     direction = str(v.get("direction") or "higher_better")
+    if v.get("_is_bridge_item") and (v.get("sign") is not None and float(v.get("sign") or 0) < 0 or v.get("effect") == "deduct"):
+        direction = "lower_better"
     if direction == "lower_better":
         # 成本/费用/年限：对利润不利的一端（高值）放在 bear
         if scen == "bear":
@@ -719,9 +725,11 @@ def evaluate_blueprint(bp: dict, profile=None, raw_data: Optional[dict] = None,
         # bridge_items 是否已属归母口径：bridge 明确给的是归母调整项（如总部费用、归母口径投入），不再额外扣少数股东
         b_adjust = 0.0
         for i, b in enumerate(bridge_items):
-            bval = scenario_env(b, scen, overrides)
+            _b_ctx = dict(b, _is_bridge_item=True)
+            bval = scenario_env(_b_ctx, scen, overrides)
             sign = -1.0 if (b.get("sign") is not None and float(b["sign"]) < 0) or b.get("effect") == "deduct" else 1.0
-            b_adjust += sign * float(bval)
+            # 统一先取绝对额再乘符号：避免 LLM 同时给负数金额和 sign=-1 导致负负得正变成利润加项
+            b_adjust += sign * abs(float(bval))
 
         parent_sum_units = sum(u_parent_profits.values())
         assoc_inc = _f_or_none(bp.get("associate_income_yi")) or 0.0
@@ -785,9 +793,37 @@ def evaluate_blueprint(bp: dict, profile=None, raw_data: Optional[dict] = None,
 
     caps = None
     caps_dict = {s: env_by_scen[s]["mcap"] for s in SCENARIOS}
+    bear_floor_note = ""
+    # 若中性/乐观市值为正、仅悲观档因分部亏损被归零或负值：不丢弃整股估值，用资产参考底或 0.45×base 保守托底下沿
+    if (isinstance(caps_dict.get("base"), (int, float)) and caps_dict["base"] > 0
+            and isinstance(caps_dict.get("bull"), (int, float)) and caps_dict["bull"] > 0
+            and not (isinstance(caps_dict.get("bear"), (int, float)) and caps_dict["bear"] > 0)):
+        fl_cap = _f_or_none(((forensics or {}).get("downsideFloor") or {}).get("floorCap"))
+        bear_floor = fl_cap if (fl_cap and fl_cap > 0 and fl_cap < caps_dict["base"]) else round(caps_dict["base"] * 0.45, 2)
+        caps_dict["bear"] = bear_floor
+        bear_floor_note = f"悲观情景主业利润承压转亏，保守下沿以资产参考底/保守折扣托底 {round(bear_floor,2)} 亿（非可执行买点）"
+        if audit is not None and isinstance(audit, dict):
+            audit["status"] = "reference_only"
+            audit["actionable_buy"] = False
+            audit.setdefault("gaps", []).append(bear_floor_note)
+    non_monotonic_flag = False
     if all(isinstance(v, (int, float)) and v > 0 for v in caps_dict.values()):
+        raw_b, raw_m, raw_u = caps_dict["bear"], caps_dict["base"], caps_dict["bull"]
+        if raw_b > raw_m * 1.02 or raw_m > raw_u * 1.02:
+            non_monotonic_flag = True
+            # 不悄悄交换标签掩盖：按保守单调链投影（悲观不高于中性、中性不高于乐观），并强制 reference_only
+            caps_dict["base"] = min(raw_m, raw_u)
+            caps_dict["bear"] = min(raw_b, caps_dict["base"])
+            caps_dict["bull"] = max(raw_u, caps_dict["base"])
+            if audit is not None and isinstance(audit, dict):
+                audit["status"] = "reference_only"
+                audit["actionable_buy"] = False
+                audit.setdefault("gaps", []).append(
+                    f"情景投影原始值非单调（悲观/中性/乐观原算得 {round(raw_b,1)}/{round(raw_m,1)}/{round(raw_u,1)} 亿），已按保守单调链收敛并降为参考区间")
         bear, base, bull = sorted([caps_dict["bear"], caps_dict["base"], caps_dict["bull"]])
         caps = {"bearCap": round(bear, 2), "baseCap": round(base, 2), "bullCap": round(bull, 2)}
+    if bear_floor_note:
+        env_by_scen["bear"]["formula"] = (env_by_scen["bear"].get("formula") or "") + "；" + bear_floor_note
 
     sens_table = _sensitivity_scan_v2(bp, resolved_units, bridge_items, val_mode, caps, _run_one_scen)
     mr_show = explicit_minor_f if explicit_minor_f is not None else minor_ratio_auto

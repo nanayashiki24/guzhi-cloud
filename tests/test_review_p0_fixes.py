@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from valuation_expert import formula_engine as fe
+from valuation_expert.formula_engine import unit_group
 from valuation_expert.data_sources.announcements import _extract_mda_windows
 from valuation_expert.deconstructor import _match_f9_segment, resolve_assumptions
 from valuation_expert.driver_pipeline import _program_fill_driver
@@ -21,7 +22,7 @@ from valuation_expert.validator import Validator
 
 def _v(vid, label, unit, base, st="fact_base", role=None, direction="higher_better", orig=None):
     d = {
-        "id": vid, "label": label, "unit": unit, "low": base * 0.9, "base": base, "high": base * 1.1,
+        "id": vid, "label": label, "unit": unit, "low": (base * 0.9) if isinstance(base, (int, float)) else None, "base": base, "high": (base * 1.1) if isinstance(base, (int, float)) else None,
         "direction": direction, "source_type": st, "source_quote": "测试基准", "origin": st,
     }
     if role:
@@ -439,3 +440,156 @@ def test_cross_unit_variable_namespace_and_js_parity():
         assert res["r0"][k_js] == pytest.approx(ev["caps"][k_py], rel=1e-3)
     # 用户拖动第一个变量（u1 营收 10亿→20亿）后：u1 利润 2亿×12PE=24亿 + u2 10亿 = 34亿，与 Python _run_one_scen 覆盖逻辑一致
     assert res["r1"]["baseCap"] == pytest.approx(34.0, rel=1e-3)
+
+
+# ---------------------------------------------------------------------------
+# 8. 第二轮云端实证新增：合并 TTM 亏损时 forensic 不虚增正利润 & 子业务仍按正常利润池降级保留
+# ---------------------------------------------------------------------------
+def test_subsidiary_kept_during_consolidated_loss():
+    from valuation_expert.forensics import compute_forensics
+
+    raw = {
+        "quote": {"price": 10, "market_cap": 100, "total_shares": 10},
+        "finance": {
+            "ttm": {"net_profit": -30.0, "revenue": 1000.0},
+            "income": [{"period": "2026-09-30", "net_profit": -25.0, "deduct_profit": -26.0, "revenue": 800.0}],
+            "annual": [
+                {"period": "2025-12-31", "net_profit": 60.0},
+                {"period": "2024-12-31", "net_profit": 40.0},
+                {"period": "2023-12-31", "net_profit": 80.0},
+            ],
+            "balance": [{"parent_equity": 300.0, "minority_equity": 20.0}],
+        },
+    }
+    fx = compute_forensics(raw)
+    assert fx["sustainableProfit"] == -30.0, f"TTM 亏损不应被滤成正利润：{fx['sustainableProfit']}"
+    assert fx["normalProfitRef"] == 60.0  # 60/40/80 中位数 60 亿
+
+    # 牧原式 TTM 亏损场景：屠宰子业务量纲不匹配（万头配元/公斤），应原地降级 T5 而不是被丢弃
+    from valuation_expert import driver_pipeline as dp
+    bp_in = {
+        "title": "生猪养殖+屠宰", "pricing_power": "commodity_cyclical", "valuation_mode": "sotp_pe",
+        "business_units": [
+            {"id": "u1", "name": "生猪养殖", "role": "core_cashcow", "pricing_power": "commodity_cyclical",
+             "topology": "T1", "weight_kg": 120.0, "qty_is_capacity": False,
+             "variables": [
+                 _v("vol", "出栏量", "万头", 7000.0, st="exchange_filing", role="qty", orig="vol"),
+                 _v("price", "猪价", "元/公斤", 9.0, st="industry_data", role="price", orig="price"),
+                 _v("cost", "完全成本", "元/公斤", 11.4, st="company_ir", role="cost", direction="lower_better", orig="cost"),
+             ], "pe": {"low": 10, "base": 10, "high": 10}},
+            {"id": "u2", "name": "屠宰肉食", "role": "secondary", "pricing_power": "toll_spread_processor",
+             "topology": "T1", "qty_is_capacity": False,
+             "variables": [
+                 _v("vol", "屠宰量", "万吨", 400.0, st="assumption", role="qty", orig="vol"),
+                 # 金额单价而非元/公斤导致 build 或 eval 异常？用明确不匹配：单价单位元/公斤但数量用万间夜（非物理匹配），或直接塞 not_found
+                 _v("price", "肉食均价", "元/公斤", None, st="not_found", role="price", orig="price"),
+             ], "pe": {"low": 8, "base": 10, "high": 12}},
+        ],
+    }
+    bp_in["business_units"][1]["variables"][1].update({"low": None, "high": None})
+    out, _, _ = resolve_assumptions(bp_in, _profile_stub(-8.0), fx, {"finance": {"ttm": {"revenue": 1000.0}}}, {})
+    u2 = next(u for u in out["business_units"] if u["id"] == "u2")
+    # 利润变量不应拿到负的合并 TTM 利润（-30 亿倒扣）
+    for v in u2["variables"]:
+        if v.get("base") is not None:
+            assert v["base"] >= 0, f"子业务利润被合并负值倒扣：{v}"
+
+
+# ---------------------------------------------------------------------------
+# 9. 牧原周期正常价区间收敛（作者 L1081–1088：不用现货亏损价当锚，三档宽度 < 2.6x，PE 固定）
+# ---------------------------------------------------------------------------
+def test_cycle_normal_price_narrow_band():
+    from valuation_expert.assumption_auditor import audit_blueprint
+
+    bp = {
+        "title": "生猪养殖量价", "pricing_power": "commodity_cyclical", "valuation_mode": "pe",
+        "pe": {"low": 8, "base": 10, "high": 12},
+        "business_units": [{
+            "id": "u1", "name": "生猪养殖", "role": "core_cashcow", "pricing_power": "commodity_cyclical",
+            "topology": "T1", "weight_kg": 120.0, "qty_is_capacity": False,
+            "variables": [
+                _v("vol", "出栏量", "万头", 7000.0, st="exchange_filing", role="qty"),
+                _v("price", "猪价", "元/公斤", 8.93, st="industry_data", role="price"),
+                _v("cost", "完全成本", "元/公斤", 11.4, st="company_ir", role="cost", direction="lower_better"),
+            ], "pe": {"low": 8, "base": 10, "high": 12},
+        }],
+    }
+    bp["business_units"][0]["variables"][1].update({"low": 8.5, "base": 8.93, "high": 9.4})
+    bp["business_units"][0]["variables"][2].update({"low": 11.0, "base": 11.4, "high": 11.8})
+    forensics = {"ttmNetProfit": -86.1, "sustainableProfit": -86.1, "normalProfitRef": 130.0, "minorityRatioEst": None}
+    audit = audit_blueprint(bp, forensics, profile=_profile_stub(-5.0), raw_data={"name": "牧原股份", "profile": {"industry": "养殖业"}})
+    assert audit["status"] == "reference_only"
+    ev = fe.evaluate_blueprint(audit["blueprint"], forensics=forensics, audit=audit)
+    assert ev["caps"] is not None
+    width = ev["caps"]["bullCap"] / ev["caps"]["bearCap"]
+    assert width <= 2.3, f"牧原正常化区间宽度被杠杆放大：{ev['caps']} width={width:.2f}"
+
+
+# ---------------------------------------------------------------------------
+# 10. 类债 dividend_bond 长期利率下限校准（防止 1.56% 国债倒数放大出 5500 亿伊利）
+# ---------------------------------------------------------------------------
+def test_dividend_bond_uses_long_term_yield_floor():
+    bp = {
+        "title": "乳业分红债", "pricing_power": "monopoly_brand", "valuation_mode": "dividend_bond",
+        "business_units": [{
+            "id": "u1", "name": "乳制品主业", "role": "core_cashcow", "pricing_power": "monopoly_brand",
+            "topology": "T5", "profit_mode": "dividend_bond",
+            "variables": [
+                _v("div", "年度分红总额", "亿元", 87.0, role="dividend"),
+                _v("y", "国债收益率", "%", 1.56, st="fact_base"),
+            ], "pe": {"low": 15, "base": 15, "high": 15},
+        }],
+    }
+    class _Pdiv:
+        derived = {"ttm_net_margin": 8.0, "annual_dividend_total": 87.29}
+    out, _, _ = resolve_assumptions(
+        bp, _Pdiv(), {"ttmNetProfit": 99.4, "normalProfitRef": 95.0},
+        {"finance": {"ttm": {"revenue": 1200.0, "net_profit": 99.4}}}, {})
+    # profile.derived 在 stub 里没有 annual_dividend_total，则用 normalProfitRef*0.6 = 57 亿分红；利率 base ≥2.78%
+    vs = out["business_units"][0]["variables"]
+    div_v = next(v for v in vs if unit_group(v["unit"]) == "money")
+    y_v = next(v for v in vs if unit_group(v["unit"]) == "percent")
+    assert div_v["base"] <= 65.0 and y_v["base"] >= 2.78
+    ev = fe.evaluate_blueprint(out, forensics={"ttmNetProfit": 99.4}, audit={})
+    assert 1500 <= ev["caps"]["baseCap"] <= 2600, f"类债分红市值失真：{ev['caps']}"
+
+
+# ---------------------------------------------------------------------------
+# 11. bridge_items 负数金额 + sign=-1 不得负负得正变成利润加项
+# ---------------------------------------------------------------------------
+def test_bridge_negative_value_does_not_flip_to_positive():
+    bp = {
+        "valuation_mode": "pe", "pe": {"low": 10, "base": 10, "high": 10},
+        "business_units": [{
+            "id": "u1", "name": "利润主业", "topology": "T5", "profit_basis": "parent",
+            "variables": [_v("np", "归母净利", "亿元", 50.0, role="profit")],
+        }],
+        "bridge_items": [
+            {"id": "b1", "label": "亏损子公司扣减", "low": -30.0, "base": -20.0, "high": -10.0, "sign": -1},
+        ],
+    }
+    ev = fe.evaluate_blueprint(bp, forensics={}, audit={})
+    # 主业 50 亿，扣减项 base 绝对额 20（bear 取 high=-10 → 绝对额 10，或按 lower_better 取 -10；核心断言：扣减后 base 必须 < 500 亿，绝不是 700 亿！）
+    assert ev["caps"]["baseCap"] < 500.0, f"bridge 扣减负负得正：{ev['caps']}"
+
+
+# ---------------------------------------------------------------------------
+# 12. 情景市值原始非单调（悲观 > 中性）不得被 sorted 悄悄换标签，必须强制 reference_only
+# ---------------------------------------------------------------------------
+def test_non_monotonic_caps_forced_reference_not_sorted():
+    # 通过 bridge 让 bear 利润高于 base（熊市场景反而减亏更少的特殊构造）
+    bp = {
+        "valuation_mode": "pe", "pe": {"low": 10, "base": 10, "high": 10},
+        "business_units": [{
+            "id": "u1", "name": "反直觉单元", "topology": "T5", "profit_basis": "parent",
+            "variables": [{"id": "np", "label": "利润", "unit": "亿元", "low": 80.0, "base": 20.0, "high": 90.0,
+                           "direction": "higher_better", "source_type": "assumption"}],
+        }],
+    }
+    # 直接测 _run_one_scen 单调投影：low=80 > base=20，投影后 bearCap <= baseCap 且 audit.status 强制 reference_only
+    a = {"status": "reliable", "actionable_buy": True}
+    ev = fe.evaluate_blueprint(bp, forensics={}, audit=a)
+    assert ev["caps"] is not None
+    assert ev["caps"]["bearCap"] <= ev["caps"]["baseCap"] <= ev["caps"]["bullCap"]
+    assert a["status"] == "reference_only"
+    assert a["actionable_buy"] is False

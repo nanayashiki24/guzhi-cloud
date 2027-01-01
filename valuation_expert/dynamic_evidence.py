@@ -36,7 +36,7 @@ from .text_sanitize import sanitize_public_text
 logger = logging.getLogger(__name__)
 _SPLICE_TAG_RE = re.compile(r"<[^>]{1,200}>")
 
-DYN_SCHEMA_VERSION = 2
+DYN_SCHEMA_VERSION = 3
 
 # source_type 白名单（归一）
 _SOURCE_TYPES = {
@@ -653,7 +653,7 @@ def _call_research_once(config, query: str, timeout_s: int = 120) -> tuple[str, 
     try:
         llm_cfg = dataclasses.replace(
             config.llm, model=model, fallback_models=[], model_schedule=None,
-            reasoning_effort="", max_tokens=1800,
+            reasoning_effort="", max_tokens=900,
             timeout=min(timeout_s, int(getattr(config.llm, "timeout", 180) or 180)), max_retries=0,
         )
     except Exception:  # noqa: BLE001
@@ -665,7 +665,7 @@ def _call_research_once(config, query: str, timeout_s: int = 120) -> tuple[str, 
 
 
 def collect_dynamic_evidence(config, raw_data: dict, blueprint: dict, llm=None,
-                             search_enabled: bool = True, max_vars: int = 6) -> tuple[dict[str, dict], dict]:
+                             search_enabled: bool = True, max_vars: int = 4) -> tuple[dict[str, dict], dict]:
     """返回 (evidence_map{var_id: record}, meta{searched_ids, missing_ids, llm_calls, elapsed_s, cached})。
 
     策略：
@@ -774,13 +774,13 @@ def collect_dynamic_evidence(config, raw_data: dict, blueprint: dict, llm=None,
 
     best_map: dict[str, dict] = {}
     saw_corrupted = False
-    for attempt in range(2):
+    for attempt in range(1):  # 严格单次检索：不为凑齐变量重复等待整轮联网（缺值走保守降级并标 reference_only）
         q = base_q if attempt == 0 else (
             base_q + chr(10) + f"【重试修正】请严格按短行协议逐行输出（严禁 JSON 数组、代码块或 HTML 标签）：每行 [变量ID] 数值 单位（期间）｜出处｜原文含该数字的一句摘录，最多 {min(len(query_vars), 5)} 行，查不到写 [变量ID] 未查到。"
         )
         try:
             meta["llm_calls"] += 1
-            raw, _dt = _call_research_once(config, q, timeout_s=110)
+            raw, _dt = _call_research_once(config, q, timeout_s=38)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[dyn_ev] research 调用异常（第{attempt + 1}次）: {type(e).__name__}")
             continue

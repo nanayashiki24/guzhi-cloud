@@ -100,18 +100,31 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
         logger.warning(f"[{code}] 画像构建异常: {type(e).__name__}")
     forensics = compute_forensics(raw_data, profile)
 
-    # 2. 预检索 Top2 同构案例（先用宽先验，解构后再精排一次卡片）
-    init_cases = retrieve_cases(topology_hint="", pricing_power_hint="",
-                                loss_hint=(forensics.get("ttmNetProfit") or 0) <= 0,
-                                high_debt_hint=bool(forensics.get("debtRiskFlag")), top_k=2)
-    init_cards = format_case_cards(init_cases)
+    # 2. 预检索参考案例卡：不再传空 hint（空 hint 会让打分全为 0 退化为按 id 字母表选案例！），
+    #    按公司底座粗先验（亏损/高负债/高分红现金牛/成长制造）给案例池初筛，再拼 4 张跨范式代表卡供解构选型参考。
+    from .case_library import load_cases as _load_all_cases
+    _all_c = _load_all_cases()
+    _by_id_c = {c.id: c for c in _all_c}
+    _div_y0 = float(getattr(profile, "derived", {}).get("dividend_yield") or 0) if profile is not None else 0.0
+    _is_cyc0 = any(k in str((raw_data.get("profile") or {}).get("industry") or "") for k in ("养殖", "畜牧", "有色", "煤炭", "钢铁", "化工", "航运", "石油", "采矿", "农"))
+    _is_high_div0 = (_div_y0 >= 2.5 and (forensics.get("ttmNetProfit") or 0) > 0)
+    if (forensics.get("ttmNetProfit") or 0) <= 0 and (forensics.get("parentEquity") or 0) > 0 and bool(forensics.get("debtRiskFlag")):
+        _pick_ids = ["vanke_2024", "shuangxing_2024", "muyuan_2023", "sensetime_2024"]
+    elif _is_cyc0:
+        _pick_ids = ["muyuan_2023", "tianqi_2022", "xinwufeng_2023", "yili_2023"]
+    elif _is_high_div0:
+        _pick_ids = ["yili_2023", "muyuan_2023", "luxshare_2021", "gree"]
+    else:
+        _pick_ids = ["luxshare_2021", "litong_2026", "muyuan_2023", "yili_2023"]
+    _picked_init = [_by_id_c[i] for i in _pick_ids if i in _by_id_c]
+    init_cards = format_case_cards(_picked_init, max_chars=1400)
 
     # 3. LLM 主营解构（使用独立低推理强度 client；共享限流组）
     import dataclasses as _dc
     from .llm_client import LLMClient
     try:
-        dcfg = _dc.replace(cfg.llm, reasoning_effort="low", max_tokens=3200,
-                           timeout=min(90, int(cfg.llm.timeout or 90)))
+        dcfg = _dc.replace(cfg.llm, reasoning_effort="low", max_tokens=2400,
+                           timeout=min(65, int(cfg.llm.timeout or 65)))
     except Exception:
         dcfg = cfg.llm
     decon_llm = LLMClient(dcfg)
@@ -139,35 +152,56 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
                             high_debt_hint=bool(forensics.get("debtRiskFlag")), top_k=2)
     cards_txt = format_case_cards(cases2)
 
-    # 6. 审计 + Python 求值
-    audit = audit_blueprint(resolved_bp, forensics, profile=profile, raw_data=raw_data)
-    resolved_bp = audit["blueprint"]
-    if resolved_bp.get("pe") and audit.get("status") == "reliable" and audit.get("safety_discount"):
-        pass
-
-    # 分单元韧性预检：缺物理量且非核心主引擎的单元“原地降级为 T5 保守利润单元”，绝不删掉归零；
-    # 被降级单元若占合并营收/权重较大，强制整股 reference_only 并写明降级口径。
+    # 6. 预检与原地降级（必须在 audit_blueprint 之前执行，避免审计先删掉次要分部再事后降级导致说明自相矛盾）
     _kept_units = []
     _dropped_notes = []
     _any_t5_downgraded = False
     _units_w = resolved_bp.get("unit_weights") or {}
     _np_sus_pre = forensics.get("sustainableProfit") or forensics.get("ttmNetProfit")
+    _norm_np_pre = forensics.get("normalProfitRef")
+    # 分部降级利润分配基数：合并当期盈利为正则用可持续利润；若合并周期亏损（np_sus<=0），用近几个盈利年度净利中位数作仅用于子业务分配的正常化参考池
+    _np_alloc_pool = _np_sus_pre if (_np_sus_pre and _np_sus_pre > 0) else (_norm_np_pre if (_norm_np_pre and _norm_np_pre > 0) else None)
     _non_t6_pre = [x for x in (resolved_bp.get("business_units") or []) if x.get("topology") != "T6"]
+
+    _eq_all = _f(forensics.get("parentEquity")) or 0.0
+    _np_all = _f(forensics.get("ttmNetProfit")) or 0.0
+    _ibd_all = _f(forensics.get("netIbDebt")) or 0.0
+    _deep_overall = ((_np_all < -0.15 * _eq_all) if _eq_all > 0 else (_np_all < -20)) and (_ibd_all > 0.8 * _eq_all)
+    if _deep_overall:
+        resolved_bp["business_units"] = [{
+            "id": "u1", "name": str(raw_data.get("name") or "主业") + "资产参考底（深亏高负债）",
+            "role": "core_cashcow", "pricing_power": "commodity_cyclical", "topology": "T6", "variables": [],
+        }]
+        resolved_bp["valuation_mode"] = "pe"
+        _deep_loss_t6_triggered = True
+        _dropped_notes.append(f"公司当期归母 TTM 亏损 {_np_all:.0f} 亿、净有息负债 {_ibd_all:.0f} 亿（高杠杆亏损阶段），利润锚失效不硬拍目标市值，仅展示资产参考底与含债 EV/还债年数诊断")
+
+    # 辅助：从 F9 匹配分部营收/销量尝试修正量纲不一致的 T1（如屠宰“万吨”配“元/公斤”其实可以自动换算，但“万头×元/公斤”缺单重或错配时可按分部营收/销量折均价）
+    from .deconstructor import _match_f9_segment as _m_f9, _is_region_item as _is_rg
+    _f9_items_all = [x for x in ((raw_data.get("segment_detail") or {}).get("segment_history") or [{}])[0].get("items", []) if isinstance(x, dict) and not _is_rg(str(x.get("item") or ""))]
+    if not _f9_items_all:
+        _f9_items_all = [x for x in (raw_data.get("segments") or []) if isinstance(x, dict) and not _is_rg(str(x.get("item") or ""))]
+
     for _u in (resolved_bp.get("business_units") or []):
         _u_id = _u.get("id")
-        # 检查是否含 not_found / None 变量
         _has_missing_v = any(v.get("base") is None or v.get("source_type") in ("not_found", "unverified_text") for v in (_u.get("variables") or []))
         _u_ok = False
         _err_msg = ""
         if not _has_missing_v and _u.get("topology") != "T6":
             try:
+                # 容错：若数量单位是“头/只”而单价是“元/公斤”且无 weight_kg，检查是否给了体重；若无且量纲报错则由 build/eval 捕获
                 _spec_u = fe.build_unit_expression(_u, str(resolved_bp.get("valuation_mode") or ""))
                 _lenv = {v["id"]: fe.scenario_env(v, "base") for v in (_u.get("variables") or [])}
+                for _g in (resolved_bp.get("global_variables") or []):
+                    _lenv[_g["id"]] = fe.scenario_env(_g, "base")
                 if _spec_u.get("kind") == "unit_profit":
                     _val_p = fe.eval_expr(_spec_u["profit_expr"], _lenv)
                 elif _spec_u.get("kind") == "direct_mcap":
                     _val_p = fe.eval_expr(_spec_u["mcap_expr"], _lenv)
-                _u_ok = True
+                else:
+                    _val_p = None
+                if _val_p is not None and _val_p == _val_p and abs(_val_p) != float("inf"):
+                    _u_ok = True
             except Exception as _ue:
                 _err_msg = str(_ue)
         elif _u.get("topology") == "T6":
@@ -179,51 +213,100 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
             _kept_units.append(_u)
             continue
 
-        # 预检失败/缺量价：判断是否是核心主驱动（role == core_cashcow 且物理量价模式且 F9 毛利权重低 < 20% 不降级核心业务）
         _w_u = _units_w.get(_u_id, 0.5 if len(_non_t6_pre) <= 1 else 1.0 / max(1, len(_non_t6_pre)))
-        _is_core_u = (_u.get("role") == "core_cashcow" and _u.get("topology") in ("T1", "T2", "T3"))
-        # 原地降级为 T5 保守利润单元（前提：有正可持续利润或 F9 分部收入可分配，且不独吞合并利润）
-        if _np_sus_pre and _np_sus_pre > 0 and _u.get("topology") != "T6":
-            # 份额上限：单分部权重最多 0.7（若只剩这一个单元则由 fallback 统一归一）
-            _share_p = min(0.8, max(0.05, float(_w_u)))
-            _alloc_p = round(float(_np_sus_pre) * _share_p, 4)
-            # 保留原单元元数据，重写为 T5 利润单元
+        # 单一剩余单元若降级不能拿合并全部利润：若只有这一个单元则给正常利润池×0.7，多单元按 w_i（封顶 0.5 避免副业独吞）
+        _max_share = 0.7 if len(_non_t6_pre) <= 1 else min(0.5, max(0.05, float(_w_u)))
+        _share_p = min(0.8, max(0.05, float(_w_u))) if len(_non_t6_pre) > 1 else _max_share
+        _share_p = min(_share_p, 0.65)
+        # 核心主业深亏高负债护栏：若 TTM 巨亏（亏损>净资产15%）且净有息负债>净资产0.8倍（典型高杠杆地产/困境重资产），
+        # 核心主业缺量价时不用历史老利润拍正市值（作者万科“高负债+利润下滑、含债还债年数”口径），改走资产参考底+含债交叉
+        _eq_f = _f(forensics.get("parentEquity")) or 0.0
+        _np_ttm_f = _f(forensics.get("ttmNetProfit")) or 0.0
+        _ibd_f = _f(forensics.get("netIbDebt")) or 0.0
+        _deep_loss_debt = (_np_ttm_f < -0.15 * _eq_f) if _eq_f > 0 else (_np_ttm_f < -20)
+        if _deep_loss_debt and (_ibd_f > 0.8 * _eq_f) and len(_non_t6_pre) >= 1 and _u.get("role") in ("core_cashcow", "growth_engine"):
+            # 整棵树核心主业都缺乏物理量价且深亏高债：转 T6 资产参考底（诚实不参与），不拍历史利润虚高区间
+            resolved_bp["business_units"] = [{
+                "id": _u_id, "name": _u.get("name"), "role": "core_cashcow",
+                "pricing_power": "commodity_cyclical", "topology": "T6", "variables": [],
+            }]
+            resolved_bp["valuation_mode"] = "pe"
+            _dropped_notes.append(f"核心业务[{_u.get('name')}]缺可验证量价且当期深亏高净负债（净有息债 {_ibd_f:.0f} 亿），不作利润倍数硬拍，仅展示资产参考底与含债负债诊断")
+            _any_t5_downgraded = False
+            _deep_loss_t6_triggered = True
+            break
+        if _np_alloc_pool and _np_alloc_pool > 0 and _u.get("topology") != "T6":
+            # 对合并当期亏损期（_np_sus_pre<=0）的子业务，利润额再保守打 8 折（正常利润池本身非保底承诺）
+            _disc_p = 1.0 if (_np_sus_pre and _np_sus_pre > 0) else 0.8
+            _alloc_p = round(float(_np_alloc_pool) * _share_p * _disc_p, 4)
             _u_degraded = {
                 "id": _u_id, "name": _u.get("name"), "role": _u.get("role"),
-                "pricing_power": _u.get("pricing_power") if _u.get("pricing_power") in ("oem_contract_mfg", "monopoly_brand", "toll_spread_processor", "commodity_cyclical") else "monopoly_brand",
-                "topology": "T5", "profit_basis": "parent", "qty_is_capacity": False,
+                "pricing_power": _u.get("pricing_power") if _u.get("pricing_power") in ("oem_contract_mfg", "monopoly_brand", "toll_spread_processor", "commodity_cyclical", "differentiated_leader") else "monopoly_brand",
+                "topology": "T5", "profit_basis": "parent", "qty_is_capacity": False, "degraded_to_t5": True,
                 "variables": [{
                     "id": f"{_u_id}_np_degraded", "var_role": "profit",
-                    "label": f"{str(_u.get('name'))[:14]}正常化归母利润（保守分配）", "unit": "亿元",
-                    "low": round(_alloc_p * 0.88, 4), "base": _alloc_p, "high": round(_alloc_p * 1.12, 4),
+                    "label": f"{str(_u.get('name'))[:12]}保守分配利润", "unit": "亿元",
+                    "low": round(_alloc_p * 0.9, 4), "base": _alloc_p, "high": round(_alloc_p * 1.1, 4),
                     "direction": "higher_better", "source_type": "assumption",
-                    "source_quote": f"物理量价未取齐：按合并可持续利润 {round(float(_np_sus_pre),1)}亿 × 权重份额 {_share_p*100:.0f}% 分配（降级估算，非物理量价）",
+                    "source_quote": f"物理量价未取齐：按参考利润池 {round(float(_np_alloc_pool),1)}亿×份额{_share_p*100:.0f}%×保守系数{_disc_p}分配（降级估算，非物理量价）",
                 }],
-                "pe": {"low": 10.0, "base": 13.0, "high": 15.0},  # 保守 10–15PE（后续审计按生态位再核）
+                "pe": {"low": 10.0, "base": 13.0, "high": 15.0},
             }
-            # 利润额不允许超过合并利润对应份额（_alloc_p 已按 w_i 算）
             _kept_units.append(_u_degraded)
             _any_t5_downgraded = True
-            _dropped_notes.append(f"业务[{_u.get('name')}]（{_err_msg[:36]}）未获取完整物理量价，已降级为‘保守分配利润 {round(_alloc_p,2)} 亿×保守PE’纳入估值而非清零")
-            logger.warning(f"[{code}] 业务单元降级为T5保守估值: {_u.get('name')} ({_err_msg[:50]})")
+            _dropped_notes.append(f"业务[{_u.get('name')}]量价口径未取齐，已按保守利润 {round(_alloc_p,2)} 亿×保守PE降级保留分部估值（未归零）")
+            logger.warning(f"[{code}] 业务单元原地降级为T5保守估值: {_u.get('name')} ({_err_msg[:50]})")
         else:
-            _dropped_notes.append(f"业务[{_u.get('name')}]无正利润可分配且物理量缺失，未纳入算术（{_err_msg[:40]}）")
+            _dropped_notes.append(f"业务[{_u.get('name')}]无可用利润分配基数且物理量缺失，未单独给估值")
 
-    if _dropped_notes:
-        resolved_bp["business_units"] = _kept_units
-        audit["gaps"] = [g for g in audit.get("gaps", []) if "核心主驱动业务缺少关键经营数值" not in g]
+    if locals().get("_deep_loss_t6_triggered"):
+        audit = audit_blueprint(resolved_bp, forensics, profile=profile, raw_data=raw_data)
+        resolved_bp = audit["blueprint"]
+        resolved_bp["topology_fallback_t6"] = True
+        audit["gaps"] = [g for g in (audit.get("gaps") or []) if "仅展示资产参考底" not in g]
+        audit["gaps"].extend(_dropped_notes[:3])
+    else:
+        if _dropped_notes or _any_t5_downgraded:
+            resolved_bp["business_units"] = _kept_units
+            resolved_bp["valuation_mode"] = "sotp_pe" if len([x for x in _kept_units if x.get("topology") != "T6"]) > 1 else "pe"
+        audit = audit_blueprint(resolved_bp, forensics, profile=profile, raw_data=raw_data)
+        resolved_bp = audit["blueprint"]
+
+    if _dropped_notes and not locals().get("_deep_loss_t6_triggered"):
+        # 清理与降级结果冲突的审计缺口文案（如审计内部仍提到的“仅展示资产参考底/已剔除”等）
+        _clean_gaps = []
+        for _g in (audit.get("gaps") or []):
+            _gs = str(_g)
+            if _any_t5_downgraded and ("已从算术模型中剔除" in _gs or ("仅展示资产参考底" in _gs and any(str(n.get("name"))[:6] in _gs for n in (_dropped_notes and resolved_bp.get("business_units") or []) if isinstance(n, dict)))):
+                continue
+            if _any_t5_downgraded and "核心主驱动业务关键经营输入缺失，无法建立可靠盈利推演" in _gs and len(_kept_units) >= 1 and not any(u.get("topology") in ("T1", "T2", "T3") and any(v.get("base") is None for v in u.get("variables") or []) for u in _kept_units):
+                # 被标 missing_crit 的若是已降级单元，就不再保留该误导文案
+                continue
+            _clean_gaps.append(_gs)
+        # 精确移除审计里对已降级分部名称的 missing 描述
+        _deg_names = [str(n).split("业务[")[1].split("]")[0][:8] for n in _dropped_notes if "业务[" in str(n)]
+        _filtered_gaps = []
+        for _g in _clean_gaps:
+            if "仅展示资产参考底" in _g and _deg_names and any(dn in _g for dn in _deg_names):
+                # 若缺失项全部来自已降级 T5 分部，则该条缺口改写为降级说明
+                continue
+            _filtered_gaps.append(_g)
+        audit["gaps"] = _filtered_gaps
         audit["gaps"].extend(_dropped_notes[:4])
-        if _any_t5_downgraded:
-            # 只要存在被降级为估算分配的业务分部，整股降为 reference_only（诚实：估算份额不是物理量价事实）
+        # 若审计把状态判成 insufficient_anchor 但根本原因是已降级分部缺量价，而现在剩余分部都能算出正市值，则纠正为 reference_only
+        if _any_t5_downgraded and not locals().get("_deep_loss_t6_triggered") and audit.get("status") == "insufficient_anchor":
             audit["status"] = "reference_only"
             audit["actionable_buy"] = False
             resolved_bp["valuation_mode"] = "sotp_pe" if len([x for x in _kept_units if x.get("topology") != "T6"]) > 1 else "pe"
-            # 若混合了 T1 正常物理量价与 T5 降级利润：sotp_pe 要求每个 T1 单元有各自 PE；统一给未配 pe 的单元补上生态位默认 pe
-            for _uu in _kept_units:
-                if _uu.get("topology") != "T6" and not _uu.get("pe"):
-                    _pp_u = str(_uu.get("pricing_power") or "differentiated_leader")
-                    _uu["pe"] = {"low": 10.0, "base": 13.0, "high": 15.0} if _pp_u == "oem_contract_mfg" else ({"low": 8.0, "base": 10.0, "high": 11.0} if _pp_u in ("commodity_cyclical", "toll_spread_processor") else {"low": 15.0, "base": 18.0, "high": 22.0})
-            resolved_bp["valuation_mode"] = "sotp_pe" if len([x for x in _kept_units if x.get("topology") != "T6"]) > 1 else "pe"
+            # 确保 audit 返回的 blueprint 引用的是降级后的单元（audit_blueprint 内部 copy 过 bp，需从原 bp 同步或直接用 resolved_bp）
+
+    # 对未配 PE 的降级后 sotp_pe 单元补保守生态位 PE
+    if resolved_bp.get("valuation_mode") == "sotp_pe":
+        for _uu in (resolved_bp.get("business_units") or []):
+            if _uu.get("topology") != "T6" and not _uu.get("pe"):
+                _pp_u = str(_uu.get("pricing_power") or "differentiated_leader")
+                _uu["pe"] = {"low": 10.0, "base": 13.0, "high": 15.0} if _pp_u == "oem_contract_mfg" else ({"low": 8.0, "base": 10.0, "high": 11.0} if _pp_u in ("commodity_cyclical", "toll_spread_processor") else {"low": 15.0, "base": 18.0, "high": 22.0})
+
     try:
         eval_out = fe.evaluate_blueprint(resolved_bp, profile=profile, raw_data=raw_data, forensics=forensics, audit=audit)
     except Exception as e:  # noqa: BLE001
@@ -596,6 +679,9 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
                                        "base": fl.get("floorPrice") or "—", "bull": (fl_low.get("floorPrice") or "—")}]
         data["valuationStatus"] = "insufficient_anchor"
         data["actionableBuy"] = False
+        lv_ins = data.get("levels") if isinstance(data.get("levels"), dict) else {}
+        lv_ins["safetyDiscount"] = float(getattr(recipe, "safety_discount", None) or 0.7)
+        data["levels"] = lv_ins
     else:
         apply_caps_to_data(data, dict(caps), buy_discount=recipe.safety_discount or 0.7)
         # 注意 apply_caps_to_data 对 main 的缩放：整体口径 playbook != SOTP 时会规范化为整体行，这里直接写干净两行
@@ -628,36 +714,54 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
     # 修复 main total = 分部之和（保持加总自洽）
     _reconcile_main(data)
 
-    # segmentsText -> segments（Python 附带真实分部营收/毛利率锚，避免 LLM 编数字）
-    seg_in = data.get("segmentsText") if isinstance(data.get("segmentsText"), list) else data.get("segments")
+    # segmentsText -> segments：fin 用底座真实分部数字、anchor 用 Python 业务单元 PE（100% 真实可追溯，LLM 只写 moat）
+    seg_in = data.get("segmentsText") if isinstance(data.get("segmentsText"), list) else []
+    _raw_segs = [x for x in ((raw_data.get("segment_detail") or {}).get("segment_history") or [{}])[0].get("items", []) if isinstance(x, dict) and x.get("item")]
+    if not _raw_segs:
+        _raw_segs = [x for x in (raw_data.get("segments") or []) if isinstance(x, dict) and x.get("item") and "境内" not in str(x.get("item")) and "境外" not in str(x.get("item"))]
+    _bp_units = [u for u in ((getattr(recipe, "driver_tree", None) or {}).get("businessUnits") or []) if u.get("topology") != "T6"]
     seg_rows = []
     for it in (seg_in or []):
         if isinstance(it, dict) and it.get("biz"):
-            row_s = {k: sanitize_public_text(str(it.get(k) or ""), 60) for k in ("biz", "fin", "moat", "anchor")}
-            if not row_s["fin"] or row_s["fin"] == "None":
-                row_s["fin"] = "见底座分部收入与毛利率披露"
-            if not row_s["moat"] or row_s["moat"] == "None":
-                row_s["moat"] = "结合产品差异化与议价能力观察"
-            if not row_s["anchor"] or row_s["anchor"] == "None":
-                row_s["anchor"] = "按业务性质匹配驱动透镜"
-            seg_rows.append(row_s)
-    # 用底座真实分部信息补齐 fin 字段，强化数据可溯源
-    _raw_segs = [x for x in (raw_data.get("segments") or []) if isinstance(x, dict) and x.get("item")]
+            seg_rows.append({"biz": sanitize_public_text(str(it.get("biz")), 24),
+                             "moat": sanitize_public_text(str(it.get("moat") or "结合产品差异化与议价能力观察"), 36)})
+    # 若 LLM 给的条数不足或没给：用底座前 3 个分部直接构造 biz
+    for rs0 in _raw_segs:
+        if len(seg_rows) >= 3:
+            break
+        bn = str(rs0.get("item"))[:12]
+        if not any(bn[:4] in r["biz"] or r["biz"][:4] in bn for r in seg_rows):
+            seg_rows.append({"biz": bn, "moat": "按分部毛利率与行业地位评估壁垒"})
     for idx, row_s in enumerate(seg_rows[:6]):
-        if idx < len(_raw_segs):
-            rs0 = _raw_segs[idx]
-            rev_s, gm_s = rs0.get("revenue"), rs0.get("gross_margin")
-            if isinstance(rev_s, (int, float)) and "亿" not in row_s["fin"][:6]:
-                gm_txt = f"、毛利率{gm_s:.1f}%" if isinstance(gm_s, (int, float)) else ""
-                row_s["fin"] = f"{rs0.get('item')}：收入{rev_s:.1f}亿{gm_txt}"[:42]
-    data["segments"] = seg_rows
+        # 匹配对应 F9 分部（优先按名字包含关系，其次按位次）
+        m_rs = next((rs for rs in _raw_segs if len(str(rs.get("item"))) >= 2 and (str(rs.get("item"))[:4] in row_s["biz"] or row_s["biz"][:4] in str(rs.get("item")))), None)
+        if m_rs is None and idx < len(_raw_segs):
+            m_rs = _raw_segs[idx]
+        if m_rs:
+            rev_s, gm_s = m_rs.get("revenue"), m_rs.get("gross_margin")
+            gm_txt = f"、毛利率{gm_s:.1f}%" if isinstance(gm_s, (int, float)) else ""
+            rev_txt = f"{rev_s:.1f}亿" if isinstance(rev_s, (int, float)) else "—"
+            row_s["fin"] = f"{str(m_rs.get('item'))[:10]}收入{rev_txt}{gm_txt}"[:42]
+        else:
+            row_s["fin"] = "见公司财报分部经营披露"
+        # anchor 用业务单元真实 PE
+        pe_txt = ""
+        if _bp_units:
+            ub = _bp_units[min(idx, len(_bp_units) - 1)]
+            if row_s["biz"][:2] and any(row_s["biz"][:2] in str(x.get("name")) for x in _bp_units):
+                ub = next(x for x in _bp_units if row_s["biz"][:2] in str(x.get("name")))
+            upe = ub.get("pe") if isinstance(ub.get("pe"), dict) else ((getattr(recipe, "driver_tree", None) or {}).get("pe") if isinstance((getattr(recipe, "driver_tree", None) or {}).get("pe"), dict) else {})
+            if upe and upe.get("low") is not None:
+                pe_txt = f"参考PE {upe.get('low')}–{upe.get('high') or upe.get('base')}倍"
+        row_s["anchor"] = pe_txt or "按主透镜生态位倍数评估"
+    data["segments"] = seg_rows[:6]
     data.pop("segmentsText", None)
 
     # 其它契约数组兜底（LLM 漏给或长度不足时补齐，不硬写内容）
     for k, req_f, min_len, tpl in (
-        ("traps", ("k", "fact", "meaning"), 3, {"k": "关键变量核验", "fact": "见 Python 驱动算术树与审计步骤", "meaning": "关键假设偏差将直接影响估值区间"}),
-        ("segments", ("biz", "fin", "moat", "anchor"), 3, {"biz": "主营分部", "fin": "见底座分部构成", "moat": "看产品定价权与客户粘性", "anchor": "见主透镜驱动变量"}),
-        ("triggers", ("t", "confirm", "falsify", "action"), 3, {"t": "下期季报经营数据", "confirm": "实际出货/单价达到中性假设区间", "falsify": "实际值跌破保守假设", "action": "按证伪条件调整权重"}),
+        ("traps", ("k", "fact", "meaning"), 3, {"k": "敏感性集中风险", "fact": (f"最敏感变量为{((getattr(recipe, 'driver_tree', None) or {}).get('topSensitivity') or {}).get('label', '核心量价')}" if getattr(recipe, "driver_tree", None) else "核心量价与成本假设"), "meaning": "单一变量偏离10%会明显改变估值中枢"}),
+        ("segments", ("biz", "fin", "moat", "anchor"), 3, {"biz": "主营分部", "fin": "见底座分部构成", "moat": "看产品定价权与客户粘性", "anchor": "按主透镜倍数评估"}),
+        ("triggers", ("t", "confirm", "falsify", "action"), 3, {"t": "下期季报毛利率", "confirm": "单季毛利率不低于本期水平", "falsify": "单季毛利率环比下滑超2个百分点", "action": "下调情景权重"}),
         ("gaps", ("item", "impact", "verify"), 1, {"item": "假设不确定性", "impact": "区间仅作参考", "verify": "跟踪下期公告披露"}),
     ):
         arr = data.get(k)
@@ -867,8 +971,8 @@ def _call_main_writer_llm(engine, sys_prompt: str, user_prompt: str) -> dict:
             w_llm = _MAIN_WRITER_LLM_CACHE.get(key)
             if w_llm is None:
                 from .llm_client import LLMClient
-                wcfg = _dc.replace(llm_cfg, reasoning_effort="low", max_tokens=8192,
-                                   timeout=min(180, int(getattr(llm_cfg, "timeout", 180) or 180)))
+                wcfg = _dc.replace(llm_cfg, reasoning_effort="low", max_tokens=4096,
+                                   timeout=min(90, int(getattr(llm_cfg, "timeout", 90) or 90)))
                 w_llm = LLMClient(wcfg)
                 _MAIN_WRITER_LLM_CACHE[key] = w_llm
             target_llm = w_llm
@@ -877,7 +981,7 @@ def _call_main_writer_llm(engine, sys_prompt: str, user_prompt: str) -> dict:
     if target_llm is not None:
         try:
             return target_llm.chat_json(sys_prompt, user_prompt, temperature=0.2,
-                                        reasoning_effort="low", max_tokens=8192)
+                                        reasoning_effort="low", max_tokens=4096)
         except TypeError:
             pass
     fallback_llm = getattr(engine, "llm", None)
