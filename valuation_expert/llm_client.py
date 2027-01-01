@@ -579,7 +579,8 @@ def _repair_truncated_json_obj(raw: str):
         cand = frag + tail
         try:
             obj = json.loads(cand)
-            if isinstance(obj, dict) and obj.get("business_units"):
+            # 解构器蓝图含 business_units；主文定性 JSON 含 traps/segments/marketPricing/weighing 等字段，同样允许截断修复
+            if isinstance(obj, dict) and (obj.get("business_units") or obj.get("traps") or obj.get("segments") or obj.get("marketPricing") or obj.get("weighing")):
                 return obj
         except Exception:
             continue

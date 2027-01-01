@@ -83,34 +83,37 @@ def main():
     if args.deep:
         targets = [c.strip().zfill(6) for c in args.deep.split(",") if c.strip()]
     elif args.top_n > 0:
-        # 从扫描索引挑 reliable 标的并按机会得分排序
-        idx_f = out_dir / "data" / "scan-index.js"
-        cand = []
-        if idx_f.exists():
-            txt = idx_f.read_text(encoding="utf-8")
-            m = re.search(r"=\s*(\{.*\})", txt, re.S)
-            if m:
-                try:
-                    items = (json.loads(m.group(1)) or {}).get("items") or []
-                    for it in items:
-                        if isinstance(it, dict) and (it.get("valuationStatus") == "reliable" or it.get("actionableBuy")):
-                            cand.append(str(it.get("code") or "").zfill(6))
-                except Exception:
-                    pass
-        if not cand:
-            # 直接扫本地 data/*.js
-            for fp in (out_dir / "data").glob("[0-9]" * 6 + ".js"):
-                c0 = fp.stem
-                obj, _ = _read_local_or_live(out_dir, c0, False)
-                if obj and obj.get("valuationStatus") == "reliable" and obj.get("actionableBuy"):
-                    cand.append(c0)
-        scored = []
-        for c0 in dict.fromkeys(cand):
+        # B2 选股优先级：
+        # 第一梯队（必审）：全部处于可执行击球区的标的 + 带 needsRedTeam==True 的标的；
+        # 第二梯队：接近击球区（0.85 <= buyZone/price < 1.0）的高分可靠标的，按 oppScore 补齐至 N。
+        tier1, tier2 = [], []
+        _seen_codes = set()
+        data_dir = out_dir / "data"
+        files = sorted(data_dir.glob("[0-9]" * 6 + ".js")) if data_dir.exists() else []
+        for fp in files:
+            c0 = fp.stem
             obj, _ = _read_local_or_live(out_dir, c0, args.data_from_live)
-            if obj and obj.get("valuationStatus") == "reliable" and obj.get("actionableBuy"):
-                scored.append((score_candidate_opp(obj)["oppScore"], c0))
-        scored.sort(key=lambda x: -x[0])
-        targets = [c0 for _, c0 in scored[:max(1, args.top_n)]]
+            if not obj or c0 in _seen_codes:
+                continue
+            _seen_codes.add(c0)
+            lv = obj.get("levels") or {}
+            snap = obj.get("snapshot") or {}
+            price = snap.get("price") if isinstance(snap.get("price"), (int, float)) and snap.get("price") > 0 else None
+            buy = lv.get("buyZone") if isinstance(lv.get("buyZone"), (int, float)) and lv.get("buyZone") > 0 else None
+            st = str(obj.get("valuationStatus") or "")
+            act = bool(obj.get("actionableBuy"))
+            in_zone = bool(st == "reliable" and act and buy and price and price <= buy)
+            needs_rt = bool(obj.get("needsRedTeam"))
+            near = bool(st == "reliable" and act and buy and price and (0.85 <= buy / price < 1.0))
+            sc_v = score_candidate_opp(obj)["oppScore"]
+            if in_zone or needs_rt:
+                tier1.append((0 if in_zone else 1, -float(sc_v), c0))
+            elif near:
+                tier2.append((-float(sc_v), c0))
+        tier1.sort()
+        tier2.sort()
+        ordered = [c0 for _, _, c0 in tier1] + [c0 for _, c0 in tier2 if c0 not in {x[2] for x in tier1}]
+        targets = ordered[:max(1, args.top_n)]
 
     if not targets:
         logger.info("Layer 2 无需处理的候选标的，退出。")
@@ -123,7 +126,8 @@ def main():
             skipped += 1
             continue
         # 默认只对 reliable 标的跑证伪；--deep 单股显式指定时也跑
-        if not args.deep and (obj.get("valuationStatus") != "reliable" or not obj.get("actionableBuy")):
+        _needs_rt = bool(obj.get("needsRedTeam"))
+        if not args.deep and not _needs_rt and (obj.get("valuationStatus") != "reliable" or not obj.get("actionableBuy")):
             skipped += 1
             continue
         # 若该标的已做过红队且财报指纹未变则跳过（避免重复烧调用）

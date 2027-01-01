@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses as dc
 import json
 import logging
+import re
 import time
 from typing import Optional
 
@@ -53,28 +54,74 @@ def run_red_team_on_report(cfg, raw_data: dict, report: dict) -> dict:
         rcfg = cfg.llm
     llm = LLMClient(rcfg)
 
-    # 构造精简底座事实摘要（防幻觉的锚）
+    # 构造红队弹药（B2：模型底牌 + 完整排雷底座 + 同业锚，防止红队看不到最大靶子）
     fin = raw_data.get("finance") or {}
     ttm = fin.get("ttm") or {}
     b0 = (fin.get("balance") or [{}])[0] if fin.get("balance") else {}
     qs = fin.get("quarterly") or []
+    fx = report.get("forensics") or {}
+    dt_obj = report.get("driverTree") or {}
+    dt_pe = dt_obj.get("pe") or {}
+    lv = report.get("levels") or {}
+    sc = report.get("scenarios") or {}
+
+    unit_bits, var_bits = [], []
+    for u in (dt_obj.get("businessUnits") or []):
+        if isinstance(u, dict):
+            up = u.get("pe") or {}
+            unit_bits.append(f"{u.get('name')}[{u.get('topology')}/{u.get('pricingPower')}] PE={up.get('low')}/{up.get('base')}/{up.get('high')}")
+    for v in (dt_obj.get("variables") or [])[:12]:
+        if isinstance(v, dict):
+            var_bits.append(f"{v.get('label')}({v.get('unit')}) {v.get('low')}/{v.get('base')}/{v.get('high')}({v.get('sourceType')})")
+    red_bits = []
+    for r in (fx.get("redFlags") or []):
+        if isinstance(r, dict):
+            red_bits.append(f"{r.get('code')}({r.get('severity')}):{r.get('note')}")
+    peers_obj = report.get("peers") or {}
+    peer_med = {}
+    if raw_data.get("peer_data"):
+        try:
+            from .data_profile import compute_peer_medians
+            peer_med = compute_peer_medians(raw_data.get("peer_data") or [], exclude_name=str(raw_data.get("name") or ""))
+        except Exception:
+            peer_med = {}
+    peer_pe_med = peer_med.get("pe")
+    peer_pb_med = peer_med.get("pb")
+    if peer_pe_med is None:
+        _pes = [x for x in (peers_obj.get("pe") or [])[1:] if isinstance(x, (int, float)) and x > 0]
+        if _pes:
+            _pes.sort()
+            peer_pe_med = round(_pes[len(_pes) // 2], 2)
+    if peer_pb_med is None:
+        _pbs = [x for x in (peers_obj.get("pb") or [])[1:] if isinstance(x, (int, float)) and x > 0]
+        if _pbs:
+            _pbs.sort()
+            peer_pb_med = round(_pbs[len(_pbs) // 2], 2)
+    peer_names = "、".join(str(x) for x in (peers_obj.get("names") or [])[:6])
+    roic_v = fx.get("roic") if fx.get("roic") is not None else fx.get("roicTTM")
     facts_lines = [
         f"公司：{raw_data.get('name')}，现价 {(raw_data.get('quote') or {}).get('price')} 元，总市值 {(raw_data.get('quote') or {}).get('market_cap')} 亿。",
         f"TTM：营收 {ttm.get('revenue')} 亿，归母净利 {ttm.get('net_profit')} 亿，OCF {ttm.get('ocf')} 亿。",
-        f"资产负债：货币资金 {b0.get('monetary_funds')} 亿，短期借款 {b0.get('short_loan')} 亿，长期借款 {b0.get('long_loan')} 亿，存货 {b0.get('inventory') or b0.get('inventories')} 亿，应收 {b0.get('accounts_rece')} 亿。",
+        f"资产负债：货币资金 {b0.get('monetary_funds')} 亿，短期借款 {b0.get('short_loan')} 亿，长期借款 {b0.get('long_loan')} 亿，合同负债 {b0.get('contract_liab')} 亿，存货 {b0.get('inventory') or b0.get('inventories')} 亿，应收 {b0.get('accounts_rece')} 亿。",
         "近 4 个真实单季（季度/营收/归母净利/扣非同比%/毛利率%）：" + "；".join(
             f"{q.get('quarter')}:{q.get('revenue')}/{q.get('net_profit')}/{q.get('deduct_yoy_q')}/{q.get('gross_margin')}" for q in qs[:4]),
         "分部收入/毛利率：" + "；".join(f"{s.get('item')}({s.get('revenue')}亿,毛利{s.get('gross_margin')}%)" for s in (raw_data.get("segments") or [])[:5] if isinstance(s, dict)),
+        "模型主透镜 PE 三档：" + f"{dt_pe.get('low')}/{dt_pe.get('base')}/{dt_pe.get('high')}；安全折扣 safetyDiscount={lv.get('safetyDiscount')}",
+        "业务单元与各自 PE：" + " | ".join(unit_bits[:6]),
+        "核心变量三档假设（low/base/high）：" + "；".join(var_bits[:12]),
+        f"排雷底座：ROIC {roic_v if roic_v is not None else '—'}%，净有息负债 {fx.get('netIbDebt') if fx.get('netIbDebt') is not None else '—'} 亿，近3年累计FCF {fx.get('fcf3ySum') if fx.get('fcf3ySum') is not None else '—'} 亿，FCF/净利 {fx.get('fcfConversion') if fx.get('fcfConversion') is not None else '—'}，高债红旗 {fx.get('debtRiskFlag')}",
+        f"同业比价锚：可比 {peer_names}；有效同业 PE 中位 {peer_pe_med if peer_pe_med is not None else '—'} 倍、PB 中位 {peer_pb_med if peer_pb_med is not None else '—'} 倍。",
+        "已触发财务红旗明细：" + ("；".join(red_bits[:8]) if red_bits else "无"),
     ]
     traps_txt = "；".join(f"{t.get('k')}:{t.get('fact')}" for t in (report.get("traps") or [])[:4] if isinstance(t, dict))
-    lv = report.get("levels") or {}
-    sc = report.get("scenarios") or {}
     user_p = (
         "【待挑刺的可执行买点估值摘要】\n"
-        f"- 三档市值：保守 {sc.get('bearCap')} / 中性 {sc.get('baseCap')} / 乐观 {sc.get('bullCap')} 亿元；买点 buyZone={lv.get('buyZone')} 元，合理区间 {lv.get('fairLow')}–{lv.get('fairHigh')} 元。\n"
+        f"- 三档市值：保守 {sc.get('bearCap')} / 中性 {sc.get('baseCap')} / 乐观 {sc.get('bullCap')} 亿元；买点 buyZone={lv.get('buyZone')} 元，合理区间 {lv.get('fairLow')}–{lv.get('fairHigh')} 元；安全折扣 {lv.get('safetyDiscount')}。\n"
+        f"- 模型给的业务单元/个自 PE：{(' | '.join(unit_bits[:6]))[:500]}\n"
+        f"- 模型核心变量三档假设：{('；'.join(var_bits[:10]))[:600]}\n"
         f"- 现价隐含推演摘要：{str(report.get('marketPricing') or '')[:380]}\n"
         f"- 报告自身已提示的排雷点（请找它没抓到或刻意淡化的更硬伤，不要简单重复它的套话）：{traps_txt[:300]}\n\n"
-        "【财报底座权威数据（只能引用这里出现的数字，防止幻觉）】\n" + "\n".join(facts_lines) + "\n\n" + RED_TEAM_CONTRACT
+        "【模型算术底牌与财报底座权威数据（只能引用这里出现的数字，防止幻觉）】\n" + "\n".join(facts_lines) + "\n\n" + RED_TEAM_CONTRACT
     )
     obj = None
     for attempt in range(2):
@@ -91,20 +138,44 @@ def run_red_team_on_report(cfg, raw_data: dict, report: dict) -> dict:
 
     from .text_sanitize import enforce_banned_clean
     obj = enforce_banned_clean(obj)
-    # Python 事实交叉核验：若空头给出的 fatalThesisFlaw=True 或 pass=False，检查其引用的数字是否在底座事实里存在（至少一个关键数字可溯源）
-    fact_blob = "\n".join(facts_lines) + str(ttm) + str(b0)
-    base_numbers_ok = True
+    # B2：Python 数字溯源核验——只有至少 1 条硬伤引用的数字在底座事实中能溯源（verifiedAgainstBase=True）才允许降级
+    fact_blob = "\n".join(facts_lines) + " " + str(ttm) + " " + str(b0) + " " + str(fx) + " " + str(peer_med)
+    base_nums: list[float] = []
+    for _m in re.findall(r"-?\d+(?:\.\d+)?", fact_blob):
+        try:
+            base_nums.append(float(_m))
+        except Exception:
+            pass
+
+    def _num_in_base(x: float) -> bool:
+        ax = abs(float(x))
+        for b in base_nums:
+            ab = abs(float(b))
+            if ab <= 0:
+                continue
+            if abs(ax - ab) <= max(0.08, ab * 0.03):
+                return True
+        return False
+
+    verified_count = 0
     for f0 in (obj.get("topFlaws") or []):
         if isinstance(f0, dict) and f0.get("fact"):
-            import re
-            nums_in_flaw = re.findall(r"\d+(?:\.\d+)?", str(f0["fact"]))
-            # 过滤掉百分比、年份、序号
-            sig_nums = [n for n in nums_in_flaw if not (1900 <= float(n) <= 2099 and "." not in n)]
-            # 引文只要包含至少一个非纯数字序号数字即可（宽泛核验防完全幻觉）
-            if not sig_nums:
-                f0["verifiedAgainstBase"] = False
-            else:
-                f0["verifiedAgainstBase"] = True
+            _sig = []
+            for _x in re.findall(r"-?\d+(?:\.\d+)?", str(f0["fact"])):
+                try:
+                    _xv = float(_x)
+                except Exception:
+                    continue
+                if "." not in _x and 1900 <= _xv <= 2099:
+                    continue
+                if abs(_xv) < 0.01:
+                    continue
+                _sig.append(_xv)
+            f0["verifiedAgainstBase"] = bool(_sig) and any(_num_in_base(v) for v in _sig)
+            if f0["verifiedAgainstBase"]:
+                verified_count += 1
+        elif isinstance(f0, dict):
+            f0["verifiedAgainstBase"] = False
 
     b_w = obj.get("bearWeight")
     try:
@@ -113,14 +184,17 @@ def run_red_team_on_report(cfg, raw_data: dict, report: dict) -> dict:
         b_w = 40
     b_w = max(0, min(100, b_w))
     fatal_flag = bool(obj.get("fatalThesisFlaw")) and bool(obj.get("pass") is False or obj.get("topFlaws"))
-    # 触发降级的两种情形：实锤致命硬伤 fatalThesisFlaw=True，或空头证据权重占比显著压倒多方（bearWeight/(bearWeight+45) >= 0.55 即 bearWeight>=55 且 pass=False）
-    should_downgrade = bool(obj.get("pass") is False) and (fatal_flag or b_w >= 55)
+    verified_any = verified_count >= 1
+    # 触发降级需同时满足：红队否决 + 空头权重/致命硬伤 + 至少一条硬伤数字能在底座溯源（防空头幻觉误杀好票）
+    should_downgrade = bool(obj.get("pass") is False) and (fatal_flag or b_w >= 55) and verified_any
     return {
         "executed": True, "pass": not should_downgrade, "bearWeight": b_w,
         "fatalThesisFlaw": fatal_flag, "topFlaws": (obj.get("topFlaws") or [])[:4],
         "counterSummary": str(obj.get("counterSummary") or "")[:260],
         "elapsedS": round(time.time() - t0, 1),
         "shouldDowngrade": should_downgrade,
+        "verifiedFlawCount": verified_count,
+        "downgradeBlockedUnverified": bool(obj.get("pass") is False) and (fatal_flag or b_w >= 55) and not verified_any,
     }
 
 

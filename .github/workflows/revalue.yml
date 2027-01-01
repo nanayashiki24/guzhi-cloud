@@ -22,7 +22,7 @@ on:
         description: "分片并行度（单账号网关默认1；网关支持并发时可设3~4提速）"
         default: "1"
       layer2_redteam_top:
-        description: "Layer 2 独立空头红队自动核验候选买点数量（0=关闭；全池可设60）"
+        description: "Layer 2 独立空头红队自动核验候选买点数量（0=关闭；schedule 周更默认自动 60，手动可设）"
         default: "0"
 
 permissions:
@@ -195,7 +195,7 @@ jobs:
 
   layer2_redteam:
     needs: [prepare, revalue]
-    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.revalue.result != 'cancelled' && fromJSON(inputs.layer2_redteam_top || '0') > 0
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.revalue.result != 'cancelled' && (github.event_name == 'schedule' || fromJSON(inputs.layer2_redteam_top || '0') > 0)
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -216,7 +216,9 @@ jobs:
           GUZHI_LLM_FALLBACK_MODELS: ${{ secrets.GUZHI_LLM_FALLBACK_MODELS }}
           GUZHI_SEARCH_SUPPLEMENT: "0"
           TOP_N: ${{ inputs.layer2_redteam_top || '0' }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
+          if [ "$EVENT_NAME" = "schedule" ] && [ "${TOP_N:-0}" = "0" ]; then TOP_N=60; fi
           mkdir -p output/data
           python - <<'PYEOF'
           import pathlib, shutil

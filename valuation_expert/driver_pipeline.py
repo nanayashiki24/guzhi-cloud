@@ -167,24 +167,11 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
     _rt_bundle = _collect_report_tables_local(raw_data)
     raw_data["_report_tables"] = _rt_bundle
 
-    # 2. 预检索参考案例卡：不再传空 hint（空 hint 会让打分全为 0 退化为按 id 字母表选案例！），
-    #    按公司底座粗先验（亏损/高负债/高分红现金牛/成长制造）给案例池初筛，再拼 4 张跨范式代表卡供解构选型参考。
-    from .case_library import load_cases as _load_all_cases
-    _all_c = _load_all_cases()
-    _by_id_c = {c.id: c for c in _all_c}
-    _div_y0 = float(getattr(profile, "derived", {}).get("dividend_yield") or 0) if profile is not None else 0.0
-    _is_cyc0 = any(k in str((raw_data.get("profile") or {}).get("industry") or "") for k in ("养殖", "畜牧", "有色", "煤炭", "钢铁", "化工", "航运", "石油", "采矿", "农"))
-    _is_high_div0 = (_div_y0 >= 2.5 and (forensics.get("ttmNetProfit") or 0) > 0)
-    if (forensics.get("ttmNetProfit") or 0) <= 0 and (forensics.get("parentEquity") or 0) > 0 and bool(forensics.get("debtRiskFlag")):
-        _pick_ids = ["vanke_2024", "shuangxing_2024", "muyuan_2023", "sensetime_2024"]
-    elif _is_cyc0:
-        _pick_ids = ["muyuan_2023", "tianqi_2022", "xinwufeng_2023", "yili_2023"]
-    elif _is_high_div0:
-        _pick_ids = ["yili_2023", "muyuan_2023", "luxshare_2021", "gree"]
-    else:
-        _pick_ids = ["luxshare_2021", "litong_2026", "muyuan_2023", "yili_2023"]
-    _picked_init = [_by_id_c[i] for i in _pick_ids if i in _by_id_c]
+    # 2. B1 解构前置“客观财务画像 → 同构原案例对标”（0 LLM，含 supplementary_cases）
+    from .case_retriever import retrieve_cases_pre_deconstruct, format_case_cards
+    _picked_init = retrieve_cases_pre_deconstruct(raw_data, forensics, top_k=3, profile=profile)
     init_cards = format_case_cards(_picked_init, max_chars=1400)
+    logger.info(f"[{code}] 解构前置同构原案例: {[c.id for c in _picked_init]}")
 
     # 3. LLM 主营解构（使用独立低推理强度 client；共享限流组）
     import dataclasses as _dc
@@ -470,10 +457,40 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
     recipe.primary_lens.caps = recipe.scenario_caps
     recipe.primary_lens.status = recipe.status
 
-    # 7. 跨期假设对照
-    cur_vars_for_prev = {v["id"]: v for u in (resolved_bp.get("business_units") or []) for v in (u.get("variables") or [])}
+    # 7. 跨期假设对照（B3：语义复合键 + 跨财报季实绩对账）
+    cur_vars_for_prev = {}
+    for _u_cv in (resolved_bp.get("business_units") or []):
+        _un_cv = str(_u_cv.get("name") or "")[:8]
+        for _v_cv in (_u_cv.get("variables") or []):
+            _vv_cv = dict(_v_cv)
+            _vv_cv["_unit_name"] = _un_cv
+            cur_vars_for_prev[_v_cv["id"]] = _vv_cv
     shares = _f(forensics.get("shares")) or _f(raw_data.get("quote", {}).get("total_shares")) or 1.0
     cur_mid_est = round(recipe.scenario_caps["baseCap"] / shares, 2) if recipe.scenario_caps else None
+    # 前瞻基准归母净利（B3：用于下一财报期实绩对账）
+    try:
+        _base_det_cv = ((eval_out.get("scenario_details") or {}).get("base") or {})
+        assumed_np_fwd = _f(_base_det_cv.get("parent_profit"))
+        if assumed_np_fwd is None or assumed_np_fwd <= 0:
+            assumed_np_fwd = _f(_base_det_cv.get("core_profit"))
+        if assumed_np_fwd is None or assumed_np_fwd <= 0:
+            # 类债/直接市值模式的 scenario parent_profit 可能为 0：用正常化利润/可持续利润/当前 TTM 作为跨季实绩对账基准
+            assumed_np_fwd = (_f(forensics.get("normalProfitRef")) or _f(forensics.get("sustainableProfit"))
+                              or _f(forensics.get("ttmNetProfit")))
+    except Exception:
+        assumed_np_fwd = None
+    _fin_period = ""
+    try:
+        _inc_rows_cv = ((raw_data.get("finance") or {}).get("income") or [])
+        if _inc_rows_cv and isinstance(_inc_rows_cv[0], dict):
+            _fin_period = str(_inc_rows_cv[0].get("period") or "")
+        if not _fin_period:
+            _fin_period = str(((raw_data.get("finance") or {}).get("ttm") or {}).get("period") or "")
+    except Exception:
+        _fin_period = ""
+    _latest_qtr_gm = _f(forensics.get("latestQuarterGrossMargin"))
+    _latest_qtr_ded = _f(forensics.get("latestQuarterDeductYoy"))
+    _pp_cur = str(resolved_bp.get("pricing_power") or ((resolved_bp.get("business_units") or [{}])[0] or {}).get("pricing_power") or "")
     # 7b. 业务性质变动护栏：重组公告 / F9 分部占比剧变 / 跨期分部结构迁移 / 核心假设证伪 → 强制降级为 reference_only
     _biz_reasons = []
     for _bf in (forensics.get("businessChangeFlags") or []):
@@ -486,7 +503,11 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
         _u_sig_cur = sorted((str(u.get("name") or "")[:6], str(u.get("topology") or "")) for u in (resolved_bp.get("business_units") or []))
         thesis_review = record_and_review(out_dir, code, cur_vars_for_prev, cur_mid_est, recipe.status,
                                           cur_val_mode=resolved_bp.get("valuation_mode"),
-                                          cur_topology_sig=_u_sig_cur, cur_unit_names=_u_names_cur)
+                                          cur_topology_sig=_u_sig_cur, cur_unit_names=_u_names_cur,
+                                          fin_period=_fin_period, assumed_forward_np=assumed_np_fwd,
+                                          ttm_np=_f(forensics.get("ttmNetProfit")),
+                                          latest_qtr_deduct_yoy=_latest_qtr_ded, pricing_power=_pp_cur,
+                                          latest_qtr_gm=_latest_qtr_gm)
     except Exception as e:  # noqa: BLE001
         logger.debug(f"[{code}] thesis_review 失败: {type(e).__name__}")
     if thesis_review and thesis_review.get("verdict") in ("falsified", "structure_shifted"):
@@ -570,6 +591,7 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
         # 单调链确定性修正
         _fix_driver_levels(candidate)
         _enrich_six_sections(candidate, raw_data, forensics, recipe, audit, eval_out, resolved_bp, thesis_review)
+        _post_prose_consistency_gate(candidate, raw_data, forensics, recipe, resolved_bp)
         # 写 valuationRecipe 快照
         candidate["valuationRecipe"] = recipe.summary()
         candidate["actionableBuy"] = bool(recipe.actionable_buy)
@@ -603,6 +625,7 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
                 except Exception:
                     pass
                 _enrich_six_sections(cand_fix, raw_data, forensics, recipe, audit, eval_out, resolved_bp, thesis_review)
+                _post_prose_consistency_gate(cand_fix, raw_data, forensics, recipe, resolved_bp)
                 cand_fix["valuationRecipe"] = recipe.summary()
                 res2 = validator.validate_json(cand_fix, code, raw_data=raw_data, recipe=recipe, profile=profile)
                 if res2.ok:
@@ -643,6 +666,14 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
     valuation_data["oddsProfile"] = sanitize_tree(recipe.odds_profile)
     if recipe.driver_tree:
         valuation_data["driverTree"] = sanitize_tree(recipe.driver_tree)
+        try:
+            if isinstance(valuation_data["driverTree"], dict):
+                valuation_data["driverTree"]["finPeriod"] = _fin_period
+                valuation_data["driverTree"]["assumedForwardNp"] = round(float(assumed_np_fwd), 2) if isinstance(assumed_np_fwd, (int, float)) else None
+                valuation_data["driverTree"]["ttmNetProfit"] = round(float(forensics.get("ttmNetProfit")), 2) if isinstance(forensics.get("ttmNetProfit"), (int, float)) else None
+                valuation_data["driverTree"]["latestQtrGm"] = round(float(_latest_qtr_gm), 2) if isinstance(_latest_qtr_gm, (int, float)) else None
+        except Exception:
+            pass
     if thesis_review:
         valuation_data["thesisReview"] = sanitize_tree(thesis_review)
     # evidenceUsed：动态证据映射列表（清洗后的引文与来源说明，不含 URL）
@@ -1113,6 +1144,17 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
     if thesis_review:
         data["thesisReview"] = thesis_review
         data["thesisReview"]["llmSummary"] = sanitize_public_text(str(data.get("thesisSummary") or ""), 160)
+        _fpc = thesis_review.get("finPeriodCheck") if isinstance(thesis_review, dict) else None
+        if isinstance(_fpc, dict):
+            _tri = data.get("triggers") if isinstance(data.get("triggers"), list) else []
+            _row_f = {
+                "t": "【跨季实绩复盘】",
+                "confirm": f"新财报({_fpc.get('curFinPeriod')})TTM归母{_fpc.get('actualTtmNp')}亿较上期基准{_fpc.get('prevAssumedNp')}亿恶化{abs(_fpc.get('worsenPct') or 0):.1f}%，单季扣非{_fpc.get('latestQtrDeductYoy')}%",
+                "falsify": "实绩已低于上期稳态假设20%且单季扣非<-15%，本期封顶reference_only",
+                "action": "暂停可执行买点，观察一季企稳信号后再恢复评级",
+            }
+            _tri = [_row_f] + [x for x in _tri if isinstance(x, dict) and x.get("t") != "【跨季实绩复盘】"]
+            data["triggers"] = _tri[:8]
     data.pop("thesisSummary", None)
     data["playbook"] = recipe.playbook_id
     data["downsideFloor"] = recipe.downside_floor or (forensics.get("downsideFloor") or {})
@@ -1209,8 +1251,8 @@ def _call_main_writer_llm(engine, sys_prompt: str, user_prompt: str) -> dict:
             w_llm = _MAIN_WRITER_LLM_CACHE.get(key)
             if w_llm is None:
                 from .llm_client import LLMClient
-                wcfg = _dc.replace(llm_cfg, reasoning_effort="medium", max_tokens=6500,
-                                   timeout=min(180, int(getattr(llm_cfg, "timeout", 180) or 180)))
+                wcfg = _dc.replace(llm_cfg, reasoning_effort="medium", max_tokens=8000,
+                                   timeout=min(200, int(getattr(llm_cfg, "timeout", 200) or 200)))
                 w_llm = LLMClient(wcfg)
                 _MAIN_WRITER_LLM_CACHE[key] = w_llm
             target_llm = w_llm
@@ -1219,9 +1261,15 @@ def _call_main_writer_llm(engine, sys_prompt: str, user_prompt: str) -> dict:
     if target_llm is not None:
         try:
             return target_llm.chat_json(sys_prompt, user_prompt, temperature=0.3,
-                                        reasoning_effort="medium", max_tokens=6500)
+                                        reasoning_effort="medium", max_tokens=8000)
         except TypeError:
             pass
+        except Exception as _we:
+            # 主文 JSON 截断/解析失败时仅重试一次（提高 max_tokens 到 9000），其余异常原样抛出
+            if "无法从 LLM 响应中解析 JSON" in str(_we):
+                return target_llm.chat_json(sys_prompt, user_prompt + chr(10) + "[上次输出 JSON 被截断，请确保输出完整合法 JSON，可略压缩 bullBearBalance 条目字数]",
+                                            temperature=0.3, reasoning_effort="medium", max_tokens=9000)
+            raise
     fallback_llm = getattr(engine, "llm", None)
     if fallback_llm is not None:
         return fallback_llm.chat_json(sys_prompt, user_prompt)
@@ -1669,8 +1717,10 @@ def _enrich_six_sections(data: dict, raw_data: dict, forensics: dict, recipe, au
                     (f"当前参考买价约 {lv0_bz(data)} 元（保守情景下沿 {fl} 元 × 折扣 {sd}），因核心输入含估算假设而非纯财报事实，标注为参考买价需跟踪验证。" if recipe.status == "reference_only"
                      else "信息不足，仅列示资产参考与现价占位，不构成目标价。"))
         sc_llm = str(data.get("scenariosNote") or "").strip()
-        note_full = (sc_llm + " " if sc_llm else "") + sens_txt + " " + disc_txt
-        data["scenarios"]["note"] = sanitize_public_text(note_full, 420)
+        analog_note = str((bp or {}).get("analog_case_note") or "").strip()
+        analog_txt = (f"同构原案例参考：{analog_note[:90]}。" if analog_note else "")
+        note_full = (sc_llm + " " if sc_llm else "") + sens_txt + " " + disc_txt + (" " + analog_txt if analog_txt else "")
+        data["scenarios"]["note"] = sanitize_public_text(note_full, 520)
     else:
         fl0 = (forensics.get("downsideFloor") or {})
         data["scenarios"]["cross"] = [{
@@ -1902,17 +1952,134 @@ def mkt_cap_now(data: dict, raw_data: dict) -> float:
 def lv0_bz(data: dict):
     return (data.get("levels") or {}).get("buyZone") or "—"
 
+def _post_prose_consistency_gate(data: dict, raw_data: dict, forensics: dict, recipe, bp: dict) -> None:
+    """B2 文案后一致性门（0 LLM）：
+    1) 多空称重空方>=55% 且声称现价已入可执行击球区 → 降为 reference_only，取消可执行买点；
+    2) 同业横截面比价离群（ROE/增速弱于同业、隐含 PE 却显著高于同业中位）→ gaps 首条警示 + needsRedTeam=True；
+    3) 大盘股巨幅折价（buyZone >= price*1.15）→ needsRedTeam=True（必须过红队）。
+    """
+    try:
+        lv = data.get("levels") if isinstance(data.get("levels"), dict) else {}
+        snap = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
+        price = _f(snap.get("price"))
+        buy = _f(lv.get("buyZone"))
+        st = str(data.get("valuationStatus") or "")
+        act = bool(data.get("actionableBuy"))
+        # ---- 规则 1：多空称重与可执行买点矛盾 ----
+        bb = data.get("bullBearBalance") if isinstance(data.get("bullBearBalance"), dict) else {}
+        bear_s = _f(bb.get("bearScore"))
+        bull_s = _f(bb.get("bullScore"))
+        if bear_s is None:
+            _ba = bb.get("bullArgs") or []
+            _sa = bb.get("bearArgs") or []
+            _bs = sum(_f(x.get("weight")) or 0 for x in _ba if isinstance(x, dict))
+            _ss = sum(_f(x.get("weight")) or 0 for x in _sa if isinstance(x, dict))
+            if _bs + _ss > 0:
+                bear_s = round(_ss / (_bs + _ss) * 100, 1)
+                bull_s = round(_bs / (_bs + _ss) * 100, 1)
+        if (bear_s is not None and bear_s >= 55.0 and st == "reliable" and act
+                and buy is not None and price is not None and price <= buy):
+            reason = "多空称重显示空头风险权重占优（空方≥55%），取消机械可执行买点，保留参考买价待空头因素消退"
+            data["valuationStatus"] = "reference_only"
+            data["actionableBuy"] = False
+            lv["actionable"] = False
+            lv["buyZoneType"] = "reference"
+            lv["note"] = "多空称重空方占优降级：保留参考买价（非高确定性买点）"
+            data["levels"] = lv
+            bl = data.get("buyLine") if isinstance(data.get("buyLine"), dict) else {}
+            bl["actionable"] = False
+            bl["text"] = f"参考买价 ≤ {buy} 元（非高确定性买点）"
+            data["buyLine"] = bl
+            recipe.status = "reference_only"
+            recipe.actionable_buy = False
+            if getattr(recipe, "scenario_caps", None):
+                recipe.scenario_caps["actionable_buy"] = False
+            if getattr(recipe, "primary_lens", None):
+                recipe.primary_lens.status = "reference_only"
+            vr = data.get("valuationStatusReasons")
+            if not isinstance(vr, list):
+                vr = []
+            vr.insert(0, reason)
+            data["valuationStatusReasons"] = vr[:8]
+            gaps = data.get("gaps") if isinstance(data.get("gaps"), list) else []
+            gaps.insert(0, {"item": "多空称重一致门拦截", "impact": "空方权重≥55%与可执行买点矛盾，已降为参考区间",
+                            "verify": "等待空头因素消退或下期财报验证再恢复评级"})
+            data["gaps"] = gaps[:8]
+            try:
+                if isinstance(getattr(recipe, "gaps", None), list):
+                    recipe.gaps.append(reason)
+            except Exception:
+                pass
+            # 更新多空裁决提示
+            if bull_s is not None:
+                data["bullBearBalance"] = dict(bb, bullScore=bull_s, bearScore=bear_s,
+                                               verdict="空头风险证据权重占优（B2 一致门已降级为参考区间）")
+
+        # ---- 规则 2：同业横截面比价离群 ----
+        peer_data = raw_data.get("peer_data") or []
+        peer_pe = peer_roe_med = None
+        if peer_data:
+            try:
+                from .data_profile import compute_peer_medians
+                pm = compute_peer_medians(peer_data, exclude_name=str(data.get("name") or ""))
+                peer_pe = _f(pm.get("pe"))
+                _roes = []
+                for _pd in peer_data:
+                    if not isinstance(_pd, dict):
+                        continue
+                    _fpd = _pd.get("financial") if isinstance(_pd.get("financial"), dict) else {}
+                    _r = _f(_fpd.get("roe"))
+                    if _r is not None:
+                        _roes.append(_r)
+                if _roes:
+                    _roes.sort()
+                    _n = len(_roes)
+                    peer_roe_med = _roes[_n // 2] if _n % 2 else (_roes[_n // 2 - 1] + _roes[_n // 2]) / 2.0
+            except Exception:
+                pass
+        ttm_np = _f(forensics.get("ttmNetProfit"))
+        eq = _f(forensics.get("parentEquity"))
+        own_roe = (ttm_np / eq * 100.0) if (ttm_np is not None and eq and eq > 0) else None
+        rev_yoy = _f(forensics.get("latestQuarterRevenueYoy"))
+        caps = getattr(recipe, "scenario_caps", None) or {}
+        base_cap = _f(caps.get("baseCap"))
+        _np_pool = [x for x in (ttm_np, _f(forensics.get("sustainableProfit"))) if x is not None and x > 0]
+        denom = max(_np_pool) if _np_pool else None
+        implied_pe = (base_cap / max(denom, 0.01)) if (base_cap and denom) else None
+        if (peer_pe and peer_roe_med is not None and own_roe is not None and rev_yoy is not None
+                and own_roe < peer_roe_med * 0.85 and rev_yoy < 0
+                and implied_pe is not None and implied_pe > peer_pe * 1.35 and implied_pe > 15.0):
+            warn = (f"横截面比价警示：公司 ROE {own_roe:.1f}% 低于同业中位 {peer_roe_med:.1f}% 的85%，营收同比 {rev_yoy:.1f}% 为负，"
+                    f"模型隐含中性 PE {implied_pe:.1f}x 高于同业中位 {peer_pe:.1f}x 的1.35倍，需空头红队重点复核倍数合理性")
+            gaps = data.get("gaps") if isinstance(data.get("gaps"), list) else []
+            gaps.insert(0, {"item": "横截面比价离群警示", "impact": warn[:110], "verify": "红队复核同业比价、盈利质量与 PE 假设"})
+            data["gaps"] = gaps[:8]
+            data["needsRedTeam"] = True
+            try:
+                if isinstance(getattr(recipe, "gaps", None), list):
+                    recipe.gaps.append(warn)
+            except Exception:
+                pass
+
+        # ---- 规则 3：大盘股巨幅折价必审 ----
+        st_after = str(data.get("valuationStatus") or "")
+        if st_after == "reliable" and buy is not None and price is not None and buy >= price * 1.15:
+            data["needsRedTeam"] = True
+    except Exception:
+        return
+
+
 
 
 _REDFLAG_LABELS = {
-    "FCF_NEG_DEBT_UP": "排雷：自由现金流为负且负债上升",
+    "FCF_NEG_DEBT_UP": "排雷：现金流为负且举债",
     "WC_HEAVY_CASH_WEAK": "排雷：应收存货占压现金",
-    "GM_Q_JUMP": "排雷：单季毛利率异常跳变",
+    "GM_Q_JUMP": "排雷：单季毛利异常跳变",
     "ROE_LEVERAGE_DRIVEN": "排雷：高ROE靠杠杆放大",
     "INVEST_INCOME_HIGH": "排雷：投资收益占比偏高",
-    "MINORITY_LEAK": "排雷：少数股东权益漏损",
-    "GOODWILL_HIGH": "排雷：商誉占净资产偏高",
-    "GOV_PLEDGE_REDUCE": "排雷：股东质押/减持公告",
+    "MINORITY_LEAK": "排雷：少数股东损益漏损",
+    "GOODWILL_HIGH": "排雷：商誉减值敞口偏高",
+    "GOV_PLEDGE_REDUCE": "排雷：质押减持或问询",
 }
 
 

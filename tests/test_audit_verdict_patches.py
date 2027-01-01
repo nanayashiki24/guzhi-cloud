@@ -81,17 +81,17 @@ def _my_fx(**overrides):
 
 
 def test_p1_2_cyclical_trough_discount_hard_gate():
-    # 牧原型（净有息债/归母净资产=0.69，毛利中位 17.5%，3年FCF>0，无高债红旗）→ 0.9
-    r = audit_blueprint(_cyc_bp(), _my_fx())
+    # A3 硬门槛（V3）：非高债红旗、净有息债/归母净资产≤0.6、毛利中位≥15%、近3年FCF>0 → 0.9
+    r = audit_blueprint(_cyc_bp(), _my_fx(netIbDebt=450.0))  # ratio 0.58 ≤0.6
     assert r["safety_discount"] == pytest.approx(0.9)
-    # 高杠杆（>0.70）退回 0.8
-    assert audit_blueprint(_cyc_bp(), _my_fx(netIbDebt=700.0))["safety_discount"] == pytest.approx(0.8)
+    # 高杠杆（>0.6）无高债红旗退回 0.8
+    assert audit_blueprint(_cyc_bp(), _my_fx(netIbDebt=534.89))["safety_discount"] == pytest.approx(0.8)
+    # 高杠杆且有债务红旗退回 0.7
+    assert audit_blueprint(_cyc_bp(), _my_fx(netIbDebt=700.0, debtRiskFlag=True))["safety_discount"] == pytest.approx(0.7)
     # 低毛利中位（<15%）退回 0.8
-    assert audit_blueprint(_cyc_bp(), _my_fx(annualGrossMarginMedian5=10.0))["safety_discount"] == pytest.approx(0.8)
+    assert audit_blueprint(_cyc_bp(), _my_fx(netIbDebt=450.0, annualGrossMarginMedian5=10.0))["safety_discount"] == pytest.approx(0.8)
     # 近3年累计FCF<=0 退回 0.8
-    assert audit_blueprint(_cyc_bp(), _my_fx(fcf3ySum=-10.0))["safety_discount"] == pytest.approx(0.8)
-    # 高债红旗退回 0.8
-    assert audit_blueprint(_cyc_bp(), _my_fx(debtRiskFlag=True))["safety_discount"] == pytest.approx(0.8)
+    assert audit_blueprint(_cyc_bp(), _my_fx(netIbDebt=450.0, fcf3ySum=-10.0))["safety_discount"] == pytest.approx(0.8)
 
 
 def test_p0_2_buy_floor_three_tiers():
@@ -122,14 +122,14 @@ def test_p0_2_insufficient_structure_uses_crisis_floor_not_price():
 def test_p1_3_redflag_labels_are_chinese_not_metric_truncation():
     from valuation_expert.driver_pipeline import _redflag_label
     codes = {
-        "FCF_NEG_DEBT_UP": "排雷：自由现金流为负且负债上升",
+        "FCF_NEG_DEBT_UP": "排雷：现金流为负且举债",
         "WC_HEAVY_CASH_WEAK": "排雷：应收存货占压现金",
-        "GM_Q_JUMP": "排雷：单季毛利率异常跳变",
+        "GM_Q_JUMP": "排雷：单季毛利异常跳变",
         "ROE_LEVERAGE_DRIVEN": "排雷：高ROE靠杠杆放大",
         "INVEST_INCOME_HIGH": "排雷：投资收益占比偏高",
-        "MINORITY_LEAK": "排雷：少数股东权益漏损",
-        "GOODWILL_HIGH": "排雷：商誉占净资产偏高",
-        "GOV_PLEDGE_REDUCE": "排雷：股东质押/减持公告",
+        "MINORITY_LEAK": "排雷：少数股东损益漏损",
+        "GOODWILL_HIGH": "排雷：商誉减值敞口偏高",
+        "GOV_PLEDGE_REDUCE": "排雷：质押减持或问询",
     }
     for code, label in codes.items():
         got = _redflag_label(code, "some_metric_name")

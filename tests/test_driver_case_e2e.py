@@ -328,6 +328,9 @@ def case_spec(cid: str) -> dict:
                 "expect_caps": (None, 150.8, None), "tol": 1.0}
     if cid == "shenghong_2025":
         raw = _base_raw("300476", "胜宏科技", price=80.0, shares=8.6, np_ttm=36.0, rev=100.0, equity=50.0, mcap=688.0)
+        # 胜宏为高增扩产案例（单季扣非高增>40%），底座补上该事实字段以便命中高景气扩产 PE 档
+        raw["finance"]["quarterly"][0]["deduct_yoy_q"] = 55.0
+        raw["finance"]["quarterly"][0]["revenue_yoy_q"] = 35.0
         return _generic_profit_spec(raw, 36.5, {"low": 20, "base": 25, "high": 30}, "reliable", True, pp="differentiated_leader")
     if cid == "cosco_special_2024":
         raw = _base_raw("600428", "中远海特", price=5.94, shares=22.0, np_ttm=18.0, rev=120.0, equity=150.0, mcap=130.7)

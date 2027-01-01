@@ -1117,7 +1117,9 @@ def to_recipe(eval_out: dict, audit: dict, forensics: dict, bp: dict, profile, r
     for u in units:
         for v in (u.get("variables") or []):
             flat_vars.append({
-                "id": v["id"], "unitScope": u["id"], "label": v.get("label", v["id"]),
+                "id": v["id"], "unitScope": u["id"], "unitName": u.get("name") or "",
+                "varRole": v.get("var_role") or "",
+                "label": v.get("label", v["id"]),
                 "unit": v.get("unit", ""),
                 "low": v.get("low"), "base": v.get("base"), "high": v.get("high"),
                 "direction": v.get("direction", "higher_better"),

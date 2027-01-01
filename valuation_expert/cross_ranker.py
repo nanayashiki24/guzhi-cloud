@@ -39,12 +39,13 @@ def score_candidate_opp(obj: dict) -> dict:
 
     score = 0.0
     if status == "reliable" and obj.get("actionableBuy") and buy and buy > 0 and price and price > 0:
-        # 现价距买价的安全距离：现价低于买价越多得分越高；未达买价则按还差多少空间打分
+        # 现价距买价的安全距离：在 +25% 折价处封顶，不无限奖励异常高折价（把区分度留给质量分）
         disc_vs_buy = (buy / price - 1.0) * 100.0  # >0 表示现价已在买点下方
-        score += max(0.0, min(50.0, 25.0 + disc_vs_buy * 1.2))
+        disc_cap = min(disc_vs_buy, 25.0)
+        score += max(0.0, min(35.0, 15.0 + disc_cap * 0.8))
     elif status == "reference_only" and fl and price and price > 0:
         disc_vs_fl = (fl / price - 1.0) * 100.0
-        score += max(0.0, min(25.0, 10.0 + disc_vs_fl * 0.8))
+        score += max(0.0, min(25.0, 10.0 + min(disc_vs_fl, 25.0) * 0.8))
     else:
         score += 5.0
 
@@ -53,11 +54,17 @@ def score_candidate_opp(obj: dict) -> dict:
         up_mid = (mid / price - 1.0) * 100.0
         score += max(0.0, min(25.0, 10.0 + up_mid * 0.5))
 
-    # 质量分：FCF 转化与红旗扣减
+    # 质量分：FCF 转化、ROIC 与红旗扣减
     if fcf_conv is not None and fcf_conv >= 0.8:
         score += 12.0
     elif fcf_conv is not None and fcf_conv < 0.4:
         score -= 8.0
+    roic = _f(fx.get("roic")) if _f(fx.get("roic")) is not None else _f(fx.get("roicTTM"))
+    if roic is not None:
+        if roic >= 12.0:
+            score += 6.0
+        elif roic < 6.0:
+            score -= 4.0
     rf_n = int(_f(fx.get("redFlagCount")) or 0)
     score -= min(12.0, rf_n * 3.0)
     score = round(max(0.0, min(100.0, score)), 2)

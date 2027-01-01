@@ -55,7 +55,8 @@ DECONSTRUCT_SPEC = """## 输出 JSON 结构（字段名严格按此）
   ],
   "pe": {"low": 10, "base": 15, "high": 20},
   "search_queries": ["3到5条高度具体的公开数据检索问题，每条必须含公司简称+具体产品/原料/竞品名称与需要的物理量"],
-  "missing_critical_ids": ["最需要联网查证的变量 id"]
+  "missing_critical_ids": ["最需要联网查证的变量 id"],
+  "analog_case_note": "可选：一句话说明本案商业结构参考了哪张同构原案例、核心差异在哪（≤50字）"
 }
 
 ## 6 种拓扑与变量约定（引擎会自动推导单位换算，单位必须准确写）
@@ -92,7 +93,7 @@ DECONSTRUCT_SPEC = """## 输出 JSON 结构（字段名严格按此）
   * toll_spread_processor：赚固定加工费/通道费/冶炼加工 TC（不给资源涨价的高 PE）；
   * commodity_cyclical：产品价格随大宗周期波动（猪价、锂价、钢材、运价等，周期 PE 10 左右，高景气要回归）；
   * monopoly_brand：强品牌必选消费品（有提价权）；
-  * differentiated_leader：有技术壁垒/自主品牌/差异化的成长制造、医疗器械、食品龙头（常规 PE 18–30，增速>40%扩产可 30–40）；
+  * differentiated_leader：有技术壁垒/自主品牌/差异化的成长制造、医疗器械、食品龙头（稳健成长常规 PE 12–28，增速>40%扩产可 20–40；**成熟存量龙头指引：对于品牌力强但已进入存量成熟期或业绩下滑期的制造/可选消费龙头——如白电、传统汽车、成熟家居建材，营收增速<10%——即使选 differentiated_leader 或 monopoly_brand，初值 pe 也必须按成熟期实事求是给 10~15 倍，严禁机械照搬成长股 20~25 倍！**）；
   * scarce_frontier：供给极度稀缺卡脖子前沿（PE 40–60，只能参考）。
 - 亏损拖累业务（loss_drag，如未并表或并表亏损的新业务）不要给它正利润×高 PE：它的亏损投入额写进 bridge_items（sign=-1，单位亿元）！若是并表子公司，其营收利润已含在合并报表里时不要重复扣减，改在 cross 中提示（bridge_items 只扣尚未并表/额外的新业务投入或参股亏损）。
 - pass_through_trade（低毛利设备经销/贸易通道业务）：可放在 bridge_items 或标注 role，不要给它高 PS/高 PE 放大市值。
@@ -176,7 +177,7 @@ def build_deconstruct_prompt(raw_data: dict, profile, forensics: dict, case_card
         f"{ann_txt}\n\n"
         f"{case_cards_text}\n\n"
         "请基于该公司真实卖什么产品、各分部收入与毛利贡献占比、单季运行率与公告原文，输出 ValuationBlueprint JSON。"
-        "【输出长度硬约束】整个 JSON 序列化后不得超过 2000 字符！"
+        "【输出长度硬约束】整个 JSON 序列化后不得超过 2300 字符！"
         "每个变量只输出 id、var_role、label（≤10字）、unit、low、base、high 和 critical，禁止输出 rationale 和 source_quote 字段；"
         "title ≤22 字；search_queries 只写 3 条、每条 ≤25 字；bridge_items 最多 2 项（无则 []）。"
         "特别注意：variables 里的 low/base/high 要填具体数字（不要填字符串或 null，除非该拓扑明确无 variables），单位必须写标准中文物理/金额/百分号单位。"
@@ -353,6 +354,7 @@ def validate_blueprint(obj: dict) -> dict:
         "pe": pe_out or {"low": 10.0, "base": 15.0, "high": 20.0},
         "search_queries": queries,
         "missing_critical_ids": [str(x) for x in (obj.get("missing_critical_ids") or [])][:10],
+        "analog_case_note": sanitize_public_text(str(obj.get("analog_case_note") or ""), 160),
         "_validation_warnings": errors,
     }
     # 硬错误（结构性损坏）抛错；_validation_warnings 里非致命项保留但若无任何可用单元则抛错

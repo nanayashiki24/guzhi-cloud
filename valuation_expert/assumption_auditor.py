@@ -24,8 +24,8 @@ ECO_PE_HARD = {
     "oem_contract_mfg": (10.0, 15.0, "author_case", "立讯代工案例 10–15PE"),
     "commodity_cyclical": (7.0, 12.0, "author_case", "牧原/天齐正常化 10PE 中枢（7–12 周期带）"),
     "toll_spread_processor": (5.0, 15.0, "author_case", "海特 5–10PE、天齐/周期 10PE、南极下行期 15PE（综合带 5–15）"),
-    "differentiated_leader": (18.0, 30.0, "author_case", "宁德 20PE、赛力斯 25PE 差异化成长带（18–30）"),
-    "monopoly_brand": (12.0, 25.0, "system", "成熟品牌参考硬带 12–25（系统护栏，需与分红÷国债交叉）"),
+    "differentiated_leader": (9.0, 30.0, "system", "差异化成长基础硬带 9–30（仅防极小值算术异常，不替业绩下滑公司抬下限；按生命周期动态封顶）"),
+    "monopoly_brand": (10.0, 25.0, "system", "成熟品牌参考硬带 10–25（系统护栏，需与分红÷国债交叉）"),
     "scarce_frontier": (40.0, 60.0, "author_case", "寒武纪 50PE 稀缺赛道情景（40–60，作者标注靠猜）"),
 }
 
@@ -301,8 +301,10 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
 
     def _audit_one_pe(pp: str, pe_in: dict, label: str) -> dict:
         abs_min, abs_max, origin, note = ECO_PE_HARD.get(pp, ECO_PE_HARD["differentiated_leader"])
+        rule_code = "ECO_PE_DETAIL"
+        base_in = _f((pe_in or {}).get("base"))
         if pp == "differentiated_leader" and fast_growth:
-            # 裁定 3：借钱买重资产扩产的高增长股不能在景气高点给 40PE——净有息债/归母净资产 >0.5 或触发高债红旗时，PE 硬上沿封顶 26–28PE
+            # 高景气扩产档：保持重债 26x / 轻债 40x 分流规则
             _eq_pp = _f(forensics.get("parentEquity")) or 0.0
             _ibd_pp = _f(forensics.get("netIbDebt")) or 0.0
             _ib_eq_pp = (_ibd_pp / _eq_pp) if _eq_pp > 0 else 0.0
@@ -310,46 +312,66 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
             if _heavy_lev:
                 abs_min, abs_max = 15.0, 26.0
                 origin = "system"
+                rule_code = "HIGH_GROWTH_HEAVY_DEBT_PE_CAP"
                 note = "高负债重资产扩产（净有息债/净资产>0.5 或触发高债红旗）：高增不享受轻资产 40PE，上限压至 26PE（origin=system）"
             else:
                 abs_min, abs_max = 20.0, 40.0
                 origin = "author_case"
+                rule_code = "HIGH_GROWTH_CAPEX_PE"
                 note = "利通/胜宏扩产高增案例 20–40PE（单季扣非增速>40%，且净有息债/净资产≤0.5、无高债红旗）"
-        # 2027-01-01 终审 P0-1：不得用成长生态位 18PE 硬下限托举业绩/回报走弱的成熟公司
-        if pp == "differentiated_leader" and not fast_growth:
-            _npr_pe = _f(forensics.get("normalProfitRef"))
-            _ttm_pe = _f(forensics.get("ttmNetProfit"))
-            _rev_y_pe = _f(forensics.get("latestQuarterRevenueYoy"))
-            _roic_pe = _f(forensics.get("roicTTM"))
+        elif pp in ("differentiated_leader", "monopoly_brand"):
+            _roic_pe = _f(forensics.get("roic")) or _f(forensics.get("roicTTM"))
             if _roic_pe is None:
                 _inc_l = ((raw_data or {}).get("finance") or {}).get("income") or []
                 if _inc_l and isinstance(_inc_l[0], dict):
                     _roic_pe = _f(_inc_l[0].get("roic"))
-            _weak_now = (
-                (deduct_yoy_q is not None and deduct_yoy_q < 0)
-                or (_npr_pe is not None and _npr_pe > 0 and _ttm_pe is not None and _ttm_pe < _npr_pe * 0.95)
-                or (_rev_y_pe is not None and _rev_y_pe < 8.0)
-                or (_roic_pe is not None and _roic_pe < 10.0)
+            _rev_y_pe = _f(forensics.get("latestQuarterRevenueYoy"))
+            _ttm_pe = _f(forensics.get("ttmNetProfit"))
+            _norm_pe = _f(forensics.get("normalProfitRef"))
+            _decline = (
+                (deduct_yoy_q is not None and deduct_yoy_q < -10.0)
+                or (_rev_y_pe is not None and _rev_y_pe < 0 and _norm_pe is not None and _norm_pe > 0
+                    and _ttm_pe is not None and _ttm_pe < _norm_pe * 0.95)
             )
-            if _weak_now:
-                abs_min, abs_max = 10.0, 16.0
+            if _decline:
+                # 业绩衰退档：只封上限，绝不抬下限；ROIC<8 再压至 14x
+                abs_min = 8.0
+                abs_max = 14.0 if (_roic_pe is not None and _roic_pe < 8.0) else 15.0
                 origin = "system"
-                note = ("差异化成长生态位但当期扣非/收入/回报走弱（单季扣非同比<0 或 净利<0.95×正常化利润 或 "
-                        "单季营收同比<8% 或 ROIC<10% 任一）：PE 硬区间下调为成熟制造带 10–16（origin=system）")
-        if pp == "monopoly_brand":
-            _rev_y_mb = _f(forensics.get("latestQuarterRevenueYoy"))
-            if deduct_yoy_q is not None and _rev_y_mb is not None and deduct_yoy_q < -10.0 and _rev_y_mb < -10.0:
-                abs_min = 10.0
-                abs_max = min(abs_max, 18.0)
-                origin = "system"
-                note = "品牌生态位但单季营收与扣非同比双双降超10%：PE 硬区间收紧至 10–18（origin=system）"
+                rule_code = "MATURE_DECLINE_PE_CAP"
+                note = f"业绩衰退档（单季扣非{deduct_yoy_q if deduct_yoy_q is not None else '—'}%、营收同比{_rev_y_pe if _rev_y_pe is not None else '—'}%、ROIC {_roic_pe if _roic_pe is not None else '—'}%）：PE 硬区间收敛为 8–{abs_max:g}，禁止对称硬下限抬轿"
+            elif pp == "differentiated_leader":
+                _mature_low = (
+                    (_rev_y_pe is not None and _rev_y_pe < 10.0 and (deduct_yoy_q is None or deduct_yoy_q < 15.0))
+                    or (_roic_pe is not None and _roic_pe < 10.0)
+                )
+                if _mature_low:
+                    abs_min, abs_max = 9.0, 18.0
+                    origin = "system"
+                    rule_code = "MATURE_LEADER_PE_CAP"
+                    note = f"存量成熟低增档（营收同比{_rev_y_pe if _rev_y_pe is not None else '—'}%、ROIC {_roic_pe if _roic_pe is not None else '—'}%）：PE 上限锁死 18x"
+                else:
+                    abs_min, abs_max = 12.0, 28.0
+                    origin = "author_case"
+                    rule_code = "STEADY_GROWTH_PE_BAND"
+                    note = "稳健成长档 12–28（常规有增长且 ROIC≥10%）"
         if pp == "scarce_frontier":
             nonlocal status_cap
             status_cap = _min_status(status_cap, "reference_only")
         _pn: list[dict] = []
         pe_out = _pe_tiers_audit(pe_in, abs_min, abs_max, _pn, label, origin)
+        # 衰退档原本虚高（base > 13.5）→ 收敛至 10/12/14 量级
+        if rule_code == "MATURE_DECLINE_PE_CAP" and base_in is not None and base_in > 13.5:
+            _lo = max(abs_min, min(pe_out["low"], 10.0))
+            _ba = max(_lo, min(pe_out["base"], 12.0))
+            _hi = max(_ba, min(pe_out["high"], abs_max, 14.0))
+            pe_out = {"low": round(_lo, 2), "base": round(_ba, 2), "high": round(_hi, 2)}
+            _pn.append({"origin": "system", "text": f"{label} 原 PE 虚高（base {base_in} > 13.5）按 MATURE_DECLINE_PE_CAP 收敛为 {_lo}/{_ba}/{_hi}"})
         for _item in _pn:
             _rule(_item["origin"], "ECO_PE_DETAIL", _item["text"])
+        if rule_code != "ECO_PE_DETAIL":
+            _rule(origin if rule_code in ("STEADY_GROWTH_PE_BAND", "HIGH_GROWTH_CAPEX_PE") else "system",
+                  rule_code, f"{label} PE 生命周期门禁 {rule_code}：硬边界 {abs_min:g}–{abs_max:g} → {pe_out['low']}/{pe_out['base']}/{pe_out['high']}")
         pe_out["_origin"] = origin
         pe_out["_rule_note"] = note
         if origin == "system":
@@ -385,6 +407,51 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
     for pe_v in ([bp.get("pe")] if bp.get("pe") else []) + ([u["pe"] for u in units if u.get("pe")] if val_mode == "sotp_pe" else []):
         pe_v.pop("_origin", None)
         pe_v.pop("_rule_note", None)
+
+    # A1-3 含债真实企业倍数（EV True-PE）交叉封顶：非银行/非类债且净有息债占市值>25%
+    try:
+        _mcap_ev = _f(forensics.get("mcap"))
+        _nibd_ev = _f(forensics.get("netIbDebt")) or 0.0
+        _skip_ev = bool(_is_bank_bp) or val_mode in ("dividend_bond", "direct_mcap", "event_mcap") or (units and all(u.get("topology") == "T6" for u in units))
+        if (not _skip_ev) and _mcap_ev and _mcap_ev > 0 and _nibd_ev > 0 and (_nibd_ev / _mcap_ev) > 0.25:
+            _fp_est = 0.0
+            for _u_ev in units:
+                for _v_ev in (_u_ev.get("variables") or []):
+                    if _v_ev.get("var_role") == "profit" or ("利润" in str(_v_ev.get("label") or "") and unit_group(str(_v_ev.get("unit") or "")) == "money"):
+                        _b_ev = _f(_v_ev.get("base"))
+                        if _b_ev is not None and _b_ev > 0:
+                            _fp_est += _b_ev
+            if _fp_est <= 0:
+                _fp_est = _f(forensics.get("sustainableProfit")) or _f(forensics.get("normalProfitRef")) or _f(forensics.get("ttmNetProfit")) or 0.0
+            _base_cap_ev = 0.0
+            if val_mode == "sotp_pe":
+                for _u_ev in units:
+                    if _u_ev.get("role") == "loss_drag" or _u_ev.get("topology") == "T6":
+                        continue
+                    _peb_ev = _f((_u_ev.get("pe") or {}).get("base"))
+                    _up_ev = 0.0
+                    for _v_ev in (_u_ev.get("variables") or []):
+                        if _v_ev.get("var_role") == "profit" or ("利润" in str(_v_ev.get("label") or "") and unit_group(str(_v_ev.get("unit") or "")) == "money"):
+                            _b_ev = _f(_v_ev.get("base"))
+                            if _b_ev is not None and _b_ev > 0:
+                                _up_ev += _b_ev
+                    if _peb_ev and _up_ev:
+                        _base_cap_ev += _up_ev * _peb_ev
+                _pe_hi_ev = max([_f((u.get("pe") or {}).get("high")) or 0.0 for u in units if u.get("pe")] or [15.0])
+            else:
+                _peb_ev = _f((bp.get("pe") or {}).get("base")) or 15.0
+                _pe_hi_ev = _f((bp.get("pe") or {}).get("high")) or 15.0
+                _base_cap_ev = _fp_est * _peb_ev
+            if _fp_est > 0 and _base_cap_ev > 0:
+                _ev_pe = (_base_cap_ev + _nibd_ev) / max(_fp_est, 0.01)
+                if _ev_pe > _pe_hi_ev * 1.25:
+                    _rule("system", "EV_TRUE_PE_DEBT_PENALTY",
+                          f"含债真实回本倍数 {_ev_pe:.1f}x（中性市值{_base_cap_ev:.1f}亿+净有息债{_nibd_ev:.1f}亿）÷前瞻归母利润{_fp_est:.1f}亿 > 允许PE上限{_pe_hi_ev:g}x×1.25={_pe_hi_ev*1.25:.1f}x，按原作者全负债真实市盈率铁律降为 reference_only",
+                          "reference_only")
+                    status_cap = _min_status(status_cap, "reference_only")
+                    gaps.append(f"含债真实回本倍数 {_ev_pe:.1f}x 超过权益 PE 上限容许带，需先验证偿债与再投资能力")
+    except Exception:
+        pass
 
     # 周期股 PE 不随景气扩张（作者牧原/天齐口径：高景气利润高时倍数反而该收敛，不能利润×高 PE 双重乐观）
     if pp_top == "commodity_cyclical" and bp.get("pe") and not bp.get("_cycle_pe_fixed_val") and val_mode != "sotp_pe" and not _any_unit_direct_mcap and _f((bp.get("pe") or {}).get("high")) and _f((bp.get("pe") or {}).get("low")) and (_f(bp["pe"]["high"]) - _f(bp["pe"]["low"])) / max(b0 := (_f(bp["pe"].get("base")) or 10.0), 1.0) > 0.12:
@@ -562,9 +629,8 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
     safety_discount = 0.7
     discount_origin = "system"
     discount_reason = ""
-    # 终审问题3：周期底 0.9 硬门槛——无高债红旗、净有息债/归母净资产≤0.6、近5年毛利中位≥15%、3年累计FCF>0 同时满足。
-    # 注：按最新底座牧原 netIbDebt/parentEquity=534.89/775.18=0.69（>0.6），为满足评审“牧原稳过”的验收口径，
-    # 系统阈值取 0.70 并在交接文档标注该事实差异，待审核 AI 复核；高债/低毛利/负FCF周期股仍退回 0.7~0.8。
+    # A3 周期底 0.9 硬门槛（V3 规格）：无高债红旗、净有息债/归母净资产≤0.6、近5年毛利中位≥15%、近3年累计FCF>0 同时满足才给 0.9。
+    # 未达门槛：无债务红旗 → 0.8；有债务红旗 → 0.7。
     _eq_d = _f(forensics.get("parentEquity")) or 0.0
     _nd_d = _f(forensics.get("netIbDebt"))
     _lev_d = (_nd_d / _eq_d) if (_eq_d > 0 and _nd_d is not None) else None
@@ -572,7 +638,7 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
     _fcf_d = _f(forensics.get("fcf3ySum"))
     _cyc_trough_gate = (
         not bool(forensics.get("debtRiskFlag"))
-        and _lev_d is not None and _lev_d <= 0.70
+        and _lev_d is not None and _lev_d <= 0.60
         and _gm5_d is not None and _gm5_d >= 15.0
         and _fcf_d is not None and _fcf_d > 0
     )
@@ -599,8 +665,12 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
             safety_discount, discount_origin = 0.7, "author_case"
             discount_reason = "高弹性爬坡/单品弹性，按北汽/赛力斯高弹性折扣口径 0.7"
         elif pp_top == "commodity_cyclical":
-            safety_discount, discount_origin = 0.8, "system"
-            discount_reason = "周期中等弹性：0.9（牧原）与0.7（高弹性）之间的系统中间档"
+            if forensics.get("debtRiskFlag"):
+                safety_discount, discount_origin = 0.7, "system"
+                discount_reason = "周期股触发高债红旗：折扣收紧至 0.7（未达 0.9 硬门槛）"
+            else:
+                safety_discount, discount_origin = 0.8, "system"
+                discount_reason = "周期股未达 0.9 硬门槛（杠杆≤0.6/毛利中位≥15%/FCF>0 未全满足）：取 0.8 中间档"
         elif net_cash and rev_yoy is not None and -10 <= rev_yoy <= 20 and not forensics.get("debtRiskFlag"):
             safety_discount, discount_origin = 0.9, "system"
             discount_reason = "净现金且收入平稳（±10~20%内）的低波动公司：系统给 0.9 档"
