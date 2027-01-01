@@ -81,7 +81,8 @@ jobs:
           GUZHI_LLM_BREAKER_CONSECUTIVE: "6"
           GUZHI_LLM_FALLBACK_MODELS: ${{ secrets.GUZHI_LLM_FALLBACK_MODELS }}
           GUZHI_SEARCH_SUPPLEMENT: "1"
-        run: python scripts/preflight.py
+        # 2027-01-01：prepare 阶段 LLM 预检等待重试（3 轮）且非致命——网关抖动不再打断整轮任务，交给各 shard 预检熔断
+        run: python scripts/preflight.py --llm-rounds 3 --llm-round-wait 45 --llm-non-fatal
       - name: 失败通知（prepare）
         if: failure()
         env:

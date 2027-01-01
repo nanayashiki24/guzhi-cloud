@@ -32,6 +32,8 @@ def main() -> int:
     ap.add_argument("--llm-attempts", type=int, default=3)
     ap.add_argument("--llm-rounds", type=int, default=1, help="整轮探测次数（网关抖动等待重试）")
     ap.add_argument("--llm-round-wait", type=float, default=0.0, help="两轮之间的等待秒数")
+    ap.add_argument("--llm-non-fatal", action="store_true",
+                    help="LLM 预检失败只告警不退出非零（prepare 阶段用：交给各 shard 预检重试/熔断，避免整轮任务被网关抖动打断）")
     args = ap.parse_args()
 
     ok = True
@@ -137,6 +139,10 @@ def main() -> int:
             print(f"[FAIL] LLM 预检: {_safe(type(e).__name__ + ': ' + str(e))}")
             ok = False
 
+    if not ok and args.llm_non_fatal and not args.llm_only:
+        # 数据源预检已通过、仅 LLM 未通过：按非致命处理（shard 级预检仍会等待重试并写重试标记）
+        print("PREFLIGHT OK（LLM 预检未通过但按非致命处理：交由各 shard 预检等待重试/熔断）")
+        return 0
     print("PREFLIGHT OK" if ok else "PREFLIGHT FAILED")
     return 0 if ok else 1
 
