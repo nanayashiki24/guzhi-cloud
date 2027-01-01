@@ -139,6 +139,9 @@ def _driver_summary(dt_obj):
     return {
         "topology": dt_obj.get("topology"), "pricingPower": dt_obj.get("pricingPower"),
         "valuationMode": dt_obj.get("valuationMode"),
+        "businessUnits": [{"name": u.get("name"), "topology": u.get("topology"), "role": u.get("role"),
+                           "pricingPower": u.get("pricingPower"), "profitBasis": u.get("profitBasis")}
+                          for u in (dt_obj.get("businessUnits") or [])[:5] if isinstance(u, dict)],
         "variables": [{"id": v.get("id"), "label": v.get("label"), "unit": v.get("unit"),
                        "low": v.get("low"), "base": v.get("base"), "high": v.get("high"),
                        "direction": v.get("direction")} for v in (dt_obj.get("variables") or [])[:10] if isinstance(v, dict)],

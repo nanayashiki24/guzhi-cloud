@@ -241,7 +241,42 @@ def compute_forensics(raw_data: dict, profile=None) -> dict:
         gm_med5 = ann_gms[mid] if len(ann_gms) % 2 else (ann_gms[mid - 1] + ann_gms[mid]) / 2.0
     cur_gm = _f(inc0.get("gross_margin"))
 
+    biz_change_signals = []
+    reorg_titles = []
+    for a in _l(raw_data.get("announcements")):
+        if not isinstance(a, dict):
+            continue
+        if "reorg" in (a.get("tags") or []) or any(k in str(a.get("title") or "") for k in ("重大资产重组", "发行股份购买资产", "重大资产出售", "资产置换")):
+            reorg_titles.append(str(a.get("title") or "")[:36])
+    if reorg_titles:
+        biz_change_signals.append({"type": "reorg_announcement", "severity": "high",
+                                   "note": "近180天存在重大资产重组/购买出售资产公告：" + "；".join(reorg_titles[:2]), "origin": "system"})
+    seg_hist = _l(_d(raw_data.get("segment_detail")).get("segment_history"))
+    if len(seg_hist) >= 2:
+        h_cur, h_prev = seg_hist[0], seg_hist[1]
+        if str(h_cur.get("kind")) == str(h_prev.get("kind")):
+            prev_map = {str(s.get("item")): (_f(s.get("revenue_pct")) or 0.0) for s in _l(h_prev.get("items"))
+                        if isinstance(s, dict) and not _is_region_or_elim(str(s.get("item") or ""))}
+            for s in _l(h_cur.get("items")):
+                if not (isinstance(s, dict)) or _is_region_or_elim(str(s.get("item") or "")):
+                    continue
+                it_name = str(s.get("item"))
+                rp_now = _f(s.get("revenue_pct")) or 0.0
+                old_rp = None
+                for k_old, v_old in prev_map.items():
+                    if k_old == it_name or (len(it_name) >= 4 and it_name[:4] == k_old[:4]) or (len(it_name) >= 3 and it_name[:3] in k_old):
+                        old_rp = v_old
+                        break
+                if old_rp is not None and old_rp <= 10.0 and rp_now >= 25.0 and rp_now - old_rp >= 15.0:
+                    biz_change_signals.append({"type": "segment_share_surge", "severity": "high",
+                                               "note": f"分部[{it_name}]营收占比由 {round(old_rp,1)}% 快速升至 {round(rp_now,1)}%，新业务正成为重要支柱", "origin": "system"})
+                elif old_rp is not None and old_rp >= 40.0 and (old_rp - rp_now) >= 25.0:
+                    biz_change_signals.append({"type": "main_business_erosion", "severity": "medium",
+                                               "note": f"原主要分部[{it_name}]营收占比由 {round(old_rp,1)}% 降至 {round(rp_now,1)}%，主业结构明显迁移", "origin": "system"})
+
     return {
+        "businessChangeFlags": biz_change_signals[:5],
+        "hasHighBusinessChange": any(x.get("severity") == "high" for x in biz_change_signals),
         "mcap": mcap, "shares": shares, "price": price, "parentEquity": equity,
         "sustainableProfit": round(np_sus, 4) if np_sus is not None else None,
         "normalProfitRef": norm_np_ref,
@@ -302,3 +337,7 @@ def _minority_ratio(pe0: dict, inc0: dict) -> Optional[float]:
         return None
     r = mi / (np_parent + mi)
     return round(min(max(r, 0.0), 0.45), 4)
+
+
+def _is_region_or_elim(item: str) -> bool:
+    return any(w in item for w in ("境内", "境外", "国内", "海外", "内销", "外销", "抵消", "抵销", "合计", "总计", "未分配", "其他业务"))

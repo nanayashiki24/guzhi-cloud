@@ -691,3 +691,152 @@ def test_topology_skeleton_stable_under_llm_variation():
         if code == "002475":
             # 立讯两次都稳定为 3 个 F9 T5 分部，且利润之和闭合于合并可持续利润 165 亿
             assert len(runs_units[0]) == 3 and all(t[1] == "T5" for t in runs_units[0])
+
+
+# ---------------------------------------------------------------------------
+# 14. 业务性质变动感知：F9 分部占比剧变、重组公告、跨期分部结构迁移均能被识别并降级 reference_only
+# ---------------------------------------------------------------------------
+def test_business_change_detection_and_status_downgrade(tmp_path):
+    from valuation_expert.forensics import compute_forensics
+    from valuation_expert.thesis_tracker import compare_with_previous
+
+    # ① 重组公告 + F9 主业占比剧变 → forensics.businessChangeFlags 报 high
+    raw = {
+        "quote": {"price": 10, "market_cap": 100, "total_shares": 10},
+        "finance": {
+            "ttm": {"net_profit": 10, "revenue": 100},
+            "income": [{"period": "2026-09-30", "net_profit": 8, "revenue": 80}],
+            "balance": [{"parent_equity": 50}],
+        },
+        "announcements": [{"title": "关于发行股份购买资产暨重大资产重组的公告", "tags": ["reorg"]}],
+        "segment_detail": {"segment_history": [
+            {"kind": 2, "items": [{"item": "传统饲料", "revenue_pct": 22.0}, {"item": "AI算力服务器", "revenue_pct": 68.0}]},
+            {"kind": 2, "items": [{"item": "传统饲料", "revenue_pct": 75.0}, {"item": "AI算力服务器", "revenue_pct": 5.0}]},
+        ]},
+    }
+    fx = compute_forensics(raw)
+    types = {x["type"] for x in fx["businessChangeFlags"]}
+    assert "reorg_announcement" in types
+    assert "segment_share_surge" in types
+    assert fx["hasHighBusinessChange"] is True
+
+    # ② 跨期对比：上期主分部是“传统饲料”且 valuationMode=sotp_pe，本期主分部变成“AI算力”且 valuationMode=pe → structure_shifted
+    prev = {
+        "dataTimestamp": "2026-11-01", "midPoint": 15.0,
+        "driverTree": {"topology": "T5", "valuationMode": "sotp_pe",
+                       "businessUnits": [{"name": "传统饲料业务", "topology": "T5"}, {"name": "其他", "topology": "T5"}],
+                       "variables": [{"id": "u1_p", "base": 10.0}]},
+    }
+    cur_vars = {"u1_p": {"base": 11.0, "label": "利润", "direction": "higher_better"}}
+    rev = compare_with_previous(prev, cur_vars, cur_val_mode="pe",
+                                cur_topology_sig=sorted([("AI算力", "T1")]),
+                                cur_unit_names=["AI算力"])
+    assert rev is not None and rev["verdict"] == "structure_shifted"
+
+    # ③ 核心假设恶化超 50% 对比项 → falsified
+    rev2 = compare_with_previous(prev, {"u1_p": {"base": 6.0, "label": "利润", "direction": "higher_better"}},
+                                 cur_val_mode="sotp_pe",
+                                 cur_topology_sig=sorted([("传统饲料", "T5"), ("其他", "T5")]),
+                                 cur_unit_names=["传统饲料业务", "其他"])
+    assert rev2 is not None and rev2["verdict"] == "falsified"
+
+
+# ---------------------------------------------------------------------------
+# 15. 牧原与利通骨架主分部按 F9 营收占比认定，不受 LLM 误标 role/topology 影响；伊利稳定走类债
+# ---------------------------------------------------------------------------
+def test_skeleton_main_unit_follows_f9_not_llm_role():
+    from valuation_expert.deconstructor import apply_topology_skeleton
+
+    # 牧原：LLM 全选 T5 或 role 标错，骨架仍应选 F9 营收第一大“生猪”作 T1、“屠宰、肉食产品”作 T5
+    my_bp = {
+        "title": "保底农林牧渔", "pricing_power": "commodity_cyclical", "valuation_mode": "pe",
+        "business_units": [{"id": "u1", "name": "农林牧渔", "role": "core_cashcow", "pricing_power": "commodity_cyclical",
+                            "topology": "T5", "variables": [_v("profit", "利润", "亿元", 10)], "pe": {"low": 8, "base": 10, "high": 10}}],
+    }
+    my_raw = {"name": "牧原股份", "profile": {"industry": "农林牧渔"},
+              "segment_detail": {"segment_history": [{"kind": 2, "items": [
+                  {"item": "生猪", "revenue_pct": 51.66, "gross_profit_pct": 62.34},
+                  {"item": "屠宰、肉食产品", "revenue_pct": 21.74, "gross_profit_pct": 24.68},
+                  {"item": "饲料原料", "revenue_pct": 4.26, "gross_profit_pct": 0.77},
+              ]}]}}
+    sk, _ = apply_topology_skeleton(my_raw, _profile_stub(-5.0), {"ttmNetProfit": -86.1}, my_bp)
+    sig_my = [(u["name"], u["topology"]) for u in sk["business_units"]]
+    assert sig_my == [("生猪", "T1"), ("屠宰、肉食产品", "T5")], f"牧原骨架异常：{sig_my}"
+
+    # 利通：LLM 把冲压件误标 core_cashcow+T1、算力误标 T5，骨架仍按 F9 营收占比选算力为主 T1、冲压为 T5
+    lt_bp = {
+        "title": "冲压+算力", "pricing_power": "oem_contract_mfg", "valuation_mode": "sotp_pe",
+        "business_units": [
+            {"id": "u1", "name": "精密金属冲压结构件", "role": "core_cashcow", "pricing_power": "oem_contract_mfg", "topology": "T1",
+             "variables": [_v("vol", "冲压件产量", "万件", 5000), _v("price", "单价", "元/件", 12, role="price")], "pe": {"low": 10, "base": 12, "high": 15}},
+            {"id": "u2", "name": "算力及相关服务", "role": "secondary", "pricing_power": "differentiated_leader", "topology": "T5",
+             "variables": [_v("profit", "利润", "亿元", 8, role="profit")], "pe": {"low": 20, "base": 30, "high": 40}},
+        ],
+    }
+    lt_raw = {"name": "利通电子", "profile": {"industry": "电子"},
+              "segment_detail": {"segment_history": [{"kind": 2, "items": [
+                  {"item": "算力及相关服务", "revenue_pct": 60.63, "gross_profit_pct": 88.77},
+                  {"item": "精密金属冲压结构件", "revenue_pct": 34.09, "gross_profit_pct": 9.24},
+              ]}]}}
+    sk_lt, _ = apply_topology_skeleton(lt_raw, _profile_stub(20.0), {"ttmNetProfit": 10.47}, lt_bp)
+    sig_lt = [(u["name"], u["topology"]) for u in sk_lt["business_units"]]
+    assert sig_lt == [("算力及相关服务", "T1"), ("精密金属冲压结构件", "T5")], f"利通骨架异常：{sig_lt}"
+
+
+def test_truncated_json_repair_helper():
+    from valuation_expert.llm_client import _repair_truncated_json_obj
+    raw = '{"title":"牧原","pricing_power":"commodity_cyclical","business_units":[{"id":"u1","name":"生猪","variables":[{"id":"vol","base":7000,"unit":"万头"},{"id":"pr'
+    obj = _repair_truncated_json_obj(raw)
+    assert obj is not None and obj["business_units"][0]["name"] == "生猪"
+
+
+# ---------------------------------------------------------------------------
+# 16. 四代表公司跨 6 种 LLM 变体输出拓扑 100% 确定性
+# ---------------------------------------------------------------------------
+def test_four_pilots_topology_deterministic_across_six_variants():
+    from valuation_expert.deconstructor import apply_topology_skeleton
+
+    cases = [
+        ("牧原股份", "农林牧渔", -86.1, "commodity_cyclical", 3.24,
+         [{"item": "生猪", "revenue_pct": 51.66, "gross_profit_pct": 62.34}, {"item": "屠宰、肉食产品", "revenue_pct": 21.74, "gross_profit_pct": 24.68}],
+         [("生猪", "T1"), ("屠宰、肉食产品", "T5")]),
+        ("利通电子", "电子", 10.47, "differentiated_leader", 0.99,
+         [{"item": "算力及相关服务", "revenue_pct": 60.63, "gross_profit_pct": 88.77}, {"item": "精密金属冲压结构件", "revenue_pct": 34.09, "gross_profit_pct": 9.24}],
+         [("算力及相关服务", "T1"), ("精密金属冲压结构件", "T5")]),
+        ("立讯精密", "电子", 181.38, "oem_contract_mfg", 0.61,
+         [{"item": "消费电子", "revenue_pct": 70.19, "gross_profit_pct": 61.09, "gross_margin": 10.25},
+          {"item": "汽车电子", "revenue_pct": 18.56, "gross_profit_pct": 22.28, "gross_margin": 14.14},
+          {"item": "通讯及数据中心", "revenue_pct": 9.52, "gross_profit_pct": 13.98, "gross_margin": 17.29}],
+         [("消费电子", "T5"), ("汽车电子", "T5"), ("通讯及数据中心", "T5")]),
+        ("伊利股份", "食品饮料", 99.43, "monopoly_brand", 3.98,
+         [{"item": "液体乳", "revenue_pct": 60.0, "gross_profit_pct": 50.0}, {"item": "奶粉", "revenue_pct": 20.0, "gross_profit_pct": 30.0}],
+         [("可持续分红类债估值", "T5")]),
+    ]
+    for name, ind, np_v, pp, dy, segs, expected in cases:
+        raw = {"name": name, "profile": {"industry": ind}, "segment_detail": {"segment_history": [{"kind": 2, "items": segs}]}}
+        class _Pd:
+            derived = {"ttm_net_margin": 10.0, "dividend_yield": dy, "annual_dividend_total": 60.0, "yield_10y": 1.56}
+        dy_f = {"ttmNetProfit": np_v, "sustainableProfit": np_v if np_v > 0 else -50.0, "normalProfitRef": 80.0}
+        seen = set()
+        for variant in range(6):
+            if name == "伊利股份" and variant % 2 == 0:
+                bp = {"title": "类债", "pricing_power": "monopoly_brand", "valuation_mode": "dividend_bond",
+                      "business_units": [{"id": "u1", "name": "乳业", "topology": "T5", "profit_mode": "dividend_bond",
+                                          "variables": [_v("d", "分红", "亿元", 55), _v("y", "收益率", "%", 2.78)]}]}
+            else:
+                bus = []
+                for i, s in enumerate(segs):
+                    if variant == 4 and i == 0:
+                        continue  # 变体 4 直接漏掉第一大主业
+                    topo = "T1" if (variant % 3 == 1 or (i == 0 and variant % 3 == 0)) else "T5"
+                    vs = ([_v(f"p{i}", f"{s['item']}利润", "亿元", 10, role="profit")]
+                          if topo == "T5" else
+                          [_v(f"v{i}", f"{s['item']}量", "万吨", 100, role="qty"), _v(f"pr{i}", f"{s['item']}价", "元/公斤", 12, role="price")])
+                    role = "secondary" if (i == 0 and variant == 5) else ("core_cashcow" if i == 0 else "secondary")
+                    bus.append({"id": f"u{i+1}", "name": s["item"], "role": role, "pricing_power": pp, "topology": topo,
+                                "variables": vs, "pe": {"low": 10, "base": 13, "high": 15}})
+                bp = {"title": f"v{variant}", "pricing_power": pp, "valuation_mode": "sotp_pe",
+                      "pe": {"low": 10, "base": 12, "high": 15}, "business_units": bus}
+            sk, _ = apply_topology_skeleton(raw, _Pd(), dy_f, bp)
+            seen.add(tuple((u["name"], u["topology"]) for u in sk["business_units"]))
+        assert len(seen) == 1 and list(next(iter(seen))) == expected, f"{name} 拓扑不恒定：{seen} != {expected}"

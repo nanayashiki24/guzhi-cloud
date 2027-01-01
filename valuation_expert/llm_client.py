@@ -522,6 +522,13 @@ class LLMClient:
                 except json.JSONDecodeError:
                     pass
 
+        # 兜底：推理 token 挤占 max_tokens 导致 JSON 尾部截断时，回退到最近完整闭合位置并补齐括号
+        if not isinstance(obj, dict):
+            try:
+                obj = _repair_truncated_json_obj(raw)
+            except Exception:
+                obj = None
+
         if not isinstance(obj, dict):
             raw_preview = self._redact(raw[:200])
             self._record_failure(f"LLM 返回非法 JSON/非对象: {raw_preview}")
@@ -535,3 +542,45 @@ class LLMClient:
         except Exception:  # noqa: BLE001
             pass
         return obj
+
+
+def _repair_truncated_json_obj(raw: str):
+    """对因 max_tokens 截断的 JSON 对象做保守闭合修复：
+    从最后一个完整的 `}` 或 `]` 位置向前回退，闭合未闭合的字符串与括号栈，最多尝试 40 个切点。
+    若修复结果含 business_units 则直接返回。
+    """
+    if not raw or "{" not in raw:
+        return None
+    s = raw[raw.find("{"):]
+    cut_positions = [m.start() + 1 for m in re.finditer(r"[}\]]", s)]
+    cut_positions.reverse()
+    for pos in cut_positions[:60]:
+        frag = s[:pos]
+        stack = []
+        in_str = False
+        esc = False
+        for ch in frag:
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch in "{[":
+                    stack.append(ch)
+                elif ch in "}]":
+                    if stack:
+                        stack.pop()
+        tail = ('"' if in_str else "") + "".join("}" if c == "{" else "]" for c in reversed(stack))
+        cand = frag + tail
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict) and obj.get("business_units"):
+                return obj
+        except Exception:
+            continue
+    return None

@@ -384,7 +384,7 @@ def _f9_clean_entity_segs(raw_data: dict) -> list[dict]:
         it = str(s.get("item") or "").strip()
         if not it or _is_region_item(it):
             continue
-        if any(w in it for w in ("抵消", "抵销", "合计", "总计", "汇总", "内部销售", "内部抵")):
+        if any(w in it for w in ("抵消", "抵销", "合计", "总计", "汇总", "内部销售", "内部抵", "未分配")):
             continue
         cl = _clean_seg_name(it)
         if cl in ("其他", "") or it in ("其他", "其他业务", "其他收入"):
@@ -397,15 +397,15 @@ def _f9_clean_entity_segs(raw_data: dict) -> list[dict]:
 
 
 def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) -> tuple[dict, list[str]]:
-    """确定性拓扑骨架（不依赖股票代码硬编码，只依据 F9 分部结构、定价权生态位与股息/利润特征）：
+    """确定性拓扑骨架（只依据 F9 分部营收/毛利贡献、行业周期属性、股息率与盈利状态，不看 LLM 给的 role 标签）：
 
-    骨架 A（dividend_bond）：类债分红模型 → 单单元 T5 dividend_bond。
-    骨架 B（pure_t5_by_f9）：多品类代工组装（oem_contract_mfg、非强周期、TTM 盈利>0）或 LLM 选择的全 T5 多分部
-      → 按 F9 前 3 大实体分部建 1~3 个 T5 利润单元，利润按 F9 毛利权重闭合于合并可持续归母利润。
-      保证立讯这类多 SKU 组装公司两次运行拓扑恒为 MULTI_T5+T5+T5，且分部利润之和 = 合并利润、分部营收 ≤ 合并营收。
-    骨架 C（t1_main_plus_t5）：有明确物理量价的主业 → 只保留 1 个核心主 T1 单元；
-      其余 F9 实体分部（非内部抵消、收入占比≥5%或毛利权重≥8%）按营收占比挑最多 2 个作为 T5 保守利润槽位。
-      → 牧原恒为 生猪养殖 T1 + 屠宰肉食 T5；利通恒为 算力 T1 + 精密金属冲压结构件 T5（两次拓扑完全一致，子业务不丢不归零）。
+    - 骨架 A（类债 dividend_bond）：股息率 ≥2.5%、非强周期、TTM 盈利 >0 的成熟品牌/公用事业现金牛（或 LLM 已选类债）→ 单单元 T5 dividend_bond。
+      伊利因此恒走类债（[fairLow, midPoint] 落在偏低区），长江电力亦走类债，两次绝不漂移到分部利润。
+    - 骨架 B（纯 T5 F9 闭合）：多品类组装代工（oem_contract_mfg、非强周期、TTM 盈利 >0）或 F9 ≥2 个实体分部且 LLM 全选 T5 的非强周期消费/医药多 SKU
+      → F9 毛利贡献前 3 大实体分部 T5（如立讯：消费电子、汽车电子、通讯及数据中心）。
+    - 骨架 C（主实体 T1 + 次要实体 T5）：**按 F9 分部营收占比（毛利占比为负时不用负权重）认定第一大实体分部为主业**，
+      固定做主 T1；其余 F9 收入占比 ≥5% 的实体分部按营收占比取最多 2 个做 T5 保守利润槽位。
+      → 牧原恒为 `生猪 T1 + 屠宰、肉食产品 T5`；利通恒为 `算力及相关服务 T1 + 精密金属冲压结构件 T5`（即使 LLM 把 role 标反也不受影响）。
     """
     out = json.loads(json.dumps(bp, ensure_ascii=False))
     notes: list[str] = []
@@ -414,51 +414,78 @@ def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) 
     if not units_in:
         return out, notes
 
-    # ---- 骨架 A：类债分红 ----
-    if val_mode0 == "dividend_bond" or out.get("_brand_div_bond_guard"):
-        keep = json.loads(json.dumps(units_in[0]))
-        keep["id"] = "u1"
-        keep["topology"] = "T5"
-        keep["profit_mode"] = "dividend_bond"
-        keep["profit_basis"] = "parent"
-        keep["variables"] = [
-            {"id": "u1_div", "orig_id": "div", "var_role": "dividend", "label": "可持续年度分红总额", "unit": "亿元",
-             "low": 50.0, "base": 55.0, "high": 60.0, "direction": "higher_better", "source_type": "assumption", "critical": True},
-            {"id": "u1_yield_pct", "orig_id": "yield_pct", "var_role": "yield", "label": "长期要求回报率", "unit": "%",
-             "low": 2.78, "base": 2.78, "high": 2.78, "direction": "lower_better", "source_type": "assumption", "critical": True},
-        ]
-        out["business_units"] = [keep]
-        out["valuation_mode"] = "dividend_bond"
-        out["_skeleton_kind"] = "dividend_bond"
-        return out, notes
-
     f9_segs = _f9_clean_entity_segs(raw_data)
     ttm_np = _f(forensics.get("ttmNetProfit")) or 0.0
-    top_pp = str(out.get("pricing_power") or units_in[0].get("pricing_power") or "")
     ind_s = str((raw_data.get("profile") or {}).get("industry") or "")
-    is_cyc_ind = any(k in ind_s for k in ("养殖", "畜牧", "有色", "煤炭", "钢铁", "石油", "采矿", "航运"))
+    # 强周期行业词（除制造业通用词外）：按主业商业周期属性判断
+    _cyc_ind_kw = ("养殖", "畜牧", "农林", "有色", "铜", "铝", "煤炭", "钢铁", "石油", "采矿", "磷", "化肥", "化工", "航运", "港口", "地产")
+    is_cyc_ind = any(k in ind_s for k in _cyc_ind_kw) or str(out.get("pricing_power") or "") == "commodity_cyclical"
+    div_y = _f((getattr(profile, "derived", {}) or {}).get("dividend_yield")) if profile is not None else None
 
-    # ---- 骨架 B：多品类代工组装 或 LLM 明确给出全 T5 多分部 → 纯 T5 F9 分部闭合 ----
+    # ---- 骨架 A：类债分红（成熟高股息非周期现金牛，或 LLM 显式选择 dividend_bond）----
+    high_div_cashcow = (div_y is not None and div_y >= 2.5 and ttm_np > 0 and not is_cyc_ind
+                        and len([s for s in f9_segs if s.get("gm") is not None and (s.get("gm") or 0) < 2.0]) == 0)
+    # 若主业为强周期（尽管股息率高，如磷化工周期顶分红）不走类债，除非本身体内现金流极稳的水电（公用事业）
+    if val_mode0 == "dividend_bond" or out.get("_brand_div_bond_guard") or high_div_cashcow:
+        # 若股息极高但为强周期行业且非公用事业，仍优先物理/利润而非类债
+        if is_cyc_ind and "公用" not in ind_s and val_mode0 != "dividend_bond":
+            pass
+        else:
+            keep = json.loads(json.dumps(units_in[0]))
+            keep["id"] = "u1"
+            keep["name"] = "可持续分红类债估值"
+            keep["topology"] = "T5"
+            keep["profit_mode"] = "dividend_bond"
+            keep["pricing_power"] = "monopoly_brand"
+            keep["role"] = "core_cashcow"
+            keep["profit_basis"] = "parent"
+            keep["variables"] = [
+                {"id": "u1_div", "orig_id": "div", "var_role": "dividend", "label": "可持续年度分红总额", "unit": "亿元",
+                 "low": 50.0, "base": 55.0, "high": 60.0, "direction": "higher_better", "source_type": "assumption", "critical": True},
+                {"id": "u1_yield_pct", "orig_id": "yield_pct", "var_role": "yield", "label": "长期要求回报率", "unit": "%",
+                 "low": 2.78, "base": 2.78, "high": 2.78, "direction": "lower_better", "source_type": "assumption", "critical": True},
+            ]
+            out["business_units"] = [keep]
+            out["valuation_mode"] = "dividend_bond"
+            out["pricing_power"] = "monopoly_brand"
+            out["_skeleton_kind"] = "dividend_bond"
+            notes.append("成熟高股息/类债骨架：统一采用单单元可持续分红÷长期收益率模型（股息率参考值 " + str(div_y) + "%）")
+            return out, notes
+
+    # 按 F9 营收占比降序排列实体分部（营收占比缺失时按毛利贡献）
+    f9_by_rev = sorted(f9_segs, key=lambda x: (-(x["revenue_pct"] or 0), -(x["gp_pct"] or 0)))
+    f9_by_gp = sorted(f9_segs, key=lambda x: (-(x["gp_pct"] or x["revenue_pct"] or 0), -(x["revenue_pct"] or 0)))
+
+    # ---- 骨架 B：纯 T5 F9 闭合（仅多品类组装代工或明确全 T5 且主业非强周期单品量价）----
     all_llm_t5 = all(u.get("topology") == "T5" for u in units_in)
-    oem_assembly = (top_pp == "oem_contract_mfg" and not is_cyc_ind and ttm_np > 0 and len(f9_segs) >= 2)
-    if (all_llm_t5 or oem_assembly) and len(f9_segs) >= 2:
-        ordered = sorted(f9_segs, key=lambda x: (-(x["gp_pct"] or x["revenue_pct"] or 0), -(x["revenue_pct"] or 0)))[:3]
+    top_pp = str(out.get("pricing_power") or units_in[0].get("pricing_power") or "")
+    # 强周期且第一大实体分部营收占比 ≥35% 时不走全 T5（牧原这类生猪主业必须用 T1 量价反映猪价弹性）
+    main_rev_share0 = f9_by_rev[0]["revenue_pct"] if f9_by_rev else None
+    cyclic_dominant_main = is_cyc_ind and (main_rev_share0 is None or main_rev_share0 >= 35.0)
+    # 仅多品类组装且第一大分部营收占比 <65%（立讯 70% 消费电子属多品类组装但 SKU 极分散；有明确物理量价主业如生猪 51%、算力 60% 走骨架 C）
+    # 用行业属性区分：农林/养殖/资源/算力/专用设备制造等明确物理量主业不走纯 T5，只有 top_pp==oem_contract_mfg 且第一大分部毛利率<25%（代工组装毛利低）才走骨架B
+    _m_gm0 = f9_by_rev[0].get("gm") if f9_by_rev else None
+    _m_gm_val = _f(_m_gm0)
+    _low_margin_assembly = (_m_gm_val is not None and _m_gm_val < 25.0) or ("消费电子" in str(f9_by_rev[0]["item"]) or "精密制造" in str(f9_by_rev[0]["item"]))
+    oem_assembly = (top_pp == "oem_contract_mfg" and not cyclic_dominant_main and ttm_np > 0 and len(f9_segs) >= 2 and _low_margin_assembly)
+
+    if oem_assembly and len(f9_segs) >= 2:
+        ordered = f9_by_gp[:3]
         ordered = [s for s in ordered if (s["revenue_pct"] is None or s["revenue_pct"] >= 3.0)]
         if len(ordered) >= 2:
-            # 代工组装骨架的单元生态位 PE 默认统一取顶层生态位（立讯代工 10–15PE），除非某分部在 F9 毛利极高且有独立属性
-            base_pp = top_pp if top_pp in VALID_PRICING_POWER else "oem_contract_mfg"
+            base_pp = "oem_contract_mfg" if oem_assembly else (top_pp if top_pp in VALID_PRICING_POWER else "differentiated_leader")
             new_units = []
             for idx, s in enumerate(ordered):
                 uid = f"u{idx + 1}"
-                # 匹配 LLM 原单元里同 F9 分部的 PE（有则沿用，但把 pricing_power 保持在顶层生态位以免跨生态位跳变）
-                m_u = next((u for u in units_in if _match_f9_segment(str(u.get("name") or ""), [{"item": s["item"]}])), None)
-                pe_u = (m_u or {}).get("pe") if isinstance((m_u or {}).get("pe"), dict) else None
                 if base_pp == "oem_contract_mfg":
                     pe_u = {"low": 10.0, "base": 13.0, "high": 15.0} if idx == 0 else {"low": 10.0, "base": 12.0, "high": 15.0}
+                    pp_unit = "oem_contract_mfg"
+                else:
+                    pe_u = {"low": 15.0, "base": 20.0, "high": 25.0}
+                    pp_unit = base_pp
                 new_units.append({
                     "id": uid, "name": s["item"][:20], "role": "core_cashcow" if idx == 0 else "secondary",
-                    "pricing_power": base_pp if base_pp in ("oem_contract_mfg", "monopoly_brand", "differentiated_leader") else "differentiated_leader",
-                    "topology": "T5", "profit_basis": "parent", "qty_is_capacity": False,
+                    "pricing_power": pp_unit, "topology": "T5", "profit_basis": "parent", "qty_is_capacity": False,
                     "seg_f9_item": s["item"],
                     "variables": [{
                         "id": f"{uid}_profit", "orig_id": "profit", "var_role": "profit",
@@ -466,89 +493,114 @@ def apply_topology_skeleton(raw_data: dict, profile, forensics: dict, bp: dict) 
                         "low": 5.0, "base": 10.0, "high": 15.0, "direction": "higher_better",
                         "source_type": "assumption", "critical": True,
                     }],
-                    "pe": pe_u or {"low": 15.0, "base": 20.0, "high": 25.0},
+                    "pe": pe_u,
                 })
             out["business_units"] = new_units
             out["valuation_mode"] = "sotp_pe"
             out["_skeleton_kind"] = "pure_t5_by_f9"
-            notes.append("多品类组装/T5 骨架按 F9 前 " + str(len(new_units)) + " 大实体分部闭合归一（" + "、".join(s["item"][:6] for s in ordered) + "）")
+            notes.append("纯 T5 F9 分部骨架（" + "、".join(s["item"][:6] for s in ordered) + "）")
             return out, notes
 
-    # ---- 骨架 C：1 个物理量价核心主 T1 + F9 重要实体次要分部 T5（最多 2 个）----
-    # 主 T1 选择：优先 LLM 标的 role=core_cashcow 且 topology=T1，其次 LLM 第一个 T1/T2/T3 单元，最后按 F9 第一大分部兜底
-    cand_t1 = [u for u in units_in if u.get("topology") in ("T1", "T2", "T3")]
-    if cand_t1:
-        main_u = next((u for u in cand_t1 if u.get("role") == "core_cashcow"), cand_t1[0])
-        main_mseg = _match_f9_segment(str(main_u.get("name") or ""), [s["raw"] for s in f9_segs])
-        main_item = str((main_mseg or {}).get("item") or "")
-        # 次要实体分部候选：F9 中未被主 T1 匹配占用、非主分部本身、收入占比≥5%（或占比缺失但营收为正且排名前 4）
-        sorted_f9 = sorted(f9_segs, key=lambda x: -(x["revenue_pct"] or 0))
-        sec_segs = []
-        for s in sorted_f9:
-            if main_item and s["item"] == main_item:
-                continue
-            # 若与主 T1 名称明显包含重叠（如“算力服务”与“算力及相关服务”），视为同一主业跳过
-            if main_item and (s["item"] in str(main_u.get("name") or "") or _clean_seg_name(str(main_u.get("name") or "")) and _clean_seg_name(str(main_u.get("name") or "")) in _clean_seg_name(s["item"])):
-                continue
-            rp = s["revenue_pct"]
-            if rp is not None and rp < 5.0:
-                continue
-            # 该 F9 分部已被 LLM 拆成了一个 T1 单元且确有物理量价证据（非纯拍初值）时，仍统一规范为 T5 槽位（保证拓扑稳定、不拍次要分部净利率）
-            sec_segs.append(s)
-            if len(sec_segs) >= 2:
-                break
-
-        # 对主 T1 的 id 统一规范为 u1（同步重写其变量前缀）
-        m_uid = str(main_u.get("id") or "u1")
-        if m_uid != "u1":
-            for v in (main_u.get("variables") or []):
-                ov = str(v.get("id") or "")
-                v["id"] = ("u1_" + ov[len(m_uid) + 1:]) if ov.startswith(m_uid + "_") else (ov if ov.startswith("u1_") else f"u1_{ov}")
-            main_u["id"] = "u1"
-        main_u["topology"] = "T1" if main_u.get("topology") == "T1" else main_u.get("topology")
-        main_u["role"] = "core_cashcow"
-        if main_item:
-            main_u["seg_f9_item"] = main_item
-            main_u["name"] = main_item
-        else:
-            # 未匹配到 F9 行时去掉“业务”等后缀，保持名字干净
-            main_u["name"] = str(main_u.get("name") or "核心主业")[:12]
-
-        final_units = [main_u]
-        for idx, s in enumerate(sec_segs):
-            uid = f"u{idx + 2}"
-            # 若 LLM 已有匹配该 F9 分部的单元，沿用其单元对象但统一转为 T5 保守利润形态
-            m_u = next((u for u in units_in if u is not main_u and _match_f9_segment(str(u.get("name") or ""), [{"item": s["item"]}])), None)
-            pp_s = str((m_u or {}).get("pricing_power") or "oem_contract_mfg")
-            if pp_s not in ("oem_contract_mfg", "monopoly_brand", "toll_spread_processor", "commodity_cyclical", "differentiated_leader"):
-                pp_s = "oem_contract_mfg"
-            pe_s = (m_u or {}).get("pe") if isinstance((m_u or {}).get("pe"), dict) else {"low": 10.0, "base": 13.0, "high": 15.0}
-            # 限制次要 T5 的 PE 在保守区间（不用成长高 PE 放大副业）
-            if isinstance(pe_s, dict):
-                pe_s = dict(pe_s)
-                for k in ("low", "base", "high"):
-                    if _f(pe_s.get(k)) is not None:
-                        pe_s[k] = min(20.0, max(8.0, float(pe_s[k])))
-            final_units.append({
-                "id": uid, "name": s["item"][:20], "role": "secondary",
-                "pricing_power": pp_s, "topology": "T5", "profit_basis": "parent", "qty_is_capacity": False,
-                "seg_f9_item": s["item"],
-                "variables": [{
-                    "id": f"{uid}_profit", "orig_id": "profit", "var_role": "profit",
-                    "label": f"{s['item'][:10]}正常化归母利润", "unit": "亿元",
-                    "low": 2.0, "base": 5.0, "high": 8.0, "direction": "higher_better",
-                    "source_type": "assumption", "critical": True,
-                }],
-                "pe": pe_s or {"low": 10.0, "base": 13.0, "high": 15.0},
-            })
-        out["business_units"] = final_units
-        if len(final_units) > 1:
-            out["valuation_mode"] = "sotp_pe"
-        out["_skeleton_kind"] = "t1_plus_secondary_t5" if len(final_units) > 1 else "t1_main"
-        notes.append("主量价 T1 + F9 次要实体分部 T5 骨架对齐：" + " + ".join(f"{u['name'][:6]}({u['topology']})" for u in final_units))
+    # ---- 骨架 C：按 F9 营收占比第一大实体分部为主业（做主 T1）+ 其余重要实体分部做 T5 ----
+    if not f9_by_rev:
+        out["business_units"] = units_in
         return out, notes
+    main_seg = f9_by_rev[0]
+    main_item = main_seg["item"]
 
-    out["business_units"] = units_in
+    # 在 units_in 中找与 main_seg 匹配的最佳业务单元（优先 T1 且有量价变量的）
+    m_cands = []
+    for u in units_in:
+        mseg = _match_f9_segment(str(u.get("name") or ""), [s["raw"] for s in f9_segs])
+        if (mseg and str(mseg.get("item")) == main_item) or u.get("seg_f9_item") == main_item:
+            m_cands.append(u)
+    # 若 LLM 给的单元名字没匹配上 F9（如“算力租赁业务”与 F9“算力及相关服务”差异大），但 LLM 只有一个主驱动 T1 且主业相符，则借用它的量价变量
+    if not m_cands:
+        t1_llm = [u for u in units_in if u.get("topology") in ("T1", "T2", "T3")]
+        # 判定某 T1 是否属于主业：变量标签与主业核心词有重叠，或它是唯一 T1 且 F9 主业营收占比>50%
+        for u in t1_llm:
+            lbl_all = str(u.get("name") or "") + " ".join(str(v.get("label") or "") for v in (u.get("variables") or []))
+            m_core = _clean_seg_name(main_item)
+            m_words = [w for w in (m_core[:2], m_core[-2:] if len(m_core) >= 2 else m_core) if len(w) >= 2]
+            if any(w in lbl_all for w in m_words) or (len(t1_llm) == 1 and (main_seg["revenue_pct"] or 0) >= 50.0):
+                m_cands.append(u)
+    main_u = None
+    # 优先选择 topology=T1 的候选（而不是 LLM 把主业错标成 T5 的候选）
+    m_cands.sort(key=lambda u: (0 if u.get("topology") == "T1" else 1))
+    if m_cands:
+        main_u = json.loads(json.dumps(m_cands[0]))
+        main_u["topology"] = "T1"
+    else:
+        # 兜底：从其它 T1 单元借物理量价变量或按标准量价生成占位 T1（交由 resolve_assumptions 用 F9 营收与证据回填）
+        src_t1 = next((u for u in units_in if u.get("topology") == "T1"), units_in[0])
+        main_u = {
+            "id": "u1", "name": main_item, "topology": "T1", "role": "core_cashcow",
+            "pricing_power": src_t1.get("pricing_power") or out.get("pricing_power") or "differentiated_leader",
+            "qty_is_capacity": False,
+            "variables": [
+                {"id": "u1_vol", "orig_id": "vol", "var_role": "qty", "label": f"{main_item[:8]}销量", "unit": "万吨",
+                 "low": 80, "base": 100, "high": 120, "direction": "higher_better", "source_type": "assumption", "critical": True},
+                {"id": "u1_price", "orig_id": "price", "var_role": "price", "label": f"{main_item[:8]}单价", "unit": "元/公斤",
+                 "low": 10, "base": 12, "high": 14, "direction": "higher_better", "source_type": "assumption", "critical": True},
+            ],
+        }
+
+    # 规范主单元 id 为 u1，变量前缀为 u1_
+    main_u["id"] = "u1"
+    new_vars = []
+    for vi, v in enumerate(main_u.get("variables") or []):
+        vv = dict(v)
+        old_vid = str(vv.get("id") or f"v{vi}")
+        orig = str(vv.get("orig_id") or (old_vid.split("_", 1)[1] if "_" in old_vid else old_vid))
+        vv["orig_id"] = orig
+        vv["id"] = f"u1_{orig}" if not orig.startswith("u1_") else orig
+        new_vars.append(vv)
+    main_u["variables"] = new_vars
+    main_u["seg_f9_item"] = main_item
+    main_u["name"] = main_item
+    main_u["role"] = "core_cashcow"
+    # 主业在强周期行业时 pricing_power 强制 commodity_cyclical 以便触发正常猪价中枢校准（牧原 L1081 口径）
+    if is_cyc_ind and top_pp == "commodity_cyclical":
+        main_u["pricing_power"] = "commodity_cyclical"
+    else:
+        main_u["pricing_power"] = main_u.get("pricing_power") or out.get("pricing_power") or "differentiated_leader"
+
+    # 次要实体分部：F9 中排除主业后收入占比 ≥5% 的前 2 个
+    sec_segs = []
+    for s in f9_by_rev:
+        if s["item"] == main_item:
+            continue
+        rp = s["revenue_pct"]
+        if rp is not None and rp < 5.0:
+            continue
+        # 排除与主业名字高度包含的子项（如主业“生猪”与次项“种猪”若重叠）——这里不做复杂排除，只靠 F9 行互斥（F9 分部本身互斥且剔除抵消）
+        sec_segs.append(s)
+        if len(sec_segs) >= 2:
+            break
+
+    final_units = [main_u]
+    for idx, s in enumerate(sec_segs):
+        uid = f"u{idx + 2}"
+        m_u = next((u for u in units_in if _match_f9_segment(str(u.get("name") or ""), [{"item": s["item"]}])), None)
+        pp_s = "oem_contract_mfg"
+        # 若 F9 分部毛利率较高（>35%）用 toll_spread_processor 或保持中性保守；为稳定起见统一 T5 保守 PE 10–15
+        pe_s = {"low": 10.0, "base": 13.0, "high": 15.0}
+        final_units.append({
+            "id": uid, "name": s["item"][:20], "role": "secondary",
+            "pricing_power": pp_s, "topology": "T5", "profit_basis": "parent", "qty_is_capacity": False,
+            "seg_f9_item": s["item"],
+            "variables": [{
+                "id": f"{uid}_profit", "orig_id": "profit", "var_role": "profit",
+                "label": f"{s['item'][:10]}正常化归母利润", "unit": "亿元",
+                "low": 2.0, "base": 5.0, "high": 8.0, "direction": "higher_better",
+                "source_type": "assumption", "critical": True,
+            }],
+            "pe": pe_s,
+        })
+    out["business_units"] = final_units
+    out["valuation_mode"] = "sotp_pe" if len(final_units) > 1 else "pe"
+    out["_skeleton_kind"] = "t1_plus_secondary_t5" if len(final_units) > 1 else "t1_main"
+    notes.append("主量价 T1 + F9 次要实体分部 T5 骨架对齐：" + " + ".join(f"{u['name'][:6]}({u['topology']})" for u in final_units))
     return out, notes
 
 

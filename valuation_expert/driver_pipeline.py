@@ -123,7 +123,7 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
     import dataclasses as _dc
     from .llm_client import LLMClient
     try:
-        dcfg = _dc.replace(cfg.llm, reasoning_effort="low", max_tokens=2400,
+        dcfg = _dc.replace(cfg.llm, reasoning_effort="low", max_tokens=4500,
                            timeout=min(65, int(cfg.llm.timeout or 65)))
     except Exception:
         dcfg = cfg.llm
@@ -392,12 +392,36 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
     cur_vars_for_prev = {v["id"]: v for u in (resolved_bp.get("business_units") or []) for v in (u.get("variables") or [])}
     shares = _f(forensics.get("shares")) or _f(raw_data.get("quote", {}).get("total_shares")) or 1.0
     cur_mid_est = round(recipe.scenario_caps["baseCap"] / shares, 2) if recipe.scenario_caps else None
+    # 7b. 业务性质变动护栏：重组公告 / F9 分部占比剧变 / 跨期分部结构迁移 / 核心假设证伪 → 强制降级为 reference_only
+    _biz_reasons = []
+    for _bf in (forensics.get("businessChangeFlags") or []):
+        if isinstance(_bf, dict) and _bf.get("severity") == "high":
+            _biz_reasons.append(str(_bf.get("note") or "业务结构剧变信号"))
     thesis_review = None
     try:
         out_dir = cfg.resolve_output_dir()
-        thesis_review = record_and_review(out_dir, code, cur_vars_for_prev, cur_mid_est, recipe.status)
+        _u_names_cur = [u.get("name") for u in (resolved_bp.get("business_units") or [])]
+        _u_sig_cur = sorted((str(u.get("name") or "")[:6], str(u.get("topology") or "")) for u in (resolved_bp.get("business_units") or []))
+        thesis_review = record_and_review(out_dir, code, cur_vars_for_prev, cur_mid_est, recipe.status,
+                                          cur_val_mode=resolved_bp.get("valuation_mode"),
+                                          cur_topology_sig=_u_sig_cur, cur_unit_names=_u_names_cur)
     except Exception as e:  # noqa: BLE001
         logger.debug(f"[{code}] thesis_review 失败: {type(e).__name__}")
+    if thesis_review and thesis_review.get("verdict") in ("falsified", "structure_shifted"):
+        _biz_reasons.append(str(thesis_review.get("summary") or "上期核心投资假设已发生明显恶化/结构迁移"))
+    if _biz_reasons and recipe.status == "reliable":
+        recipe.status = "reference_only"
+        recipe.actionable_buy = False
+        if recipe.scenario_caps:
+            recipe.scenario_caps.pop("buyCap", None)
+            recipe.scenario_caps["actionable_buy"] = False
+        recipe.primary_lens.status = "reference_only"
+        recipe.primary_lens.caps = recipe.scenario_caps
+        for _br in _biz_reasons[:3]:
+            recipe.gaps.append(f"[业务变动护栏] {_br}：估值区间降为 reference_only，不提供机械买点，待新主业财报验证")
+    if not recipe.actionable_buy and recipe.scenario_caps:
+        recipe.scenario_caps.pop("buyCap", None)
+        recipe.scenario_caps["actionable_buy"] = False
 
     # 8. 主 LLM 写正文（最多 initial + 1 次结构修复；caps 永不由 LLM 改）
     sys_prompt = build_driver_system_prompt()
