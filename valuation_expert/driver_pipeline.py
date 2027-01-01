@@ -1202,6 +1202,25 @@ def _expand_compact_writer_output(data: dict, raw_data: dict, recipe, audit: dic
     pb = data.get("peerBullets")
     if isinstance(pb, list):
         data["peerBullets"] = [_clean_long(x, 320) for x in pb if isinstance(x, str) and x.strip()]
+    # 多空权重条目清洗（保留 3~5 条，权重整数 0~40，point/evidence 截断，verdict 清洗）
+    bb = data.get("bullBearBalance")
+    if isinstance(bb, dict):
+        clean_bb = {}
+        for side_k in ("bullArgs", "bearArgs"):
+            arr_b = bb.get(side_k)
+            cleaned_b = []
+            if isinstance(arr_b, list):
+                for it in arr_b[:5]:
+                    if isinstance(it, dict) and it.get("point"):
+                        cleaned_b.append({
+                            "point": _clean_long(it.get("point"), 60),
+                            "weight": it.get("weight"),
+                            "evidence": _clean_long(it.get("evidence") or it.get("fact") or "", 120),
+                        })
+            clean_bb[side_k] = cleaned_b
+        if bb.get("verdict"):
+            clean_bb["verdict"] = _clean_long(bb.get("verdict"), 120)
+        data["bullBearBalance"] = clean_bb
     zs = data.get("zones")
     if isinstance(zs, list):
         cleaned_zs = []

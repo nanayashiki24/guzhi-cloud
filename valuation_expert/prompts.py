@@ -452,8 +452,8 @@ def _build_driver_methodology_core() -> str:
 
 
 DRIVER_WRITER_CONTRACT = """## 输出边界（严格遵守）
-- 三档市值、合理区间价格、买价、levels、zones 的 min/max、peers 数值数组、现价反推表均已被 Python 算好（见下方权威数据），你**绝不输出** snapshot / fairRange / levels / buyLine / midPoint / scenarios / bullBearBalance 等字段，也不要重算数字。
-- 你只输出下面这一个 JSON 对象，**正文汉字总量严格控制在 2400~2800 字之间**（不要写超到 4000 字以上！），每个字段都要言之有物、引用具体数字与事实，严禁套话。
+- 三档市值、合理区间价格、买价、levels、zones 的 min/max、peers 数值数组、现价反推表均已被 Python 算好（见下方权威数据），你**绝不输出** snapshot / fairRange / levels / buyLine / midPoint / scenarios 等字段，也不要重算数字；但 `bullBearBalance` 的多空条目与权重必须由你按证据强弱真实给出（见下方 JSON 字段）。
+- 你只输出下面这一个 JSON 对象，**正文汉字总量控制在 2600~3200 字之间**（不要写超到 3800 字以上！），每个字段都要言之有物、引用具体数字与事实，严禁套话。
 - **严禁出现**：原作者笔名或账号、GPT-5.5、大模型/语言模型/模型输出/AI模型、skill、软件/系统组件、调用、WorkBuddy、程序内、换到、估值专家框架、低估可买、持有观望、观察区、观察线、追高赔率转差，以及 `u1_` 等代码变量名。
 
 {
@@ -477,6 +477,21 @@ DRIVER_WRITER_CONTRACT = """## 输出边界（严格遵守）
   ],
   "marketPricing": "280~380字：解读现价隐含利润门槛 → 正向支撑证据 → 反向掣肘 → 区分线性外推与非线性拐点 → 2~3年预期落地主观概率判断（可含 {price}/{cap}）",
   "weighing": "150~210字：估值专家称重总裁决——多方最强证据与空方最硬风险直接对撞，明确哪方权重更重及决定性理由，给出收购者机会成本视角的参与/等待立场与买点价格纪律（不要写模棱两可的平局套话）",
+  "bullBearBalance": {
+    "bullArgs": [
+      {"point": "多方依据标题≤16字", "weight": 0~30整数, "evidence": "对应财报数字/事实 20~35字"},
+      {"point": "...", "weight": 0~30整数, "evidence": "..."},
+      {"point": "...", "weight": 0~30整数, "evidence": "..."},
+      {"point": "...", "weight": 0~30整数, "evidence": "..."}
+    ],
+    "bearArgs": [
+      {"point": "空方依据标题≤16字", "weight": 0~30整数, "evidence": "对应财报数字/事实 20~35字"},
+      {"point": "...", "weight": 0~30整数, "evidence": "..."},
+      {"point": "...", "weight": 0~30整数, "evidence": "..."},
+      {"point": "...", "weight": 0~30整数, "evidence": "..."}
+    ],
+    "verdict": "30~50字：多空综合权衡一句话（须与 weighing 的总裁决立场一致）"
+  },
   "premiumDiscount": {
     "premium": "60~90字：若现价高于合理上沿的溢价归因（若不适用简短说明）",
     "discount": "60~90字：若现价低于合理下沿的折价归因（若不适用简短说明）"
@@ -497,6 +512,7 @@ DRIVER_WRITER_CONTRACT = """## 输出边界（严格遵守）
     {"item": "...", "impact": "...", "verify": "..."}
   ]
 }
+注意：`bullArgs` 与 `bearArgs` 各 3~4 条，条目权重必须真实反映证据强弱、禁止多空照抄对称（如 30/25/20/15 与 35/25/15/10）；Python 会用权重总和计算多空占比并写入称重红框。
 """
 
 
@@ -527,7 +543,7 @@ def build_driver_user_prompt(code: str, data_context: str, peers_context: str, r
     except Exception:
         pass
     lines = [
-        f"请为 A 股 {code} 撰写估值报告的完整定性推演（正文汉字严格 2400~2800 字，不要超到 3500 字以上！只输出指定 JSON，严禁输出估值数值字段和 bullBearBalance）。",
+        f"请为 A 股 {code} 撰写估值报告的完整定性推演（正文汉字 2600~3200 字，不要超到 3800 字以上！只输出指定 JSON，严禁输出估值数值字段；bullBearBalance 的多空条目与权重需要你输出）。",
         "## 一、Python 权威估值结果（权威锚，解释它，绝不改数字）",
         f"- 估值状态 status={s.get('status')}（actionableBuy={s.get('actionableBuy')}；false 表示非高确定性可执行买点（保留参考买价），原因见审计纪律）",
         f"- 三档市值 caps（亿元）：保守 bearCap={caps_s.get('bearCap')} / 中性 baseCap={caps_s.get('baseCap')} / 乐观 bullCap={caps_s.get('bullCap')}",
