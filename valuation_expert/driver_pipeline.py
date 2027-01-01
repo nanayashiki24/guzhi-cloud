@@ -123,7 +123,7 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
     forensics = compute_forensics(raw_data, profile)
 
     # Layer 0：纯 Python 0-LLM 秒级出清（深亏高债利润锚失效 / 高PB无折价金融 / 无催化百倍泡沫）
-    if bool(getattr(cfg, "layer0_clear_enabled", True)):
+    if bool(getattr(cfg, "layer0_clear_enabled", False)):
         from .deterministic_report import should_layer0_clear, build_deterministic_report
         _l0_info = should_layer0_clear(raw_data, forensics, profile)
         if _l0_info is not None:
@@ -458,12 +458,12 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
             recipe.actionable_buy = False
             recipe.scenario_caps["actionable_buy"] = False
             recipe.gaps.append("区间宽度超过 3x 约束，降为 reference_only")
-    if recipe.actionable_buy and recipe.scenario_caps:
+    # 作者案例口径：reliable 与 reference_only 都给卖价/买价数值锚（buyCap = bearCap×弹性折扣），actionable 由状态决定
+    if recipe.scenario_caps and recipe.status in ("reliable", "reference_only"):
         recipe.scenario_caps["buyCap"] = round(recipe.scenario_caps["bearCap"] * float(recipe.safety_discount or 0.7), 2)
         recipe.safety_discount = float(recipe.safety_discount or 0.7)
-        recipe.scenario_caps["actionable_buy"] = True
-    # 对 reference_only 用算术 caps 时同步 buyCap 移除（无买点）
-    if not recipe.actionable_buy and recipe.scenario_caps:
+        recipe.scenario_caps["actionable_buy"] = bool(recipe.actionable_buy)
+    elif recipe.scenario_caps:
         recipe.scenario_caps.pop("buyCap", None)
         recipe.scenario_caps["actionable_buy"] = False
     # 同步主透镜 caps 引用
@@ -495,14 +495,17 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
         recipe.status = "reference_only"
         recipe.actionable_buy = False
         if recipe.scenario_caps:
-            recipe.scenario_caps.pop("buyCap", None)
+            recipe.scenario_caps["buyCap"] = round(recipe.scenario_caps["bearCap"] * float(recipe.safety_discount or 0.7), 2)
             recipe.scenario_caps["actionable_buy"] = False
         recipe.primary_lens.status = "reference_only"
         recipe.primary_lens.caps = recipe.scenario_caps
         for _br in _biz_reasons[:3]:
-            recipe.gaps.append(f"[业务变动护栏] {_br}：估值区间降为 reference_only，不提供机械买点，待新主业财报验证")
+            recipe.gaps.append(f"[业务变动护栏] {_br}：估值区间降为 reference_only，保留参考买价并按参考区间跟踪，待新主业财报验证")
     if not recipe.actionable_buy and recipe.scenario_caps:
-        recipe.scenario_caps.pop("buyCap", None)
+        if recipe.status == "reference_only" and recipe.scenario_caps.get("bearCap"):
+            recipe.scenario_caps["buyCap"] = round(recipe.scenario_caps["bearCap"] * float(recipe.safety_discount or 0.7), 2)
+        else:
+            recipe.scenario_caps.pop("buyCap", None)
         recipe.scenario_caps["actionable_buy"] = False
 
     # 8. 主 LLM 写正文（最多 initial + 1 次结构修复；caps 永不由 LLM 改）
@@ -557,11 +560,12 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
             candidate["valuationStatus"] = recipe.status
             candidate["actionableBuy"] = bool(recipe.actionable_buy)
             if not recipe.actionable_buy:
+                # 作者案例口径：reference_only 保留参考买价 buyZone（非高确定性买点），不清空
                 _lv = candidate.get("levels") or {}
-                _lv.update({"buyZone": None, "actionable": False})
+                _lv["actionable"] = False
                 candidate["levels"] = _lv
                 _bl = candidate.get("buyLine") or {}
-                _bl.update({"zone": None, "actionable": False})
+                _bl["actionable"] = False
                 candidate["buyLine"] = _bl
         # 单调链确定性修正
         _fix_driver_levels(candidate)
@@ -592,9 +596,8 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
                     cand_fix["valuationStatus"] = recipe.status
                     cand_fix["actionableBuy"] = bool(recipe.actionable_buy)
                     if not recipe.actionable_buy:
-                        cand_fix["levels"]["buyZone"] = None
                         cand_fix["levels"]["actionable"] = False
-                        cand_fix["buyLine"]["zone"] = None
+                        cand_fix["buyLine"]["actionable"] = False
                 try:
                     apply_peer_fields(cand_fix, peer_data, raw_data)
                 except Exception:
@@ -685,12 +688,26 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
 def _fix_driver_levels(data: dict):
     """保证 driver_tree 模式下 levels/zones/buyLine 单调自洽（0<buy<=watch<=hi）。"""
     if not data.get("actionableBuy"):
-        # 非可执行参考区间：对齐 levels 与 buyLine.watch / fairRange，确保 validator 一致性通过
         lv0 = data.get("levels") if isinstance(data.get("levels"), dict) else {}
         bl0 = data.get("buyLine") if isinstance(data.get("buyLine"), dict) else {}
-        wl0 = lv0.get("watchLine")
+        bz0, wl0 = lv0.get("buyZone"), lv0.get("watchLine")
+        # 若 buyZone 非空（参考买价），保证 0 < buyZone <= watchLine <= fairHigh 并同步 zones 与 buyLine
+        if isinstance(bz0, (int, float)) and bz0 > 0 and isinstance(wl0, (int, float)) and wl0 >= bz0 and data.get("valuationStatus") != "insufficient_anchor":
+            bl0["zone"] = bz0
+            bl0["text"] = f"参考买价 ≤ {bz0} 元"
+            zs0 = data.get("zones")
+            if isinstance(zs0, list) and len(zs0) == 4:
+                fh0 = lv0.get("fairHigh")
+                for z, (mn, mx) in zip(zs0, [(0, bz0), (bz0, wl0), (wl0, fh0), (fh0, 9999)]):
+                    if isinstance(z, dict):
+                        z["min"], z["max"] = mn, mx
+        elif data.get("valuationStatus") == "insufficient_anchor" and isinstance(bz0, (int, float)) and bz0 > 0:
+            # insufficient 但按商汤资产底给了参考买价：只写 buyLine.zone 与 levels.buyZone，zones 标签仍作参考说明
+            bl0["zone"] = bz0
+            bl0["text"] = f"资产底参考买价 ≤ {bz0} 元"
         if isinstance(wl0, (int, float)) and wl0 > 0:
             bl0["watch"] = wl0
+        bl0["actionable"] = False
         data["buyLine"] = bl0
         return
     lv = data.get("levels") if isinstance(data.get("levels"), dict) else {}
@@ -726,6 +743,7 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
         data["_llm_orig_segments"] = json.loads(json.dumps(data.get("segments") or [], ensure_ascii=False))
         data["_llm_orig_bb"] = json.loads(json.dumps(data.get("bullBearBalance") or {}, ensure_ascii=False))
     q = raw_data.get("quote") or {}
+    price = _f(q.get("price")) or _f(data.get("snapshot", {}).get("price")) or 1.0
     fin = raw_data.get("finance") or {}
     ttm = fin.get("ttm") or {}
     b0 = (fin.get("balance") or [{}])[0] if fin.get("balance") else {}
@@ -797,7 +815,7 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
     shares = data["shares"]
     caps = recipe.scenario_caps
     if recipe.status == "insufficient_anchor" or not caps:
-        _ensure_insufficient_structure(data, raw_data)
+        _ensure_insufficient_structure(data, raw_data, forensics=forensics)
         # 但 info 不足时若有资产参考底，在 scenarios.note 写明
         fl = (forensics.get("downsideFloor") or {})
         note_add = f"资产参考底参考：{fl.get('formulaText', '')}。" if fl.get("formulaText") else ""
@@ -813,6 +831,27 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
         data["valuationStatus"] = "insufficient_anchor"
         data["actionableBuy"] = False
         lv_ins = data.get("levels") if isinstance(data.get("levels"), dict) else {}
+        # 作者商汤案例（L8898）：未来市值无法预测时，仍以资产清算底作“参考买入价”（商汤 207 亿 vs 254 净资产约 0.81 折；此处资产底已扣应收存货故不再额外打折）
+        fl_cap_ins = _f(fl.get("floorCap"))
+        fl_price_ins = _f(fl.get("floorPrice"))
+        _fl_cap_txt = f"{fl_cap_ins:.0f}" if fl_cap_ins else "—"
+        if fl_price_ins and fl_price_ins > 0 and fl_price_ins <= max(price * 2.5, fl_price_ins):
+            bz_asset = round(fl_price_ins, 2)
+            _ins_hi = max(round(price, 2), bz_asset)
+            lv_ins.update({"buyZone": bz_asset, "fairLow": bz_asset, "fairHigh": _ins_hi, "watchLine": bz_asset, "midPoint": bz_asset})
+            data["fairRange"] = {"low": bz_asset, "high": _ins_hi,
+                                 "lowCap": round(fl_cap_ins or bz_asset * data["shares"], 2), "highCap": round(mkt_cap_now(data, raw_data), 2),
+                                 "text": f"资产底参考买价 {bz_asset} 元（未来盈利不作预测）",
+                                 "capText": f"资产参考底约 {fl_cap_ins:.0f} 亿元" if fl_cap_ins else "资产参考底"}
+            data["midPoint"] = bz_asset
+            zs_ins = data.get("zones") if isinstance(data.get("zones"), list) and len(data.get("zones")) == 4 else [
+                {"label": l0, "tone": t0} for l0, t0 in zip(("击球区", "偏低区", "偏贵区", "极端定价"), ("green", "blue", "amber", "red"))]
+            for z0, (mn0, mx0), lbl0 in zip(zs_ins, [(0, bz_asset), (bz_asset, _ins_hi), (_ins_hi, round(_ins_hi * 1.5, 2)), (round(_ins_hi * 1.5, 2), 9999)], ("击球区", "偏低区", "偏贵区", "极端定价")):
+                z0.update({"label": lbl0, "min": mn0, "max": mx0})
+            data["zones"] = zs_ins
+            data["buyLine"] = {"zone": bz_asset, "watch": bz_asset, "text": f"资产底参考 ≤ {bz_asset} 元", "watchText": "未来市值不可预测，仅资产底参考", "actionable": False}
+            data["scenarios"]["note"] = (f"未来市值暂无法可靠预测（参考商汤案例：前景有期望但不明朗时不拍目标价，只按资产底算参考买价）。"
+                                         f"参考买入价锚：{fl.get('formulaText') or '净资产扣应收存货'} = {_fl_cap_txt} 亿元，折合每股 {bz_asset} 元；跌至该资产底附近才有清算折扣保护，当前价格仅作风险对照。")
         lv_ins["safetyDiscount"] = float(getattr(recipe, "safety_discount", None) or 0.7)
         data["levels"] = lv_ins
     else:
@@ -825,24 +864,26 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
         data["valuationStatus"] = recipe.status
         data["actionableBuy"] = bool(recipe.actionable_buy)
         if not recipe.actionable_buy:
+            # 参考区间保留参考买价 buyZone（由 apply_caps_to_data 按 bearCap×折扣算好），四档区间连续对齐
             lv = data.get("levels") or {}
-            lv.update({"buyZone": None, "actionable": False, "note": "参考区间，不生成可执行击球区"})
+            bz_ref = lv.get("buyZone") or round((lv.get("fairLow") or 1.0) * float(recipe.safety_discount or 0.7), 2)
+            lv.update({"buyZone": bz_ref, "actionable": False, "note": "参考买价区间（情景含估算，需验证）"})
             data["levels"] = lv
             bl = data.get("buyLine") or {}
-            bl.update({"zone": None, "actionable": False, "text": "不生成可执行击球区（仅参考区间）"})
+            bl.update({"zone": bz_ref, "watch": lv.get("watchLine") or lv.get("midPoint"), "actionable": False,
+                       "text": f"参考买价 ≤ {bz_ref} 元"})
             data["buyLine"] = bl
-            # non-actionable zones 标准化：标签固定 4 档，边界按参考区间 (0,low)/(low,mid)/(mid,high)/(high,9999)
-            zs0 = data.get("zones") if isinstance(data.get("zones"), list) else []
+            zs_cur = data.get("zones") if isinstance(data.get("zones"), list) else []
+            bounds4 = [(0, bz_ref), (bz_ref, lv["watchLine"]), (lv["watchLine"], lv["fairHigh"]), (lv["fairHigh"], 9999)]
             labels4 = ("击球区", "偏低区", "偏贵区", "极端定价")
-            tones4 = ("grey", "blue", "amber", "red")
+            tones4 = ("green", "blue", "amber", "red")
             new_zs = []
-            bounds4 = [(0, lv["fairLow"]), (lv["fairLow"], lv["watchLine"]), (lv["watchLine"], lv["fairHigh"]), (lv["fairHigh"], 9999)]
             for i in range(4):
-                prev = zs0[i] if i < len(zs0) and isinstance(zs0[i], dict) else {}
-                concl = str(prev.get("conclusion") or "仅参考区间，不构成可执行买点")
-                weigh = str(prev.get("weighing") or "参考区间，需结合后续数据验证")
-                new_zs.append({"label": labels4[i], "tone": tones4[i], "min": bounds4[i][0], "max": bounds4[i][1],
-                               "conclusion": concl, "weighing": weigh})
+                prev = zs_cur[i] if i < len(zs_cur) and isinstance(zs_cur[i], dict) else {}
+                new_zs.append({"label": labels4[i], "tone": prev.get("tone") or tones4[i],
+                               "min": bounds4[i][0], "max": bounds4[i][1],
+                               "conclusion": str(prev.get("conclusion") or "参考买价区间，需结合后续财报验证"),
+                               "weighing": str(prev.get("weighing") or "结合核心驱动指标验证")})
             data["zones"] = new_zs
     # 修复 main total = 分部之和（保持加总自洽）
     _reconcile_main(data)
@@ -1411,7 +1452,9 @@ def _enrich_six_sections(data: dict, raw_data: dict, forensics: dict, recipe, au
     fl = round(b_cap / shares, 2) if b_cap else None
     md = round(m_cap / shares, 2) if m_cap else None
     fh = round(h_cap / shares, 2) if h_cap else None
-    bz = data.get("levels", {}).get("buyZone") if actionable else None
+    bz = _f((data.get("levels") or {}).get("buyZone"))
+    if bz is None and b_cap:
+        bz = round((b_cap / shares) * sd, 2)
 
     # ---- 一、#tblTraps：LLM 商业陷阱 + Python 财务排雷红旗（4~6 条硬核内容，禁止只塞模板）----
     traps_out = []
@@ -1552,7 +1595,7 @@ def _enrich_six_sections(data: dict, raw_data: dict, forensics: dict, recipe, au
                     if ts0.get("label") else "敏感性由核心量价与利润率变量共同驱动。")
         disc_txt = (f"买点纪律：保守情景下沿 {fl} 元 × 安全折扣 {sd} = {bz} 元（买价低于合理区间下沿，留出安全边际）。"
                     if actionable and bz is not None else
-                    ("当前为参考区间（reference_only），不生成机械可执行买点，原因是部分核心输入含估算/代理量或行业周期尚未确认。" if recipe.status == "reference_only"
+                    (f"当前参考买价约 {lv0_bz(data)} 元（保守情景下沿 {fl} 元 × 折扣 {sd}），因核心输入含估算假设而非纯财报事实，标注为参考买价需跟踪验证。" if recipe.status == "reference_only"
                      else "信息不足，仅列示资产参考与现价占位，不构成目标价。"))
         sc_llm = str(data.get("scenariosNote") or "").strip()
         note_full = (sc_llm + " " if sc_llm else "") + sens_txt + " " + disc_txt
@@ -1682,7 +1725,7 @@ def _enrich_six_sections(data: dict, raw_data: dict, forensics: dict, recipe, au
             z["weighing"] = data["_weighing_override"][:150]
         # 若非可执行区间，明确提示无买点（避免击球区文字误导）
         if not actionable and i == 0:
-            z["conclusion"] = "参考下沿区间，仅作情景压力观察（非可执行买点）：需先核实主业盈利锚是否成立。"
+            z["conclusion"] = f"参考买价 ≤ {z.get('max')} 元（情景含估算假设，非高确定性买点）：需先核实主业盈利锚是否成立。"
     data["zones"] = zs_cur
     # 把顶部一句话结论（当前价所在 zone 的 conclusion）补充 coreLogic 精炼句，由前端 zoneFor 自动选中对应 zone
     if data.get("coreLogic") and len(str(data["coreLogic"])) >= 25:
@@ -1769,3 +1812,12 @@ def _try_direct_dividend_blueprint(raw_data: dict, profile, forensics: dict) -> 
         }],
         "pe": {"low": 12, "base": 15, "high": 20}, "bridge_items": [], "search_queries": [], "_direct_dividend_preflight": True,
     }
+
+
+
+def mkt_cap_now(data: dict, raw_data: dict) -> float:
+    return _f((raw_data.get("quote") or {}).get("market_cap")) or float(data.get("shares") or 1) * 1.0
+
+
+def lv0_bz(data: dict):
+    return (data.get("levels") or {}).get("buyZone") or "—"

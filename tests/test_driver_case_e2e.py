@@ -565,7 +565,9 @@ def test_case_replay_offline(case_id: str):
         fkey = "shuangxingFloor" if case_id == "shuangxing_2024" else "downsideFloor"
         assert fx[fkey]["floorCap"] == pytest.approx(spec["expect_floor_cap"], abs=0.05)
         assert (data["downsideFloor"] or {}).get("floorCap") == fx["downsideFloor"]["floorCap"]
-        assert data["levels"]["buyZone"] is None
+        # 作者商汤案例口径：insufficient_anchor 也以资产参考底给参考买入价（actionable=False，非高确定性买点）
+        assert data["levels"]["actionable"] is False
+        assert data["levels"]["buyZone"] is None or data["levels"]["buyZone"] > 0
 
     if "expect_implied_pe" in spec:
         im_lens = next((l for l in recipe.lenses if l.id == "market_implied"), None)

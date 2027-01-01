@@ -463,10 +463,11 @@ class Validator:
                     f"valuationStatus={obj.get('valuationStatus')} 与 Recipe status={status} 不一致")
             # 非可执行买点不得出现可执行 buyZone
             if recipe is not None and getattr(recipe, "actionable_buy", True) is False:
+                # reference_only/insufficient 允许给数值“参考买价 buyZone”（作者商汤/牧原案例），但必须 levels.actionable=False 且 buyLine.actionable=False
                 lv = obj.get("levels") if isinstance(obj.get("levels"), dict) else {}
                 bl = obj.get("buyLine") if isinstance(obj.get("buyLine"), dict) else {}
-                if lv.get("buyZone") is not None or bl.get("zone") is not None:
-                    result.add_error("reference_only/insufficient/终局情景不得生成可执行 buyZone")
+                if lv.get("actionable") is True or bl.get("actionable") is True:
+                    result.add_error("reference_only/insufficient 情景不得标记为可执行买点（actionable 须为 false）")
         except Exception:
             pass
 
@@ -491,10 +492,10 @@ class Validator:
                     if status not in ("reference_only", "insufficient_anchor"):
                         result.add_error("终局型必须 reference_only/insufficient_anchor，不得标 reliable")
             if status == "insufficient_anchor":
-                # 允许无 caps；若给了 caps 也不得生成可执行买点
+                # 商汤案例允许资产底参考买价（数值 buyZone），但不得标 actionable=True
                 lv = obj.get("levels") if isinstance(obj.get("levels"), dict) else {}
-                if lv.get("buyZone") is not None:
-                    result.add_error("insufficient_anchor 不得有 buyZone")
+                if lv.get("actionable") is True:
+                    result.add_error("insufficient_anchor 不得标记可执行买点")
             # 输入来源可追溯检查：Recipe evidence_used 中每个证据必须有 source
             if recipe is not None:
                 for ev in (getattr(recipe, "evidence_used", None) or []):
@@ -925,8 +926,22 @@ class Validator:
                 return
             if not (fair_low <= watch_line <= fair_high):
                 result.add_error(f"参考区间顺序错误: {fair_low}<={watch_line}<={fair_high}")
-            if levels.get("buyZone") is not None or buy.get("zone") is not None:
-                result.add_error("非可执行买点（reference/terminal/insufficient）不得有 buyZone/zone")
+            # 作者案例口径（商汤 L8898 / 牧原 L1089）：参考区间/不明朗情景也允许给“参考买价 buyZone”，但必须自洽且 buyZone <= watchLine 或在资产底上
+            if levels.get("buyZone") is not None and not isinstance(levels.get("buyZone"), (int, float)):
+                result.add_error("levels.buyZone 必须为数字或 null")
+            elif isinstance(levels.get("buyZone"), (int, float)):
+                bz_ref = float(levels.get("buyZone"))
+                if bz_ref <= 0:
+                    result.add_error(f"参考买价 buyZone={bz_ref} 必须为正数")
+                # 若四档区间给的是常规连续区间，检查 zones[0] max 与 buyZone 一致（防自相矛盾）
+                z0 = obj.get("zones", [])
+                if isinstance(z0, list) and z0 and isinstance(z0[0], dict) and isinstance(z0[0].get("max"), (int, float)):
+                    if abs(float(z0[0]["max"]) - bz_ref) > 1e-4:
+                        result.add_error(f"参考买价 buyZone={bz_ref} 与 zones[0].max={z0[0]['max']} 不一致")
+            # buyLine.zone 必须与 levels.buyZone 一致（Validator 后段 eq 检查不覆盖 non_actionable 分支，这里补）
+            if buy.get("zone") is not None and levels.get("buyZone") is not None and isinstance(buy.get("zone"), (int, float)) and isinstance(levels.get("buyZone"), (int, float)):
+                if abs(float(buy.get("zone")) - float(levels.get("buyZone"))) > 1e-4:
+                    result.add_error("非可执行参考买价 levels.buyZone 与 buyLine.zone 不一致")
             # 参考区间只校验 fairRange/levels 一致与分区标签，不要求击球区数值
             def _eq0(a, b):
                 if a is None or b is None:

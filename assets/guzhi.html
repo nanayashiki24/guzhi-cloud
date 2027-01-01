@@ -346,33 +346,34 @@
       var _sd = (d.levels && d.levels.safetyDiscount) ? d.levels.safetyDiscount : 0.7;
       var _isDriver = (d.driverTree || (d.valuationRecipe && d.valuationRecipe.mode === "driver_tree"));
       var _reliableTxt = _isDriver ? ("可靠估值（主营驱动算术树，可执行买点=保守下沿×" + _sd + "）") : "可靠估值（作者案例公式）";
-      var _statusTxt = _insufficient ? "信息不足 · 不参与（缺可验证锚，不生成估值区间与买点）"
-        : (_nonActionable ? "仅参考区间（情景/假设驱动，不生成可执行击球区）" : _reliableTxt);
-      $("heroSub").innerHTML = esc("估值专家 · 数据更新至 " + (d.dataTimestamp || "未标注") + "；现价为页面打开时实时获取，结论随现价联动。"
-        + (_status ? "估值状态：" + _statusTxt + "。" : ""));
-      if (_insufficient) {
-        $("mFair").innerHTML = "—";
-        $("mFairNote").innerHTML = esc(_statusTxt + ((d.valuationStatusReasons && d.valuationStatusReasons.length) ? "：" + d.valuationStatusReasons.join("；") : ""));
-      } else {
-        $("mFair").innerHTML = esc(cleanLabel(d.fairRange.text) || ((d.fairRange.low || "—") + " ~ " + (d.fairRange.high || "—") + " 元"));
-        $("mFairNote").innerHTML = esc((d.fairRange.capText || "—") + (_nonActionable ? "（仅参考区间）" : ""));
+      var _statusTxt = _insufficient ? "信息不足 · 资产底参考（未来市值不硬拍）"
+        : (_nonActionable ? "仅参考区间 · 含参考买价（情景含估算，需跟踪验证）" : _reliableTxt);
+      // 主合理区间卡片：有 fairRange.text 用文本，否则用 fairRange.low~high，再兜底 levels
+      var _fairTxt = (d.fairRange && d.fairRange.text) ? cleanLabel(d.fairRange.text) : "";
+      if (!_fairTxt) {
+        var _fl0 = (d.fairRange && d.fairRange.low != null) ? d.fairRange.low : (d.levels ? d.levels.fairLow : null);
+        var _fh0 = (d.fairRange && d.fairRange.high != null) ? d.fairRange.high : (d.levels ? d.levels.fairHigh : null);
+        if (_fl0 != null && _fh0 != null) _fairTxt = _fl0 + " ~ " + _fh0 + " 元";
       }
-      if (_insufficient) {
-        $("mWatch").innerHTML = "—";
-        $("mWatchNote").innerHTML = "信息不足：不生成偏低区/击球区";
-      } else if (_nonActionable) {
-        $("mWatch").innerHTML = esc("—" + "–" + (d.levels.watchLine || "—") + " 元");
-        $("mWatchNote").innerHTML = "仅参考区间：不生成可执行击球区";
+      $("mFair").innerHTML = esc(_fairTxt || "—");
+      $("mFairNote").innerHTML = esc((_insufficient ? "按资产参考底给出参考买价，未来盈利不作预测" : (d.fairRange.capText || "")) + (_nonActionable ? "（仅参考）" : ""));
+      var _bzVal = (d.levels.buyZone != null) ? d.levels.buyZone : d.buyLine.zone;
+      var _wlVal = (d.levels.watchLine != null) ? d.levels.watchLine : d.buyLine.watch;
+      // 偏低区卡片：下限为买价（或合理下沿），上限为中枢；数字缺失时显示单值，不拼接占位破折号
+      if (_bzVal != null && isFinite(Number(_bzVal))) {
+        var _loW = (d.levels.fairLow && Number(d.levels.fairLow) > Number(_bzVal) && _nonActionable) ? _bzVal : _bzVal;
+        $("mWatch").innerHTML = esc(Number(_bzVal) + "–" + (isFinite(Number(_wlVal)) ? Number(_wlVal) : Number(_bzVal)) + " 元");
+        $("mWatchNote").innerHTML = esc(_nonActionable ? ("参考买价 " + _bzVal + " 元，偏低区上沿锚定中枢 " + (_wlVal != null ? _wlVal : "—") + " 元") : ("上沿为中枢 " + _wlVal + " 元，下方至买价区间为偏低区"));
       } else {
-        $("mWatch").innerHTML = esc((d.levels.buyZone || "—") + "–" + (d.levels.watchLine || "—") + " 元");
-        $("mWatchNote").innerHTML = esc("上沿为中枢 " + (d.levels.watchLine || "—") + " 元，下方至买价区间为偏低区");
+        var _flTxt = (d.levels.fairLow != null) ? d.levels.fairLow : "—";
+        $("mWatch").innerHTML = esc(_flTxt + " 元");
+        $("mWatchNote").innerHTML = "参考下沿位置";
       }
-      $("mExp").innerHTML = esc((d.levels.watchLine || "—") + "–" + (d.levels.fairHigh || d.fairRange.high || "—") + " 元");
-      $("mExpNote").innerHTML = esc("中枢 " + (d.levels.watchLine || "—") + " 元至合理上沿 " + (d.levels.fairHigh || d.fairRange.high || "—") + " 元之间为偏贵区");
-      var _bz = (d.levels.buyZone != null) ? d.levels.buyZone : d.buyLine.zone;
-      $("mBuy").innerHTML = esc(_bz != null ? ("≤ " + fmt(_bz) + " 元") : "—");
+      $("mExp").innerHTML = esc((d.levels.watchLine != null ? d.levels.watchLine : "—") + "–" + (d.levels.fairHigh != null ? d.levels.fairHigh : "—") + " 元");
+      $("mExpNote").innerHTML = esc("中枢 " + (d.levels.watchLine != null ? d.levels.watchLine : "—") + " 元至合理上沿 " + (d.levels.fairHigh != null ? d.levels.fairHigh : "—") + " 元之间为偏贵区");
+      $("mBuy").innerHTML = esc(_bzVal != null && isFinite(Number(_bzVal)) ? ("≤ " + fmt(_bzVal) + " 元") : "—");
       var _bn = $("mBuyNote");
-      if (_bn) { _bn.innerHTML = ""; _bn.style.display = "none"; }
+      if (_bn) { _bn.innerHTML = _insufficient ? "资产底参考买价" : (_nonActionable ? "参考买价（非高确定性买点）" : "高确定性买点"); _bn.style.display = _nonActionable || _insufficient ? "" : "none"; }
       $("mMid").innerHTML = "<span class=\"mid-read\">怎么读这张表：主合理区间 = 公司值多少钱的估计带；击球区 = 市场定价低于目前公开数据合理定价；偏低区 = 合理偏低；偏贵区 = 合理偏贵；极端定价 = 市场定价高于目前公开数据合理定价。</span>" + "参考口径：中间价格/中枢 = " + esc(d.midPoint || "—") + " 元，仅作为过程量，不作为第二个并列价格区间。";
 
       fillTable("tblTraps", d.traps, ["k", "fact", "meaning"]);
@@ -401,7 +402,7 @@
       var i, z;
       d.zones = d.zones || [];
       if (d.valuationStatus === "insufficient_anchor") {
-        return { label: "信息不足", tone: "grey", conclusion: "本股缺可验证锚（利润/硬资产/量价证据不足），按作者“看不懂不参与”口径不生成估值区间与买点。", weighing: "需补齐关键输入后再估值；本页结构仅供参考，不构成定价结论。" };
+        return { label: "信息不足", tone: "grey", conclusion: "未来市值难以可靠预测，本股参考买入价取资产底折扣口径（作者商汤案例思路），不按盈利预测硬拍目标价。", weighing: "需补齐关键输入后再估值；本页结构仅供参考，不构成定价结论。" };
       }
       for (i = 0; i < d.zones.length; i++) {
         z = d.zones[i];

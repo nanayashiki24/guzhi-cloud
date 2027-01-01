@@ -41,6 +41,7 @@
       "fairRange": [12.3, 44.0],
       "midPoint": 23.3,
       "buyZone": 16.3,
+      "buyZoneType": "actionable",
       "watchLine": 23.3,
       "zones": {
         "击球区": [0, 16.3],
@@ -59,7 +60,12 @@
 
 说明：
 - `price` / `marketCap` / `peTTM` / `pb` 是估值时点快照（非实时行情）；实时行情请自行拉取。
-- `zoneOfPrice` 是按快照价落入的档位；按实时价判断时用 `zones` 自行比较。**边界约定**：`[min, max)` 左闭右开，等于 buyZone 落入偏低区、等于 watchLine 落入偏贵区、等于 fairHigh 落入极端定价。买价允许低于合理区间下沿（弹性折扣口径：buyCap = 保守情景市值 × safetyDiscount，0.9/0.8/0.7），此时四档依次为 `[0, buyZone)` 击球区、`[buyZone, watchLine)` 偏低区（`watchLine = max(buyZone, fairLow)`）、`[watchLine, fairHigh)` 偏贵区、`[fairHigh, +∞)` 极端定价。`valuationStatus=insufficient_anchor`（信息不足/不参与）时 `zoneOfPrice/fairRange/midPoint/buyZone` 为 `null`、`zones` 为空对象；`actionableBuy=false` 的标的即使现价落在区间下沿以下也不构成买点（调用方应展示为“低于参考下沿（非买点）”而不是“击球区”）。
+- `zoneOfPrice` 是按快照价落入的档位；按实时价判断时用 `zones` 自行比较。**边界约定**：`[min, max)` 左闭右开，等于 buyZone 落入偏低区、等于 watchLine 落入偏贵区、等于 fairHigh 落入极端定价；最后一档 `极端定价` 为 `[max, 9999]`。买价允许低于合理区间下沿（弹性折扣口径：buyCap = 保守情景市值 × safetyDiscount，0.9/0.8/0.7），此时四档依次为 `[0, buyZone)` 击球区、`[buyZone, watchLine)` 偏低区、`[watchLine, fairHigh)` 偏贵区、`[fairHigh, +∞)` 极端定价。
+- **API 结构与向后兼容保证（2027-01-01 修订）**：`zones` **恒为四键对象** `{"击球区":[min,max],"偏低区":[...],"偏贵区":[...],"极端定价":[...]}`，每个值必为两个数值；`fairRange` 恒为 `[low, high]` 数值二元组；`midPoint` / `watchLine` 恒为数值；`buyZone` 恒为数值（无可靠区间时至少取现价/资产底作参考价，**绝不输出 0 或 null 破坏调用方除法**）；`actionableBuy` 恒为布尔值；`zoneOfPrice` 恒落在四档之一（快照价有效时）。
+- **参考买价（`buyZoneType` 字段）**：作者语料案例（商汤案例 L8898：未来市值无法预测时仍按资产底 207 亿给出“参考买入价”）与牧原/伊利弹性折扣案例表明，非可靠区间不代表不给买价锚。因此：
+  - `buyZoneType="actionable"`：`valuationStatus=reliable` 且 `actionableBuy=true`，为高确定性可执行买点；
+  - `buyZoneType="reference"`：`reference_only`（情景含估算假设）或 `insufficient_anchor`（以资产参考底 `downsideFloor.floorPrice` 作为参考买入价）时给出的“参考买价”，`actionableBuy=false`，调用方应展示为“参考买价（非高确定性买点）”而非机械买入信号；
+  - 仅当公司连现价/资产底都无法取数时 `buyZoneType` 才为 `null`（正常上市股票不会出现）。
 - `valuationStatus` 是估值可信度状态（2026-12-28 起）：`reliable`（正常）/ `reference_only`（利润锚失效、高负债低 ROE、或成长/产能终局依赖，区间仅参考）/ `insufficient_anchor`（归母净资产≤0 等无可靠锚，区间不可用）。`reference_only`/`insufficient_anchor` 时调用方不应把区间当目标价、也不应把击球区当买入信号。
 - `prRatio` 是市赚率 PR=PE(TTM)/ROE(TTM)（语料收录口径，PR≈1 为合理，仅作交叉诊断）；`earningsPower` 字段含 `roeTTM/prRatio/note`。
 - 2026-12-31 Case-First 新增字段（向后兼容）：`playbook`（作者案例方法族，如 CYCLE_UNIT/CYCLE_PROFIT/CASH_DIVIDEND/CAPACITY_UNIT/HIGH_DEBT/CONTRACT_MFG/SOTP/EVENT_TARGET/ASSET_FLOOR/BANK_PB/INSUFFICIENT 等）、`methodFamily`、`actionableBuy`（false 时 `buyZone` 为空，区间仅参考）、`valuationRecipe`（主/辅助透镜、公式步骤、caps、gaps）、`evidenceUsed`（证据输入及来源/质量）。`valuationStatus` 现由 Recipe 统一判定；`reference_only`/`insufficient_anchor` 或 `actionableBuy=false` 时调用方不得把区间/买点当买入信号。
@@ -67,7 +73,7 @@
 - `valuationMode`（可选）= `terminal_growth` 表示“赛道成长型微利/终局依赖”股（寒武纪式终局反推、靠猜），此时区间为概率情景、`valuationStatus` 必为 `reference_only`；未出现该字段为普通估值。
 - `dataTimestamp` 是该股行情/取数日期（不是财报报告期）；`generatedAt` 是本次 API 生成时间（北京时间）。
 - `dataAsOf` 是所有标的中最新的 `dataTimestamp`，`oldestDataTimestamp` 是最旧的；看门狗按 `dataAsOf` 判断新鲜度。
-- 更新节奏：每月 28 日全量重估；每日补估重试/缺失/失败/过期（默认 35 天）队列，并检测基本面数据指纹变化；估值跑成功一只即实时发布到本 API（不等整轮跑完），`generatedAt` 每次部署更新，`count` 在重估期间逐只增长。
+- 更新节奏：每周日 06:00（北京时间，`revalue.yml` schedule）全池重估一次；每日补估重试/缺失/失败/过期（默认 35 天）队列，并检测基本面数据指纹变化；估值跑成功一只即实时发布到本 API（不等整轮跑完），`generatedAt` 每次部署更新，`count` 在重估期间逐只增长。
 - 该 API 不使用卖方一致预期/评级/目标价，前瞻假设为模型自建情景，详见各股详情页 `gaps` 与 `footer`。
 
 ## 生成一模一样的个股网页
@@ -79,7 +85,7 @@
 
 `premiumDiscount` 为可选对象 `{premium, discount}`：现价高于 fairHigh 时页面把 premium 整合进“一句话结论”并标红（点名“支撑现价的是预期与流动性而非已公开经营数据”，并给出市场给予溢价的具体理由；无理由则定位为流动性/主题炒作）；现价低于 fairLow 时把 discount 整合进“一句话结论”并标绿（折价对应的情况与公司具体理由、是否过度、修复条件）；价格在合理区间内不显示。
 
-`marketImplied` 是程序按现价/TTM 净利率反推的“现价隐含要求”（非 LLM 生成）：`available/price/marketCap/ttmNetProfit/ttmRevenue/ttmNetMargin/currentPe/currentPs/cases[]/note`，`cases` 含 30/50/70x 参考 PE 下的 `requiredNetProfit/requiredRevenue/revenueMultiple`，仅作概率推演，不是目标价或估值结论。
+`marketImplied` 是程序按现价/TTM 净利率反推的“现价隐含要求”（非 LLM 生成）：`available/price/marketCap/ttmNetProfit/ttmRevenue/ttmNetMargin/currentPe/currentPs/cases[]/note`。`cases` 现按该股生态位动态 PE 三档（`profitMultiple` 字段标明所用 PE，例如代工 10/13/15x、消费 12/15/20x、周期 10x 基准；旧版 legacy 报告无生态位时回退 30/50/70x）给出 `requiredNetProfit/requiredRevenue/revenueMultiple`，仅作概率推演，不是目标价或估值结论。
 
 外部项目复刻页面的方式：
 1. 取 `guzhi.html` 模板（仓库 `assets/guzhi.html` 或站点 HTML），把数据加载改为请求 `/api/v1/stocks/{code}.json`；

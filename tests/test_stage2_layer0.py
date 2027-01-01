@@ -2,6 +2,8 @@
 """阶段 2 模块测试：三表 0-LLM 解析、Layer 0 秒级出清、CIP/CapEx 算子、蓝图缓存与行业公共标尺。"""
 from __future__ import annotations
 
+import pytest
+
 import json
 from pathlib import Path
 
@@ -67,7 +69,9 @@ def test_layer0_deep_loss_high_debt_clears_with_zero_llm_and_passes_validator():
     data = build_deterministic_report("000002", raw, fx, cross_reason=info)
     assert data["valuationStatus"] == "insufficient_anchor"
     assert data["actionableBuy"] is False
-    assert data["levels"]["buyZone"] is None
+    # 作者商汤案例口径：insufficient_anchor 也以资产参考底给参考买入价（floorPrice 3.35），但 actionable=False
+    assert data["levels"]["buyZone"] == pytest.approx(3.35)
+    assert data["levels"]["actionable"] is False
     assert len(data["zones"]) == 4
     res = Validator(method_class=None).validate_json(data, "000002", raw_data=raw)
     assert res.ok, f"Layer 0 报告未通过 Validator: {res.errors}"

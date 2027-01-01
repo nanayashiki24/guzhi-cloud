@@ -2,6 +2,8 @@
 """阶段 3 测试：独立空头红队证伪降级与横向赔率排名。"""
 from __future__ import annotations
 
+import pytest
+
 from valuation_expert.deep_research import apply_red_team_verdict
 from valuation_expert.cross_ranker import score_candidate_opp, compute_cross_rankings
 
@@ -28,7 +30,9 @@ def test_red_team_downgrades_false_buy_to_reference_and_preserves_six_sections()
     out = apply_red_team_verdict(report, rt, cross_rank_txt="同赛道性价比第 1/8 名")
     assert out["valuationStatus"] == "reference_only"
     assert out["actionableBuy"] is False
-    assert out["levels"]["buyZone"] is None and out["buyLine"]["zone"] is None
+    # 红队证伪降级 reference_only：保留参考买价（fairLow 20×0.7=14），但 actionable=False
+    assert out["levels"]["buyZone"] == pytest.approx(14.0) and out["buyLine"]["zone"] == pytest.approx(14.0)
+    assert out["levels"]["actionable"] is False and out["buyLine"]["actionable"] is False
     assert out["valuationRecipe"]["status"] == "reference_only"
     assert out["traps"][0]["k"].startswith("红队证伪")
     assert "取消原买点" in out["weighingText"]

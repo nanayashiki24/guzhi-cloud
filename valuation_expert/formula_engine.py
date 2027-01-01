@@ -1084,7 +1084,8 @@ def to_recipe(eval_out: dict, audit: dict, forensics: dict, bp: dict, profile, r
         caps = None
     actionable = bool(audit.get("actionable_buy") and status == "reliable" and caps)
     buy_cap = None
-    if actionable and caps:
+    if caps and (actionable or status == "reference_only"):
+        # 作者弹性折扣：reliable 给可执行买点，reference_only 也给参考买价（参考买入价）
         buy_cap = round(caps["bearCap"] * float(audit.get("safety_discount") or 0.7), 2)
     if caps:
         caps = dict(caps)

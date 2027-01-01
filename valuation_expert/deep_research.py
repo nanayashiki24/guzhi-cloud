@@ -147,22 +147,26 @@ def apply_red_team_verdict(report: dict, rt: dict, cross_rank_txt: Optional[str]
         fl = lv.get("fairLow") or report.get("fairRange", {}).get("low")
         fh = lv.get("fairHigh") or report.get("fairRange", {}).get("high")
         md = lv.get("midPoint") or report.get("midPoint") or fl
-        lv.update({"buyZone": None, "actionable": False, "watchLine": md, "note": "经独立空头红队证伪降级为仅参考区间，取消原可执行买点"})
+        # 作者案例口径：红队证伪降级 reliable→reference_only 时保留参考买价（bearCap×safetyDiscount÷股本），仅取消可执行标记
+        _sd_rt = float(lv.get("safetyDiscount") or 0.7)
+        _sh_rt = float(report.get("shares") or (report.get("snapshot") or {}).get("totalShares") or 0)
+        _bear_rt = float((report.get("scenarios") or {}).get("bearCap") or 0)
+        _ref_buy = round(_bear_rt * _sd_rt / _sh_rt, 2) if (_bear_rt and _sh_rt) else round(float(fl or md or 0) * _sd_rt, 2)
+        if not _ref_buy or _ref_buy <= 0:
+            _ref_buy = round(float(md or fl or 1.0), 2)
+        lv.update({"buyZone": _ref_buy, "actionable": False, "watchLine": md, "note": "经独立空头红队证伪降级为参考买价（保留折扣后参考价，取消可执行买点）"})
         report["levels"] = lv
         report["actionableBuy"] = False
         report["valuationStatus"] = "reference_only"
         bl = report.get("buyLine") if isinstance(report.get("buyLine"), dict) else {}
-        bl.update({"zone": None, "actionable": False, "text": "空头证伪取消买点（仅参考）"})
+        bl.update({"zone": _ref_buy, "actionable": False, "text": f"参考买价 ≤ {_ref_buy} 元（空头证伪降级，仅参考）"})
         report["buyLine"] = bl
-        caps_b = (report.get("scenarios") or {}).get("bearCap")
-        caps_m = (report.get("scenarios") or {}).get("baseCap")
-        caps_u = (report.get("scenarios") or {}).get("bullCap")
-        bounds = [(0, fl), (fl, md), (md, fh), (fh, 9999)]
+        bounds = [(0, _ref_buy), (_ref_buy, md), (md, fh), (fh, 9999)]
         for z, (mn, mx), lbl in zip(report.get("zones") or [], bounds, ("击球区", "偏低区", "偏贵区", "极端定价")):
             if isinstance(z, dict):
                 z["min"], z["max"] = mn, mx
         if report.get("zones") and isinstance(report["zones"][0], dict):
-            report["zones"][0]["conclusion"] = "原估值虽进入击球区，但经独立空头证伪审计发现硬伤，本区间下调为参考下沿（不可执行买点）。"
+            report["zones"][0]["conclusion"] = f"原可执行买点经独立空头证伪发现硬伤，降级为参考买价 ≤ {_ref_buy} 元（仅参考，非高确定性买点）。"
 
         # 将空头实锤硬伤放入第一节 traps 首位（物归原位，限制 6 条）
         new_traps = []
@@ -183,7 +187,8 @@ def apply_red_team_verdict(report: dict, rt: dict, cross_rank_txt: Optional[str]
             report["valuationRecipe"]["actionableBuy"] = False
             if isinstance(report["valuationRecipe"].get("caps"), dict):
                 report["valuationRecipe"]["caps"]["actionable_buy"] = False
-                report["valuationRecipe"]["caps"].pop("buyCap", None)
+                if _ref_buy and _sh_rt:
+                    report["valuationRecipe"]["caps"]["buyCap"] = round(_ref_buy * _sh_rt, 2)
         # oddsProfile 等保持，dataGaps 说明降级原因
         gaps_l = report.get("dataGaps") if isinstance(report.get("dataGaps"), list) else []
         report["dataGaps"] = ([f"独立空头红队证伪降级：{flaws_summary[:90]}"] + gaps_l)[:16]

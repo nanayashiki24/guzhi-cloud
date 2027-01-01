@@ -324,7 +324,8 @@ def test_dropped_secondary_unit_degrades_to_t5(monkeypatch, tmp_path):
     # 整股 status = reference_only，无可执行买点
     assert data["valuationStatus"] == "reference_only"
     assert data["actionableBuy"] is False
-    assert (data.get("levels") or {}).get("buyZone") is None
+    # 作者案例口径：reference_only 保留参考买价 buyZone（数值非空），但 actionable=False
+    assert (data.get("levels") or {}).get("buyZone") and (data.get("levels") or {}).get("actionable") is False
     assert (data.get("levels") or {}).get("safetyDiscount") is not None
     # 精简契约字段已由程序补齐
     assert len(data["marketPricing"]) >= 30
@@ -368,7 +369,10 @@ def test_watchline_anchors_midpoint_not_fairlow():
     apply_caps_to_data(data2, {"bearCap": 250.0, "baseCap": 280.0, "bullCap": 320.0, "actionable_buy": False}, buy_discount=0.8)
     assert data2["levels"]["watchLine"] == pytest.approx(28.0)
     assert data2["levels"]["safetyDiscount"] == 0.8
-    assert data2["levels"]["buyZone"] is None
+    # 作者案例口径（商汤/牧原）：reference_only 也保留参考买价 buyZone（bearCap 250/10×0.8=20），但 actionable=False
+    assert data2["levels"]["buyZone"] == pytest.approx(20.0)
+    assert data2["levels"]["actionable"] is False
+    assert data2["zones"][0]["max"] == pytest.approx(20.0)
 
 
 # ---------------------------------------------------------------------------

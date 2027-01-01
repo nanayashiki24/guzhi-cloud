@@ -110,7 +110,7 @@ def apply_author_buy_levels(data: dict, company_class: str = "", buy_discount: f
         lv = data.get("levels") if isinstance(data.get("levels"), dict) else {}
         bl0 = data.get("buyLine") if isinstance(data.get("buyLine"), dict) else {}
         if lv.get("actionable") is False or bl0.get("actionable") is False:
-            return ["仅参考区间/不生成可执行击球区（不套用买点）"]
+            return ["参考买价区间（非高确定性买点，不按可执行买点处理）"]
         # DriverTree 模式（levels 或 valuationRecipe 标记 mode=driver_tree）：买价已由程序权威写入 buyCap，不做旧 mid 夹逼
         _vr0 = data.get("valuationRecipe") if isinstance(data.get("valuationRecipe"), dict) else {}
         if data.get("_driver_tree_mode") or _vr0.get("mode") == "driver_tree":
@@ -258,10 +258,11 @@ def ensure_lens_cross_rows(data: dict, recipe, company_class: str = "") -> list:
     return notes
 
 
-def _ensure_insufficient_structure(data: dict, raw_data: dict) -> None:
+def _ensure_insufficient_structure(data: dict, raw_data: dict, forensics: dict = None) -> None:
     """信息不足/不参与（无确定性 caps）时，补全页面/契约要求的占位结构。
 
-    注意：caps/fairRange 只是现价占位，明确标注不构成估值；actionableBuy=False、buyZone=None。
+    作者商汤案例（L8898）：未来市值无法预测时仍以资产清算底给“参考买入价”（折扣买入价），
+    若连资产底也没有则以现价作参考占位；actionableBuy=False（非高确定性买点）。
     """
     if not isinstance(data, dict):
         return
@@ -284,23 +285,51 @@ def _ensure_insufficient_structure(data: dict, raw_data: dict) -> None:
         sc["anchor_note"] = "信息不足/不参与：caps 为现价市值占位，不构成估值"
         data["scenarios"] = sc
     if isinstance(price, (int, float)) and price > 0:
-        data["midPoint"] = price
-        data["fairRange"] = {"low": price, "high": price,
-                             "lowCap": round(mcap, 2) if isinstance(mcap, (int, float)) else None,
-                             "highCap": round(mcap, 2) if isinstance(mcap, (int, float)) else None,
-                             "text": f"{price} 元（仅现价占位，不构成估值）",
-                             "capText": "信息不足/不参与"}
-        data["levels"] = {"fairLow": price, "fairHigh": price, "buyZone": None, "watchLine": price,
-                          "midPoint": price, "actionable": False,
-                          "note": "信息不足/不参与，不生成可执行击球区"}
-        data["buyLine"] = {"zone": None, "watch": price, "text": "不生成可执行击球区（信息不足/不参与）",
-                           "watchText": "仅参考现价", "actionable": False}
-        data["zones"] = [
-            {"label": "击球区", "min": 0, "max": price, "conclusion": "信息不足/不参与，不构成击球区", "weighing": "缺可验证锚"},
-            {"label": "偏低区", "min": price, "max": price, "conclusion": "不参与", "weighing": "仅现价占位"},
-            {"label": "偏贵区", "min": price, "max": price, "conclusion": "不参与", "weighing": "仅现价占位"},
-            {"label": "极端定价", "min": price, "max": 9999, "conclusion": "不参与", "weighing": "仅现价占位"},
-        ]
+        fl = {}
+        if isinstance(forensics, dict):
+            fl = forensics.get("downsideFloor") or {}
+        if not fl and isinstance(data.get("downsideFloor"), dict):
+            fl = data["downsideFloor"]
+        fl_price = fl.get("floorPrice") if isinstance(fl.get("floorPrice"), (int, float)) and fl.get("floorPrice") > 0 else None
+        if fl_price:
+            bz = round(float(fl_price), 2)
+            hi = max(round(price, 2), round(bz * 1.05, 2))
+            data["midPoint"] = bz
+            data["fairRange"] = {"low": bz, "high": hi,
+                                 "lowCap": round(fl.get("floorCap") or bz * data.get("shares", 1), 2),
+                                 "highCap": round(mcap, 2) if isinstance(mcap, (int, float)) else None,
+                                 "text": f"资产底参考买价 {bz} 元（未来盈利不作预测）",
+                                 "capText": f"资产参考底约 {fl.get('floorCap'):.0f} 亿元" if fl.get("floorCap") else "资产参考底"}
+            data["levels"] = {"fairLow": bz, "fairHigh": hi, "buyZone": bz, "watchLine": bz,
+                              "midPoint": bz, "actionable": False, "safetyDiscount": 0.7,
+                              "note": "资产底参考买价（未来盈利不作预测，非高确定性买点）"}
+            data["buyLine"] = {"zone": bz, "watch": bz, "text": f"资产底参考买价 ≤ {bz} 元",
+                               "watchText": "未来盈利暂不预测，按资产底参考", "actionable": False}
+            data["zones"] = [
+                {"label": "击球区", "tone": "green", "min": 0, "max": bz, "conclusion": "现价跌至资产参考底以下才具清算折扣保护，非高确定性买点", "weighing": "需先核实资产质量与减值风险"},
+                {"label": "偏低区", "tone": "blue", "min": bz, "max": hi, "conclusion": "资产底与现价之间的参考区，按资产质量与现金流跟踪", "weighing": "未来盈利暂不预测"},
+                {"label": "偏贵区", "tone": "amber", "min": hi, "max": round(hi * 1.5, 2), "conclusion": "高于资产底参考区间，须以防减值与经营恢复验证", "weighing": "谨防资产减值继续侵蚀净资产"},
+                {"label": "极端定价", "tone": "red", "min": round(hi * 1.5, 2), "max": 9999, "conclusion": "若继续上行将由预期与流动性驱动，缺乏资产底支撑", "weighing": "高波动阶段严控下行风险"},
+            ]
+        else:
+            bz = round(price, 2)
+            data["midPoint"] = bz
+            data["fairRange"] = {"low": bz, "high": bz,
+                                 "lowCap": round(mcap, 2) if isinstance(mcap, (int, float)) else None,
+                                 "highCap": round(mcap, 2) if isinstance(mcap, (int, float)) else None,
+                                 "text": f"{bz} 元（仅现价占位，不构成估值）",
+                                 "capText": "信息不足/不参与"}
+            data["levels"] = {"fairLow": bz, "fairHigh": bz, "buyZone": bz, "watchLine": bz,
+                              "midPoint": bz, "actionable": False, "safetyDiscount": 0.7,
+                              "note": "信息不足/不参与：现价仅作参考占位，非高确定性买点"}
+            data["buyLine"] = {"zone": bz, "watch": bz, "text": f"参考现价 ≤ {bz} 元（不构成买点）",
+                               "watchText": "仅参考现价", "actionable": False}
+            data["zones"] = [
+                {"label": "击球区", "tone": "green", "min": 0, "max": bz, "conclusion": "信息不足/不参与，现价仅作参考占位", "weighing": "缺可验证锚"},
+                {"label": "偏低区", "tone": "blue", "min": bz, "max": bz, "conclusion": "不参与", "weighing": "仅现价参考"},
+                {"label": "偏贵区", "tone": "amber", "min": bz, "max": bz, "conclusion": "不参与", "weighing": "仅现价参考"},
+                {"label": "极端定价", "tone": "red", "min": bz, "max": 9999, "conclusion": "不参与", "weighing": "仅现价参考"},
+            ]
         data["actionableBuy"] = False
 
 
@@ -1109,7 +1138,7 @@ class ValuationEngine:
                     logger.debug(f"[{code}] 身份字段回填失败: {_ie}")
                 if _recipe is not None and not _recipe.actionable_buy and not _recipe.scenario_caps:
                     try:
-                        _ensure_insufficient_structure(valuation_data, raw_data)
+                        _ensure_insufficient_structure(valuation_data, raw_data, forensics=valuation_data.get("forensics") if isinstance(valuation_data.get("forensics"), dict) else None)
                     except Exception as _ise:  # noqa: BLE001
                         logger.debug(f"[{code}] 信息不足占位结构补全失败: {_ise}")
                 if classification.get("terminal_growth"):
@@ -1182,14 +1211,18 @@ class ValuationEngine:
                     except Exception as e:  # noqa: BLE001
                         logger.debug(f"[{code}] GENERAL盈利地板应用失败: {e}")
                 if _recipe is not None and not _recipe.actionable_buy:
-                    # 无确定性 caps / 仅参考 / 终局 / 信息不足：强制禁用可执行买点（LLM 可能自己给了 buyZone）
+                    # 作者案例口径：reference_only 保留参考买价（不清空 buyZone）；仅标记 actionable=False
                     lv_na = valuation_data.get("levels") if isinstance(valuation_data.get("levels"), dict) else {}
                     bl_na = valuation_data.get("buyLine") if isinstance(valuation_data.get("buyLine"), dict) else {}
                     lv_na["actionable"] = False
-                    lv_na["buyZone"] = None
+                    if _recipe.status == "reference_only" and isinstance(_recipe.scenario_caps, dict) and _recipe.scenario_caps.get("bearCap"):
+                        _sh_na = float(valuation_data.get("shares") or 1.0)
+                        _bz_na = round(float(_recipe.scenario_caps["bearCap"]) * float(getattr(_recipe, "safety_discount", 0.7) or 0.7) / max(_sh_na, 0.01), 2)
+                        if lv_na.get("buyZone") is None:
+                            lv_na["buyZone"] = _bz_na
+                        bl_na["zone"] = lv_na.get("buyZone")
+                        bl_na["text"] = f"参考买价 ≤ {lv_na.get('buyZone')} 元（非高确定性买点）"
                     bl_na["actionable"] = False
-                    bl_na["zone"] = None
-                    bl_na["text"] = "不生成可执行击球区（仅参考区间）"
                     valuation_data["levels"] = lv_na
                     valuation_data["buyLine"] = bl_na
                     valuation_data["actionableBuy"] = False

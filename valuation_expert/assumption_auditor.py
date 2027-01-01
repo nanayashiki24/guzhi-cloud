@@ -534,7 +534,8 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
     safety_discount = 0.7
     discount_origin = "system"
     discount_reason = ""
-    if final_status == "reliable":
+    if final_status in ("reliable", "reference_only"):
+        # 作者案例口径：reference_only 也给参考买价（参考买入价），同样按竞争力算弹性折扣
         div_y = _f(getattr(profile, "derived", {}).get("dividend_yield")) if profile is not None else None
         net_cash = (_f(forensics.get("netIbDebt")) or 0) < 0
         rev_yoy = _f(forensics.get("latestQuarterRevenueYoy"))

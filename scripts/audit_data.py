@@ -73,8 +73,11 @@ def audit_one(o: dict) -> list:
         if all(isinstance(lv.get(k), (int, float)) for k in ref_ks):
             if not all(lv[ref_ks[i]] <= lv[ref_ks[i + 1]] for i in range(3)):
                 issues.append("S3")
+            # 作者案例口径：reference_only / insufficient_anchor 也允许“参考买价 buyZone”（商汤/牧原案例），需 0<buyZone<=watchLine<=fairHigh
             if lv.get("buyZone") is not None:
-                issues.append("S3")
+                bz_a = lv.get("buyZone")
+                if not (isinstance(bz_a, (int, float)) and 0 < bz_a <= lv["watchLine"] + 1e-6 <= lv["fairHigh"] + 1e-6):
+                    issues.append("S3")
         else:
             issues.append("S3")
     elif all(isinstance(lv.get(k), (int, float)) for k in ks):

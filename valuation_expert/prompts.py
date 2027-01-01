@@ -442,7 +442,7 @@ def _build_driver_methodology_core() -> str:
     skip4 = False
     for ln in seg.splitlines():
         if ln.startswith("4. 分价格状态"):
-            lines_out.append("4. 分价格状态（按作者案例弹性折扣，由 Python 计算）：买价 = 保守情景市值 bearCap × 安全折扣（成熟现金牛/牧原/伊利口径 0.9，成长制造 0.7–0.8），允许买价低于合理区间下沿 fairLow；watchLine 锚定中性合理价 midPoint（合理区间下半区 [fairLow, midPoint] 属偏低区而非偏贵区）；非可执行（reference_only / insufficient_anchor）时不生成可执行买点。你只需解释这个买价背后的安全边际与生意确定性含义。")
+            lines_out.append("4. 分价格状态（按作者案例弹性折扣，由 Python 计算）：买价 = 保守情景市值 bearCap × 安全折扣（成熟现金牛/牧原/伊利口径 0.9，成长制造 0.7–0.8），允许买价低于合理区间下沿 fairLow；watchLine 锚定中性合理价 midPoint（合理区间下半区 [fairLow, midPoint] 属偏低区而非偏贵区）；非可执行（reference_only / insufficient_anchor）时不标可执行买点，但仍会按同一弹性折扣或资产参考底给出“参考买价”（作者商汤/牧原案例口径）。你只需解释这个参考/执行买价背后的安全边际与生意确定性含义。")
             continue
         if ln.startswith("5. 跟踪验证"):
             lines_out.append("5. 跟踪验证：量/价/利/现金流四类硬数据触发器 3~4 条，必须能在下一份季报/年报或月度产销公告中直接验证，给出明确的量化证实与证伪门槛。")
@@ -529,7 +529,7 @@ def build_driver_user_prompt(code: str, data_context: str, peers_context: str, r
     lines = [
         f"请为 A 股 {code} 撰写估值报告的完整定性推演（正文汉字严格 2400~2800 字，不要超到 3500 字以上！只输出指定 JSON，严禁输出估值数值字段和 bullBearBalance）。",
         "## 一、Python 权威估值结果（权威锚，解释它，绝不改数字）",
-        f"- 估值状态 status={s.get('status')}（actionableBuy={s.get('actionableBuy')}；false 表示不生成可执行买点，原因见审计纪律）",
+        f"- 估值状态 status={s.get('status')}（actionableBuy={s.get('actionableBuy')}；false 表示非高确定性可执行买点（保留参考买价），原因见审计纪律）",
         f"- 三档市值 caps（亿元）：保守 bearCap={caps_s.get('bearCap')} / 中性 baseCap={caps_s.get('baseCap')} / 乐观 bullCap={caps_s.get('bullCap')}",
         f"- 安全折扣 safetyDiscount={s.get('safetyDiscount')}（买价市值 buyCap = 保守市值 × 折扣；写折扣算式时可引用这些数值）",
         f"- 商业拓扑={((s.get('driverTree') or {}).get('topology'))}，估值模式={((s.get('driverTree') or {}).get('valuationMode'))}，定价权生态位={((s.get('driverTree') or {}).get('pricingPower'))}",

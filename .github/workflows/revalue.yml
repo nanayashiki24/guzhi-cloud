@@ -1,6 +1,9 @@
 name: revalue
 
 on:
+  schedule:
+    # 每周全池重估一次：每周日 06:00（北京时间，UTC 周六 22:00）；全池不赶时间，串行稳妥跑
+    - cron: "0 22 * * 6"
   workflow_dispatch:
     inputs:
       label:
@@ -65,10 +68,12 @@ jobs:
         run: python scripts/sync_pool.py --lenient --out data/seed/pool_week.json
       - id: gen
         env:
-          CODES: ${{ inputs.codes }}
-          SHARD_SIZE: ${{ inputs.shard_size }}
-          LIMIT: ${{ inputs.limit }}
+          CODES: ${{ inputs.codes || '' }}
+          SHARD_SIZE: ${{ inputs.shard_size || '80' }}
+          LIMIT: ${{ inputs.limit || '0' }}
         run: |
+          SHARD_SIZE="${SHARD_SIZE:-80}"
+          LIMIT="${LIMIT:-0}"
           if [ -n "$CODES" ]; then
             M=$(python scripts/make_shards.py --size "$SHARD_SIZE" --codes "$CODES")
           else
@@ -118,7 +123,7 @@ jobs:
         if: failure() && steps.preflight.outcome == 'failure'
         env:
           SHARD_CODES: ${{ matrix.codes }}
-          LABEL: cloud-${{ inputs.label }}-s${{ matrix.shard }}
+          LABEL: cloud-${{ inputs.label || 'weekly' }}-s${{ matrix.shard }}
         run: python scripts/mark_shard_failed.py --codes "$SHARD_CODES" --label "$LABEL"
       - name: 估值 shard ${{ matrix.shard }}（${{ matrix.count }} 只；跑成功一只即实时发布）
         timeout-minutes: 340
@@ -137,7 +142,7 @@ jobs:
           GUZHI_SHARD_BUDGET_MIN: "300"
           GUZHI_SHARD_BUDGET_RESERVE_MIN: "10"
           SHARD_CODES: ${{ matrix.codes }}
-          LABEL: cloud-${{ inputs.label }}-s${{ matrix.shard }}
+          LABEL: cloud-${{ inputs.label || 'weekly' }}-s${{ matrix.shard }}
           CF_PAGES_PROJECT: ${{ secrets.CF_PAGES_PROJECT }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -210,7 +215,7 @@ jobs:
           GUZHI_LLM_MODEL: ${{ secrets.GUZHI_LLM_MODEL }}
           GUZHI_LLM_FALLBACK_MODELS: ${{ secrets.GUZHI_LLM_FALLBACK_MODELS }}
           GUZHI_SEARCH_SUPPLEMENT: "0"
-          TOP_N: ${{ inputs.layer2_redteam_top }}
+          TOP_N: ${{ inputs.layer2_redteam_top || '0' }}
         run: |
           mkdir -p output/data
           python - <<'PYEOF'

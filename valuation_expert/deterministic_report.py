@@ -89,21 +89,26 @@ def build_deterministic_report(code: str, raw_data: dict, forensics: dict, profi
     floor_cap = _f(fl_obj.get("floorCap"))
     floor_price = _f(fl_obj.get("floorPrice"))
     # 现价占位区间（与原版 insufficient_anchor 口径完全一致：fairLow=fairHigh=现价，明确标注仅现价占位不构成估值）
+    _bz_asset = round(float(floor_price), 2) if isinstance(floor_price, (int, float)) and floor_price > 0 else round(price, 2)
+    _hi_asset = max(round(price, 2), _bz_asset)
+    if _hi_asset <= _bz_asset:
+        _hi_asset = round(_bz_asset * 1.05, 2) if isinstance(floor_price, (int, float)) and floor_price > 0 else round(price, 2)
     lv = {
-        "fairLow": round(price, 2), "fairHigh": round(price, 2), "buyZone": None, "watchLine": round(price, 2),
-        "midPoint": round(price, 2), "actionable": False, "safetyDiscount": 0.7, "note": "信息不足/不参与，不生成可执行击球区",
+        "fairLow": _bz_asset, "fairHigh": _hi_asset, "buyZone": _bz_asset, "watchLine": _bz_asset,
+        "midPoint": _bz_asset, "actionable": False, "safetyDiscount": 0.7,
+        "note": "资产底参考买价（未来盈利不作预测，非高确定性买点）" if isinstance(floor_price, (int, float)) and floor_price > 0 else "信息不足/不参与：现价仅作参考占位",
     }
     zones = [
-        {"label": "击球区", "tone": "grey", "min": 0, "max": round(price, 2),
-         "conclusion": "本股处于利润锚失效或估值泡沫状态，现价不是击球区，不设置机械买点。",
-         "weighing": f"核心原因：{info['reason']}。在基本面风险出清或盈利验证前，任何低于现价的反弹都不构成安全边际。"},
-        {"label": "偏低区", "tone": "blue", "min": round(price, 2), "max": round(price, 2),
-         "conclusion": "暂不划分可执行偏低区，本页市值区间仅列示现价作参照。",
+        {"label": "击球区", "tone": "green", "min": 0, "max": _bz_asset,
+         "conclusion": f"参考买价 ≤ {_bz_asset} 元（按资产参考底/现价占位给出，非高确定性买点）。",
+         "weighing": f"核心原因：{info['reason']}。基本面风险出清或盈利验证前，低吸需以资产质量研究为前提。"},
+        {"label": "偏低区", "tone": "blue", "min": _bz_asset, "max": _hi_asset,
+         "conclusion": "参考区间，需按资产质量与现金流跟踪验证，不构成机械买入信号。",
          "weighing": "需等待连续定期报告证明亏损收窄或估值泡沫消化后再重新评估。"},
-        {"label": "偏贵区", "tone": "amber", "min": round(price, 2), "max": round(price, 2),
+        {"label": "偏贵区", "tone": "amber", "min": _hi_asset, "max": round(_hi_asset * 1.5, 2),
          "conclusion": "从收购者视角看，当前价格缺乏已兑现现金流或净资产的充分支撑。",
          "weighing": "若持有仓位，应把后续财报的现金流和负债变化作为去留的硬约束而非押注故事。"},
-        {"label": "极端定价", "tone": "red", "min": round(price, 2), "max": 9999,
+        {"label": "极端定价", "tone": "red", "min": round(_hi_asset * 1.5, 2), "max": 9999,
          "conclusion": "若股价进一步脱离资产底和可实现盈利上行，支撑价格的将主要是流动性与预期博弈。",
          "weighing": "高波动题材阶段回撤速度往往快于业绩改善速度，严禁用补仓摊平代替证伪止损。"},
     ]
@@ -144,10 +149,13 @@ def build_deterministic_report(code: str, raw_data: dict, forensics: dict, profi
             "high52": q.get("high52"), "low52": q.get("low52"),
             "note": "本页由 Layer 0 确定性排雷与现价反向诊断生成（0 次文字推演调用），不作盈利目标价。",
         },
-        "fairRange": {"low": round(price, 2), "high": round(price, 2), "lowCap": round(mcap, 2), "highCap": round(mcap, 2),
-                      "text": f"{round(price, 2)} 元（仅现价占位，不构成估值）", "capText": "信息不足/不参与"},
-        "buyLine": {"zone": None, "watch": round(price, 2), "text": "不生成可执行击球区（不参与）", "watchText": "仅参考现价", "actionable": False},
-        "midPoint": round(price, 2), "levels": lv, "zones": zones,
+        "fairRange": {"low": _bz_asset, "high": _hi_asset,
+                      "lowCap": round(float(fl_obj.get("floorCap") or _bz_asset * shares), 2) if floor_cap else round(mcap, 2),
+                      "highCap": round(mcap, 2),
+                      "text": f"资产底参考买价 {_bz_asset} 元（未来盈利不作预测）" if floor_cap else f"{round(price, 2)} 元（仅现价占位，不构成估值）",
+                      "capText": (f"资产参考底约 {floor_cap:.0f} 亿元" if floor_cap else "信息不足/不参与")},
+        "buyLine": {"zone": _bz_asset, "watch": _bz_asset, "text": f"参考买价 ≤ {_bz_asset} 元（非高确定性买点）", "watchText": "资产底/现价参考", "actionable": False},
+        "midPoint": _bz_asset, "levels": lv, "zones": zones,
         "traps": [
             {"k": "利润锚失效或透支", "fact": f"{info['reason']}；现价总市值 {mcap:.0f} 亿元，PE(TTM) {q.get('pe_ttm') or '亏损'} 倍。",
              "meaning": "在利润无法稳定验证或估值严重透支时，按历史盈利倍数外推会制造虚假的低估假象，必须改用资产底与反向要求检验。"},
