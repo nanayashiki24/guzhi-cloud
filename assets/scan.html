@@ -131,10 +131,10 @@
         <h2 id="listTitle">全部标的</h2>
         <div class="tools">
           <input id="q" class="search" type="search" placeholder="输入代码或名称筛选（如 600519 / 茅台）" />
-          <div class="sortwrap"><select id="sort"><option value="upMid">按上行至中枢↓</option><option value="code">按代码</option><option value="cap">按市值↓</option><option value="pe">按PE↑</option><option value="pb">按PB↑</option><option value="dy">按股息↓</option></select></div>
+          <div class="sortwrap"><select id="sort"><option value="upMid">按上行至中枢↓</option><option value="odds">按参考赔率↓</option><option value="code">按代码</option><option value="cap">按市值↓</option><option value="pe">按PE↑</option><option value="pb">按PB↑</option><option value="dy">按股息↓</option></select></div>
         </div>
         <div class="table-scroll"><table><thead><tr>
-          <th>标的</th><th>价格区</th><th class="r">现价</th><th class="r">中性中枢</th><th class="r">上行至中枢</th><th class="r">PE</th><th class="r">PB</th><th class="r">股息%</th><th class="r">市值(亿)</th>
+          <th>标的</th><th>价格区</th><th class="r">参考赔率</th><th class="r">现价</th><th class="r">中性中枢</th><th class="r">上行至中枢</th><th class="r">PE</th><th class="r">PB</th><th class="r">股息%</th><th class="r">市值(亿)</th>
         </tr></thead><tbody id="tbody"></tbody></table></div>
         <p class="empty hide" id="emptyRow">没有匹配的标的。</p>
       </section>
@@ -196,6 +196,11 @@
       var h = "";
       var pb = it.playbook || "";
       if (pb && PB_LABEL[pb]) h += '<span class="pcode">' + esc(PB_LABEL[pb]) + '</span> ';
+      else if (pb && pb.indexOf("DRIVER_") === 0) {
+        var tp = (it.topology || pb.replace("DRIVER_", ""));
+        var tpName = { "T1": "量价驱动", "T2": "终端网络", "T3": "订单交付", "T4": "缺口/事件", "T5": "现金流/正常化", "T6": "资产参考底", "BRIDGE": "分部收支桥" }[tp.split("_")[1] || tp] || tp;
+        h += '<span class="pcode">' + esc(tpName) + '</span> ';
+      }
       if (it.valuationStatus === "insufficient_anchor") h += '<span class="tag grey">不参与</span> ';
       else if (it.actionableBuy === false || it.valuationStatus === "reference_only") h += '<span class="tag grey">仅参考</span> ';
       return h;
@@ -359,6 +364,7 @@
         if (by === "pe") return (it.pe || 9999);
         if (by === "pb") return (it.pb || 9999);
         if (by === "dy") return -(it.divYield || 0);
+        if (by === "odds") return -(it.oddsRatio != null ? it.oddsRatio : -9999);
         return -upMid(it, p); // upMid 默认：大→小
       };
       list.sort(function (a, b) {
@@ -400,6 +406,7 @@
         html += '<tr class="row" data-href="' + href + '">' +
           '<td><a href="' + href + '" class="pname">' + esc(it.name) + '</a> <span class="pcode">' + esc(it.code) + '</span> ' + statusTags(it) + '</td>' +
           '<td><span class="tag ' + cls + '">' + esc(lab) + '</span></td>' +
+          '<td class="r">' + (it.oddsRatio != null ? fmt(it.oddsRatio, 2) : "—") + '</td>' +
           '<td class="r">' + liveTag + fmt(p) + '</td>' +
           '<td class="r">' + (it.midPoint != null ? fmt(it.midPoint) : "—") + '</td>' +
           '<td class="r ' + umCls + '">' + (isFinite(um) ? (um >= 0 ? "+" : "") + fmt(um, 1) + "%" : "—") + '</td>' +

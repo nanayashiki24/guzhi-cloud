@@ -211,6 +211,11 @@ class OutputManager:
                     "playbook": obj.get("playbook"),
                     "valuationStatus": obj.get("valuationStatus"),
                     "actionableBuy": obj.get("actionableBuy", True),
+                    "oddsRatio": (obj.get("oddsProfile") or {}).get("oddsRatio") if isinstance(obj.get("oddsProfile"), dict) else None,
+                    "floorPrice": (obj.get("downsideFloor") or {}).get("floorPrice") if isinstance(obj.get("downsideFloor"), dict) else None,
+                    "safetyDiscount": (obj.get("levels") or {}).get("safetyDiscount") if isinstance(obj.get("levels"), dict) else None,
+                    "redFlagCount": len((obj.get("forensics") or {}).get("redFlags") or []) if isinstance(obj.get("forensics"), dict) else 0,
+                    "topology": (obj.get("driverTree") or {}).get("topology") if isinstance(obj.get("driverTree"), dict) else None,
                     "zones": [
                         {"min": z.get("min"), "max": z.get("max"),
                          "label": z.get("label"), "tone": z.get("tone")}

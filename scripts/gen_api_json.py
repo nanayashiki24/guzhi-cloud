@@ -120,11 +120,29 @@ def _parse_stock_js(path: Path) -> dict | None:
             "playbook": d.get("playbook") or vr.get("playbook"),
             "methodFamily": d.get("methodFamily"),
             "actionableBuy": d.get("actionableBuy", True),
+            "downsideFloor": d.get("downsideFloor"),
+            "oddsProfile": ({"upsideBasePct": (d.get("oddsProfile") or {}).get("upsideBasePct"),
+                             "downsideFloorPct": (d.get("oddsProfile") or {}).get("downsideFloorPct"),
+                             "oddsRatio": (d.get("oddsProfile") or {}).get("oddsRatio")} if isinstance(d.get("oddsProfile"), dict) else None),
+            "safetyDiscount": (d.get("levels") or {}).get("safetyDiscount") if isinstance(d.get("levels"), dict) else None,
+            "driverTree": _driver_summary(d.get("driverTree")),
             "valuationRecipe": recipe_compact,
             "evidenceUsed": (d.get("evidenceUsed") or [])[:10],
         }
     except Exception:
         return None
+
+
+def _driver_summary(dt_obj):
+    if not isinstance(dt_obj, dict):
+        return None
+    return {
+        "topology": dt_obj.get("topology"), "pricingPower": dt_obj.get("pricingPower"),
+        "valuationMode": dt_obj.get("valuationMode"),
+        "variables": [{"id": v.get("id"), "label": v.get("label"), "unit": v.get("unit"),
+                       "low": v.get("low"), "base": v.get("base"), "high": v.get("high"),
+                       "direction": v.get("direction")} for v in (dt_obj.get("variables") or [])[:10] if isinstance(v, dict)],
+    }
 
 
 def generate(dest: Path | None = None, out_dir: Path | None = None) -> Path:

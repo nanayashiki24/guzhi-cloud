@@ -59,10 +59,11 @@
 
 说明：
 - `price` / `marketCap` / `peTTM` / `pb` 是估值时点快照（非实时行情）；实时行情请自行拉取。
-- `zoneOfPrice` 是按快照价落入的档位；按实时价判断时用 `zones` 自行比较。`valuationStatus=insufficient_anchor`（信息不足/不参与）时 `zoneOfPrice/fairRange/midPoint/buyZone` 为 `null`、`zones` 为空对象；`actionableBuy=false` 的标的即使现价落在区间下沿以下也不构成买点（调用方应展示为“低于参考下沿（非买点）”而不是“击球区”）。
+- `zoneOfPrice` 是按快照价落入的档位；按实时价判断时用 `zones` 自行比较。**边界约定**：`[min, max)` 左闭右开，等于 buyZone 落入偏低区、等于 watchLine 落入偏贵区、等于 fairHigh 落入极端定价。买价允许低于合理区间下沿（弹性折扣口径：buyCap = 保守情景市值 × safetyDiscount，0.9/0.8/0.7），此时四档依次为 `[0, buyZone)` 击球区、`[buyZone, watchLine)` 偏低区（`watchLine = max(buyZone, fairLow)`）、`[watchLine, fairHigh)` 偏贵区、`[fairHigh, +∞)` 极端定价。`valuationStatus=insufficient_anchor`（信息不足/不参与）时 `zoneOfPrice/fairRange/midPoint/buyZone` 为 `null`、`zones` 为空对象；`actionableBuy=false` 的标的即使现价落在区间下沿以下也不构成买点（调用方应展示为“低于参考下沿（非买点）”而不是“击球区”）。
 - `valuationStatus` 是估值可信度状态（2026-12-28 起）：`reliable`（正常）/ `reference_only`（利润锚失效、高负债低 ROE、或成长/产能终局依赖，区间仅参考）/ `insufficient_anchor`（归母净资产≤0 等无可靠锚，区间不可用）。`reference_only`/`insufficient_anchor` 时调用方不应把区间当目标价、也不应把击球区当买入信号。
 - `prRatio` 是市赚率 PR=PE(TTM)/ROE(TTM)（语料收录口径，PR≈1 为合理，仅作交叉诊断）；`earningsPower` 字段含 `roeTTM/prRatio/note`。
 - 2026-12-31 Case-First 新增字段（向后兼容）：`playbook`（作者案例方法族，如 CYCLE_UNIT/CYCLE_PROFIT/CASH_DIVIDEND/CAPACITY_UNIT/HIGH_DEBT/CONTRACT_MFG/SOTP/EVENT_TARGET/ASSET_FLOOR/BANK_PB/INSUFFICIENT 等）、`methodFamily`、`actionableBuy`（false 时 `buyZone` 为空，区间仅参考）、`valuationRecipe`（主/辅助透镜、公式步骤、caps、gaps）、`evidenceUsed`（证据输入及来源/质量）。`valuationStatus` 现由 Recipe 统一判定；`reference_only`/`insufficient_anchor` 或 `actionableBuy=false` 时调用方不得把区间/买点当买入信号。
+- 2027-01-01 DriverTree 通用引擎新增（向后兼容可选字段）：`driverTree`（主营驱动算术树：业务单元 topology T1~T6/BRIDGE、叶变量三档 low/base/high 与单位换算步骤、±10% 敏感性、公式汇总）、`downsideFloor`（按案例口径计算的资产参考底：`equity_minus_ar_inv` 或 `equity_minus_inventory`，`formulaText` 明写算式；非破产精确清算价）、`oddsProfile`（参考赔率：`upsideBasePct`/`downsideFloorPct`/`oddsRatio`，系统指标非作者固定阈值）、`forensics`（净有息债/广义现金/还债年数与 8 项会计红旗）、`bullBearBalance`（多空理由与权重得分）、`thesisReview`（上期核心假设对照 verdict：strengthened/on_track/weakened/falsified）。`valuationRecipe.mode="driver_tree"` 表示由通用驱动引擎生成，`playbook` 形如 `DRIVER_T1` 等。
 - `valuationMode`（可选）= `terminal_growth` 表示“赛道成长型微利/终局依赖”股（寒武纪式终局反推、靠猜），此时区间为概率情景、`valuationStatus` 必为 `reference_only`；未出现该字段为普通估值。
 - `dataTimestamp` 是该股行情/取数日期（不是财报报告期）；`generatedAt` 是本次 API 生成时间（北京时间）。
 - `dataAsOf` 是所有标的中最新的 `dataTimestamp`，`oldestDataTimestamp` 是最旧的；看门狗按 `dataAsOf` 判断新鲜度。

@@ -252,7 +252,7 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
     fixed_asset = _f(b0.get("fixed_asset")) or 0.0
     cip = _f(b0.get("cip")) or 0.0
     inventory = _f(b0.get("inventory")) or 0.0
-    receivables = _f(b0.get("accounts_receivable")) or 0.0
+    receivables = _f(b0.get("accounts_receivable") if b0.get("accounts_receivable") is not None else b0.get("accounts_rece")) or 0.0
     fa_cip = fixed_asset + cip
     heavy_ratio = (fa_cip / ta * 100.0) if (ta and ta > 0) else None
     hard_asset_ratio = ((fa_cip + inventory) / ta * 100.0) if (ta and ta > 0) else None
@@ -402,7 +402,10 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
         "net_debt_to_profit": round((ib - (_f(b0.get("monetary_funds")) or 0.0)) / np_ttm, 2)
         if (ib is not None and np_ttm and np_ttm > 0) else None,
         "minority_equity": _f(b0.get("minority_equity")), "other_equity_tool": _f(b0.get("other_equity_tool")),
-        "inventory": _f(b0.get("inventory")), "accounts_receivable": _f(b0.get("accounts_receivable")),
+        "inventory": _f(b0.get("inventory")), "accounts_receivable": receivables if receivables else None,
+        "notes_receivables": _f(b0.get("notes_receivables")), "trading_fin_assets": _f(b0.get("trading_fin_assets")),
+        "goodwill": _f(b0.get("goodwill")), "intangible_asset": _f(b0.get("intangible_asset")),
+        "long_equity_invest": _f(b0.get("long_equity_invest")),
         "fixed_asset": _f(b0.get("fixed_asset")), "cip": _f(b0.get("cip")),
         "ocf": _f(c0.get("ocf")), "capex": capex, "fcf": fcf, "capex_to_revenue": round(capex_to_rev, 2) if capex_to_rev is not None else None,
         "fixed_plus_cip_ratio": round(heavy_ratio, 2) if heavy_ratio is not None else None,

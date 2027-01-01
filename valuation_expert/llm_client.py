@@ -130,6 +130,30 @@ def classify_llm_error(exc: Exception) -> dict:
     return {"kind": "unknown", "retryable": True, "fatal": False, "status": status}
 
 
+# 2027-01-01：进程级共享限流/并发闸门（按 base_url 或 shared_rate_group 键）。
+# 修复此前主分析 self.llm、路由 _router_llm_client、每次临时新建的 research 实例各有独立 Semaphore/_last_start，
+# 3 套 client 互不节流、并发冲击同一网关的问题。测试可通过 config.shared_rate_group 指定独立键隔离。
+_SHARED_GATES: dict = {}
+_SHARED_GATES_LOCK = threading.Lock()
+
+
+class _GateState:
+    def __init__(self, mc: int):
+        self.sem = threading.Semaphore(mc) if mc > 0 else None
+        self.rate_lock = threading.Lock()
+        self.last_start = 0.0
+        # 取更严（更大）的并发限制/最小间隔：由 group 首次建立后共享，但 min_interval 取各实例最大值在 _pace 内动态读取
+
+
+def _get_shared_gate(key: str, mc: int) -> _GateState:
+    with _SHARED_GATES_LOCK:
+        g = _SHARED_GATES.get(key)
+        if g is None:
+            g = _GateState(mc)
+            _SHARED_GATES[key] = g
+        return g
+
+
 class LLMClient:
     """OpenAI 兼容 API 客户端"""
 
@@ -144,9 +168,11 @@ class LLMClient:
             _mc = int(getattr(config, "max_concurrency", 0) or 0)
         except Exception:  # noqa: BLE001
             _mc = 0
-        self._sem = threading.Semaphore(_mc) if _mc > 0 else None
-        self._rate_lock = threading.Lock()
-        self._last_start = 0.0
+        _grp = str(getattr(config, "shared_rate_group", "") or getattr(config, "base_url", "") or "default")
+        _gate = _get_shared_gate(_grp, _mc)
+        self._sem = _gate.sem
+        self._rate_lock = _gate.rate_lock
+        self._gate = _gate
         self.client = self._make_client()
         logger.info(f"LLM 客户端初始化: model={config.model}（base_url 已配置）")
 
@@ -204,10 +230,11 @@ class LLMClient:
             return
         with self._rate_lock:
             now = time.monotonic()
-            wait = self._min_interval - (now - self._last_start)
-            if self._last_start and wait > 0:
+            last_start = getattr(self._gate, "last_start", 0.0)
+            wait = self._min_interval - (now - last_start)
+            if last_start and wait > 0:
                 self._sleep(wait + random.uniform(0, min(1.0, self._min_interval * 0.25)))
-            self._last_start = time.monotonic()
+            self._gate.last_start = time.monotonic()
 
     def _schedule_pick(self, hour: Optional[int] = None) -> tuple[str, dict]:
         """模型时段调度（hy4 仅北京时间夜间免费，2026-09-11）。

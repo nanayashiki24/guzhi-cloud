@@ -30,7 +30,14 @@ valuation_expert/
     dividend.py                 分红历史
     f9.py                       主营构成（公司披露）
     fetcher.py                  DataFetcher：fetch_all / format_data_context / peers
-  batch_runner.py                估值流水线（数据 → 同业 → LLM → 校验 → 落盘）
+  batch_runner.py                估值流水线入口（pipeline.mode 分流 driver_tree / legacy）
+  deconstructor.py               主营产品解构：业务角色、定价权、商业拓扑 T1~T6/BRIDGE 与动态检索计划
+  dynamic_evidence.py            三级证据：公告直提优先 → 按需联网 JSON → quote 引文核验防幻觉
+  formula_engine.py              安全 AST 算术树求值（LLM 零心算）+ 敏感性 + 5 条交叉透镜
+  assumption_auditor.py          隐含假设审计：作者案例硬规则 vs system 系统护栏分层
+  forensics.py                   收购者视角财务体检：净有息债/还债年数/资产参考底/8 红旗
+  driver_pipeline.py             DriverTree 全流程编排（2~3 次 LLM 常规）
+  thesis_tracker.py              跨期假设账本：上期核心假设兑现/证伪对照
   llm_client.py                  兼容 OpenAI API（含硬看门狗、推理强度、降级链）
   llm_breaker.py                 连续失败熔断（写 .batch_paused）
   validator.py / prompts.py / output_manager.py / method_routing.py ...

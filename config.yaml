@@ -45,3 +45,9 @@ batch:
 data:
   timeout: 15
   cache: true
+
+# 估值流水线模式：driver_tree（默认：主营解构→证据→隐含假设审计→Python 算术树）/ legacy（旧 Playbook Recipe）
+pipeline:
+  mode: "driver_tree"
+  red_team_enabled: false
+  announcements_enabled: true

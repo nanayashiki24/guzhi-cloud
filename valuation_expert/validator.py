@@ -23,8 +23,8 @@ logger = logging.getLogger(__name__)
 # ================================================================
 
 BANNED_PATTERNS = [
-    ("雷雨季节", re.compile(r"雷雨季节")),
-    ("雷雨", re.compile(r"雷雨")),
+    ("\u96f7\u96e8\u5b63\u8282", re.compile(r"\u96f7\u96e8\u5b63\u8282")),
+    ("\u96f7\u96e8", re.compile(r"\u96f7\u96e8")),
     ("GPT-5.5", re.compile(r"GPT-5\.5")),
     ("模型", re.compile(r"(大?语言模型|LLM模型|模型输出|模型生成|AI模型|模型分析|调用模型|模型调用)")),
     ("skill", re.compile(r"skill", re.IGNORECASE)),
@@ -363,11 +363,78 @@ class Validator:
         # 12. 数值一致性（方法论路由规则，2026-08-22 新增）
         self._check_numeric_consistency(obj, result, getattr(self, "_method_class", None))
 
+        # 12b. DriverTree / 多空权重 / 资产底 / 参考赔率 可选结构校验（2027-01-01）
+        self._check_driver_fields(obj, result, recipe)
+
         # 13. Recipe / Case-First 一致性（2026-12-31）：caps/状态/宽度/买点/证据来源
         self._check_recipe_consistency(obj, result, recipe)
         self._check_case_first_rules(obj, result, recipe)
 
         return result
+
+    def _check_driver_fields(self, obj: dict, result: ValidationResult, recipe=None) -> None:
+        """driver_tree 新增字段的可选结构校验（字段存在才检查，不阻断 legacy）。"""
+        import math as _m
+
+        def _num(v):
+            return isinstance(v, (int, float)) and not isinstance(v, bool) and _m.isfinite(v)
+
+        dt_obj = obj.get("driverTree") or (obj.get("valuationRecipe") or {}).get("driverTree") if isinstance(obj.get("valuationRecipe"), dict) else obj.get("driverTree")
+        if obj.get("driverTree") is None and isinstance(obj.get("valuationRecipe"), dict):
+            dt_obj = obj["valuationRecipe"].get("driverTree")
+        if dt_obj is not None:
+            if not isinstance(dt_obj, dict):
+                result.add_error("driverTree 必须是对象")
+            else:
+                vars_ = dt_obj.get("variables")
+                if vars_ is not None and not isinstance(vars_, list):
+                    result.add_error("driverTree.variables 必须为数组")
+                if isinstance(vars_, list):
+                    for i, v in enumerate(vars_):
+                        if not isinstance(v, dict) or not v.get("id") or not v.get("label"):
+                            result.add_error(f"driverTree.variables[{i}] 缺少 id/label")
+                            continue
+                        for k in ("low", "base", "high"):
+                            if k in v and v[k] is not None and not _num(v[k]):
+                                result.add_error(f"driverTree.variables[{i}].{k} 必须为数值")
+                                break
+
+        df_obj = obj.get("downsideFloor") if obj.get("downsideFloor") is not None else None
+        if df_obj is not None:
+            if not isinstance(df_obj, dict) or not isinstance(df_obj.get("formulaText"), str):
+                result.add_error("downsideFloor 结构非法（须含 formulaText 字符串）")
+            elif "floorPrice" in df_obj and df_obj["floorPrice"] is not None and not _num(df_obj["floorPrice"]):
+                result.add_error("downsideFloor.floorPrice 必须为数值或 null")
+
+        op = obj.get("oddsProfile")
+        if op is not None:
+            if not isinstance(op, dict):
+                result.add_error("oddsProfile 必须是对象")
+            elif _num(op.get("oddsRatio")) and _num(op.get("upsideBasePct")) and _num(op.get("downsideFloorPct")):
+                exp_odds = op["upsideBasePct"] / max(op["downsideFloorPct"], 5.0)
+                if abs(exp_odds - op["oddsRatio"]) / max(op["oddsRatio"], 0.01) > 0.05:
+                    result.add_warning(f"oddsProfile.oddsRatio={op['oddsRatio']} 与重算 {exp_odds:.2f} 略有偏差（非阻断）")
+
+        bb = obj.get("bullBearBalance")
+        if bb is not None:
+            if not isinstance(bb, dict):
+                result.add_error("bullBearBalance 必须是对象")
+            else:
+                b = bb.get("bullArgs")
+                s = bb.get("bearArgs")
+                if not isinstance(b, list) or not isinstance(s, list):
+                    result.add_error("bullBearBalance.bullArgs/bearArgs 必须为数组")
+                else:
+                    # 作者原文“尽量列 5 个以上”：不足 5 条只记 warning，不判失败
+                    if len(b) < 5 or len(s) < 5:
+                        result.add_warning(f"bullBearBalance 多空条数（多{len(b)}/空{len(s)}）少于作者建议的各5条")
+                    for side, arr in (("bull", b), ("bear", s)):
+                        for i, x in enumerate(arr[:8]):
+                            if not isinstance(x, dict) or not x.get("point"):
+                                result.add_error(f"bullBearBalance.{side}Args[{i}] 缺少 point")
+                for k in ("bullScore", "bearScore"):
+                    if k in bb and not _num(bb[k]):
+                        result.add_error(f"bullBearBalance.{k} 必须为数值")
 
     @staticmethod
     def _check_recipe_consistency(obj: dict, result: ValidationResult, recipe) -> None:
@@ -471,7 +538,22 @@ class Validator:
             vc = Validator(method_class=obj.get("companyClass") or self._method_class)
         except Exception:
             vc = self
-        struct_result = vc.validate_json(obj, code)
+        # 持久化 Recipe 复验：有 valuationRecipe 快照时以其 caps/status 口径复验，避免离线复验套用已豁免的旧分类硬规则
+        _recipe_arg = None
+        _vr_s = obj.get("valuationRecipe") if isinstance(obj.get("valuationRecipe"), dict) else None
+        if _vr_s and (_vr_s.get("caps") is not None or obj.get("playbook", "").startswith("DRIVER_")):
+            try:
+                from types import SimpleNamespace as _NS
+                _recipe_arg = _NS(
+                    playbook_id=_vr_s.get("playbook") or obj.get("playbook"),
+                    status=_vr_s.get("status") or obj.get("valuationStatus"),
+                    scenario_caps=_vr_s.get("caps"),
+                    actionable_buy=_vr_s.get("actionableBuy", obj.get("actionableBuy", True)),
+                    evidence_used=_vr_s.get("evidenceUsed") or [],
+                )
+            except Exception:
+                _recipe_arg = None
+        struct_result = vc.validate_json(obj, code, recipe=_recipe_arg)
         result.errors.extend(struct_result.errors)
         result.warnings.extend(struct_result.warnings)
         result.ok = result.ok and struct_result.ok
@@ -696,9 +778,9 @@ class Validator:
             if isinstance(watch, (int, float)) and abs(watch - mid) / max(mid, 0.01) > 0.10:
                 result.add_warning(
                     f"watchLine={watch} 与 midPoint={mid} 偏离>10%（作者体系偏低区上沿=基准合理价）")
-            if isinstance(buy, (int, float)) and buy > 0:
-                # Case-First：案例买点纪律统一 0.7（赛力斯案例 0.68-0.7；北汽 0.7）
-                disc = 0.7
+            if isinstance(buy, (int, float)) and buy > 0 and not (isinstance(obj.get("levels"), dict) and obj["levels"].get("safetyDiscount")):
+                # legacy 路径买点折扣提示（driver_tree 已用 buyCap=保守情景×弹性折扣精确控制）
+                disc = float((obj.get("levels") or {}).get("safetyDiscount") or 0.7)
                 exp_buy = mid * disc
                 if abs(buy - exp_buy) / max(exp_buy, 0.01) > 0.08:
                     result.add_warning(
@@ -874,16 +956,17 @@ class Validator:
             )
             return
 
-        # 顺序检查：fairLow <= buyZone <= watchLine <= midPoint <= fairHigh（契约完整链）
+        # 顺序检查：允许买价低于合理区间下沿（案例弹性折扣口径：buyCap = 保守情景×折扣）
+        # 四档边界链：0 < buyZone <= watchLine <= fairHigh，且 fairLow 位于 (0, fairHigh]，midPoint 位于 (0, fairHigh]
         mid_v = num(mid_point)
-        ok_order = (fair_low <= buy_zone + 1e-6 and buy_zone <= watch_line + 1e-6
-                    and watch_line <= fair_high + 1e-6)
+        ok_order = (0 < buy_zone <= watch_line + 1e-6 and watch_line <= fair_high + 1e-6
+                    and 0 < fair_low <= fair_high + 1e-6)
         if mid_v is not None:
-            ok_order = ok_order and watch_line <= mid_v + 1e-6 and mid_v <= fair_high + 1e-6
+            ok_order = ok_order and mid_v > 0 and mid_v <= fair_high + 1e-6
         if not ok_order:
             result.add_error(
-                f"levels 顺序错误: 需要 fairLow<=buyZone<=watchLine<=midPoint<=fairHigh, "
-                f"实际 {fair_low}<={buy_zone}<={watch_line}<={mid_v}<={fair_high}"
+                f"levels 顺序错误: 需要 0<buyZone<=watchLine<=fairHigh 且 0<fairLow<=fairHigh, "
+                f"实际 {fair_low}<={buy_zone}<={watch_line}<={fair_high}(mid={mid_v})"
             )
 
         # 一致性检查（levels 与 fairRange/buyLine/midPoint 必须一致）

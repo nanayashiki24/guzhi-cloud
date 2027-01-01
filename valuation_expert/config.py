@@ -73,6 +73,13 @@ class BatchConfig:
 
 
 @dataclass
+class PipelineConfig:
+    mode: str = "driver_tree"          # driver_tree（通用解构+算术树主路径）/ legacy（原有 Playbook Recipe 路径）
+    red_team_enabled: bool = False     # 默认关闭：不自动为前 15% 标的加跑红队 LLM
+    announcements_enabled: bool = True # 近 180 天公告直连（未配置端点时自动降级）
+
+
+@dataclass
 class DataConfig:
     timeout: int = 15
     cache: bool = True
@@ -86,6 +93,7 @@ class AppConfig:
     data: DataConfig = field(default_factory=DataConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     method_routing: MethodRoutingConfig = field(default_factory=MethodRoutingConfig)
+    pipeline: PipelineConfig = field(default_factory=PipelineConfig)
     # 外部催化事实（catalyst_notes）：{code: text} 或 {"_default": text}；由 --catalyst-file / 配置 / 环境变量注入
     catalyst_notes: Optional[dict] = None
     # 联网搜索补充（research 模型，所有个股；显式 catalyst_notes 优先）
@@ -173,6 +181,10 @@ def load_config(project_root: Optional[Path] = None) -> AppConfig:
     if env_sm:
         config.search_model = env_sm
 
+    env_pm = os.environ.get("GUZHI_PIPELINE_MODE", "").strip()
+    if env_pm in ("driver_tree", "legacy"):
+        config.pipeline.mode = env_pm
+
     return config
 
 
@@ -198,6 +210,10 @@ def _apply_dict(config: AppConfig, data: dict):
         for k, v in data["batch"].items():
             if hasattr(config.batch, k):
                 setattr(config.batch, k, v)
+    if "pipeline" in data and isinstance(data["pipeline"], dict):
+        for k, v in data["pipeline"].items():
+            if hasattr(config.pipeline, k):
+                setattr(config.pipeline, k, v)
     if "data" in data:
         for k, v in data["data"].items():
             if hasattr(config.data, k):

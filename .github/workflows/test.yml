@@ -10,6 +10,8 @@ on:
       - "requirements*.txt"
       - ".github/workflows/test.yml"
       - "config.yaml"
+      - "data/seed/**"
+      - "assets/**"
 
 permissions:
   contents: read
@@ -36,3 +38,7 @@ jobs:
           PY
       - name: pytest
         run: python -m pytest -q tests
+      - name: 作者案例公式与端到端回放
+        run: |
+          python scripts/eval_author_cases.py --golden
+          python scripts/eval_author_cases.py --e2e

@@ -113,6 +113,7 @@ API_SCHEMA = {
         "fairRange [low, high]", "midPoint", "buyZone", "watchLine", "zones", "zoneOfPrice",
         "dataTimestamp", "valuationStatus", "valuationStatusReasons", "prRatio",
         "playbook", "methodFamily", "actionableBuy", "valuationRecipe", "evidenceUsed",
+        "downsideFloor", "oddsProfile", "safetyDiscount", "driverTree",
     ],
     "zoneOrder": ["击球区", "偏低区", "偏贵区", "极端定价"],
     "zoneBoundary": "[min, max)，最后一档 [fairHigh, +∞)",

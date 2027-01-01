@@ -1,7 +1,7 @@
 # 方法学校准说明（2026-12）
 
 本文件记录 `data/seed/methodology.json` / `valuation_expert/method_routing.py` 在
-2026-12 校准所依据的《雷雨季节》语料要点，公开仓库只保留规则摘要与段落主题，
+2026-12 校准所依据的作者公开估值语料语料要点，公开仓库只保留规则摘要与段落主题，
 不复制语料原文。
 
 | 规则/分类 | 语料依据主题（段落位置约为语料母本行号） | 本次校准 |
@@ -132,3 +132,13 @@
 - **前端/API/审计**：scan 页新增“参考下沿以下（非买点）”“信息不足”两个灰档与 playbook/状态标签；单股页对 insufficient 显示“信息不足·不参与”、reference_only 显示“仅参考区间”；API `insufficient_anchor` 时 `zoneOfPrice/fairRange/midPoint/buyZone` 为 null；审计按状态分布统计。
 - **跑道**：shard 预检 `--llm-rounds 3 --llm-round-wait 45`（网关 ConnectTimeout 不再直接放弃 100 只），步骤超时 4→8 分钟。离线回归脚本 `scripts/regress_pipeline.py`（真实底座 + 伪 LLM 回显 Recipe caps）覆盖 41 只失败股 + 飞亚达 + 深天马。
 - 版本：`methodology.json` 待随云端全量重跑更新为 `1.17-fix-round-2027-01-01`。
+
+## 2027-01-01（下午）：通用驱动解构与隐含假设引擎（Blueprint 2027 修订版）
+
+基于外部设计文档 `valuation_refactor_blueprint_2027` 重构，但所有硬规则逐条对照原始语料母本核实：**语料证实的按作者案例硬规则执行；无原文出处的阈值一律标 `origin=system`，不冒充作者铁律**。同时推翻同日上午“买点统一 0.7”的改法——语料直接证明牧原 0.9（53 折扣 10% 为 47–48，L1089）、伊利 0.9（L7535）、北汽 0.7（L7383）、弹性折扣总原则（10%/20%/30% 按竞争力，L8882）。
+
+- **管线**：`pipeline.mode` 默认 `driver_tree`（`legacy` 一键切回上午 Recipe 流程）。流程：底座与公告直连（0 LLM）→ `forensics` 财务体检（0 LLM）→ 同构案例卡（0 LLM）→ `deconstructor` 轻量解构（1 次 low effort）→ `dynamic_evidence` 三级证据（本地公告直提优先，缺关键变量才联网；JSON `quote` 引文核验防幻觉）→ `assumption_auditor` → `formula_engine` 安全 AST 求值与 5 透镜 → 主 LLM 只写推理与多空权重（1 次）→ 程序强写 caps/levels/zones/status。共享网关限流器（`LLMClient` 按 base_url 共享信号量与节流）。
+- **买点与单调链解耦（关键契约变更）**：买价 `buyCap = bearCap × safetyDiscount`（0.9 / 0.8 / 0.7），**允许低于合理区间下沿 `fairLow`**。四档边界：`[0, buyZone)` 击球区、`[buyZone, watchLine)` 偏低区（`watchLine = max(buyZone, fairLow)`）、`[watchLine, fairHigh)` 偏贵区、`[fairHigh, +∞)` 极端定价。标签保持 `击球区/偏低区/偏贵区/极端定价` 不变。
+- **含债口径**：格力原式 `(市值+总负债−合同负债)÷利润`（未减现金）与万科 `(市值+净负债−现金)÷利润`（有重复扣减歧义）并列展示，不再伪造统一作者公式；高负债风险只在净有息债为正且有实质杠杆压力时触发。
+- **资产参考底**：只用有原文出处的算式——商汤 `归母净资产−应收−存货`（不减现金）与双星 `归母净资产−存货`（修正 OCR 空格误读 `9 5亿` 为 95 亿）；不采用自创的固资/票据混合折价系数。
+- **跨期假设追踪**：`thesis_tracker.py` 读取线上公开 API 或本地上一版 JSON，对比上期叶节点 base 假设，输出 `thesisReview`（strengthened/on_track/weakened/falsified），并归档 `output/history/{code}.jsonl`。

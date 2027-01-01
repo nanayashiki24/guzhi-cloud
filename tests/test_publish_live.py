@@ -203,7 +203,11 @@ def test_run_loop_publishes_each_new_stock_and_stops_on_until_file(tmp_path, mon
             time.sleep(0.05)
         assert len(calls) == 1
         _write_watch(watch, "300750")
-        time.sleep(0.3)
+        # 轮询等待而非固定 sleep(0.3)：Windows 冷启动偶发 >0.3s 导致 flaky
+        for _ in range(200):
+            if len(calls) >= 2:
+                break
+            time.sleep(0.05)
         assert len(calls) == 2
         fin.touch()                             # 估值结束：做完当前发布后退出并写 done-file
         t.join(timeout=30)

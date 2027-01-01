@@ -1,333 +1,1526 @@
 {
-  "version": "author-cases.v2-2026-12-31",
-  "description": "作者实际案例的可执行规格（只含结构化公式/公开数字；不含语料原文与私人路径）。作者案例是准则，原则/语录只作参考；原文与机械算式冲突时两者并列记录。",
+  "version": "author-cases.v3-2027-01-01",
+  "description": "作者实际案例的可执行规格 v3（只含结构化公式/公开数字/行号索引，不含笔名与语料原文）。作者案例做法优先于语录；原文与机械算式冲突时两者并列记录于 discrepancy_notes。",
   "cases": [
     {
-      "id": "muyuan_2023", "name": "牧原股份", "code": "002714", "year": 2023,
-      "method_families": ["CYCLE_UNIT", "CYCLE_PROFIT"],
-      "expected_playbooks": ["CYCLE_UNIT", "CYCLE_PROFIT"],
-      "formula_keywords": ["出栏", "头均", "成本", "正常化", "PE"],
-      "required_inputs": ["finance.annual.net_profit", "finance.balance.parent_equity", "op.volume", "op.unit_price", "op.unit_cost"],
+      "id": "muyuan_2023",
+      "name": "牧原股份",
+      "code": "002714",
+      "year": 2023,
+      "method_families": [
+        "CYCLE_UNIT",
+        "CYCLE_PROFIT"
+      ],
+      "expected_playbooks": [
+        "CYCLE_UNIT",
+        "CYCLE_PROFIT"
+      ],
+      "formula_keywords": [
+        "出栏",
+        "头均",
+        "成本",
+        "正常化",
+        "PE"
+      ],
+      "required_inputs": [
+        "finance.annual.net_profit",
+        "finance.balance.parent_equity",
+        "op.volume",
+        "op.unit_price",
+        "op.unit_cost"
+      ],
       "author_case": "出栏6000万头×头均5000元=3000亿；或(猪价−完全成本)×出栏×0.9=利润→10PE",
       "author_stated_result": "出栏6000万头×头均5000元=3000亿元；或(猪价−完全成本)×出栏×0.9=利润→10PE",
-      "buy_rule": null,
-      "status_rule": "正常化/量价情景为 reference_only；有可验证出栏与成本时可用量价主透镜",
-      "discrepancy_notes": [],
+      "buy_rule": {
+        "type": "bear_cap_discount",
+        "discount": 0.9,
+        "anchor_mcap_yi": 2910,
+        "anchor_price_yuan": 53.1,
+        "buy_mcap_yi": 2619,
+        "buy_price_yuan_low": 47.0,
+        "buy_price_yuan_high": 48.0,
+        "source_ref": "语料 L1088-1090"
+      },
+      "status_rule": "量价与正常化利润可验证时主透镜（中枢约2910亿/53.1元，上沿约4780亿/87.35元）；买点=区间下沿×0.9=47~48元（允许低于合理下沿）",
+      "discrepancy_notes": [
+        "(猪价20−完全成本15.5)×6000万头×120kg=324亿；扣少数股东10%后 324×0.9=291.6亿（原文取291亿）×10PE=2910亿（对应53.1元）",
+        "买点=保守区间下沿 53.1元（2910亿）×0.9≈47.8元（原文“折扣10%为47-48附近”），低于合理区间下沿53.1元本身"
+      ],
       "golden": [
-        {"formula": "head_value", "inputs": {"volume_wan": 6000, "head_value_yuan": 5000}, "expected": {"market_cap_yi": 3000.0}}
-      ]
+        {
+          "formula": "head_value",
+          "inputs": {
+            "volume_wan": 6000,
+            "head_value_yuan": 5000
+          },
+          "expected": {
+            "market_cap_yi": 3000.0
+          }
+        }
+      ],
+      "topology": "T1",
+      "pricing_power": "commodity_cyclical",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "expected_safety_discount": 0.9,
+      "source_ref": "语料 L1080-1090"
     },
     {
-      "id": "xinwufeng_2023", "name": "新五丰", "code": "600975", "year": 2023,
-      "method_families": ["CYCLE_UNIT", "CYCLE_PROFIT"],
-      "expected_playbooks": ["CYCLE_UNIT", "CYCLE_PROFIT", "CYCLE_PB"],
-      "formula_keywords": ["出栏", "头均", "PB"],
-      "required_inputs": ["valuation_history.pb_mrq", "op.volume", "op.unit_price"],
+      "id": "xinwufeng_2023",
+      "name": "新五丰",
+      "code": "600975",
+      "year": 2023,
+      "method_families": [
+        "CYCLE_UNIT",
+        "CYCLE_PROFIT"
+      ],
+      "expected_playbooks": [
+        "CYCLE_UNIT",
+        "CYCLE_PROFIT",
+        "CYCLE_PB"
+      ],
+      "formula_keywords": [
+        "出栏",
+        "头均",
+        "PB"
+      ],
+      "required_inputs": [
+        "valuation_history.pb_mrq",
+        "op.volume",
+        "op.unit_price"
+      ],
       "author_case": "季度出栏60万头→年240万×头均3000=72亿；400万→120亿",
       "author_stated_result": "区间70–120亿，中间90亿",
-      "buy_rule": null,
-      "status_rule": "无正盈利/证据不足→reference_only 或 insufficient_anchor",
-      "discrepancy_notes": ["(72+120)/2=96亿，原文中间值90亿；不静默改原文，按机械分区间仍为72–120亿"],
+      "buy_rule": {
+        "type": "balance_zone_note",
+        "zone_low_price": 8.36,
+        "add_window_price": 9.0,
+        "note": "原文平衡点90亿(8.36元)、9元附近加仓窗口，非保守下沿×固定折扣",
+        "source_ref": "语料 L1218-1219"
+      },
+      "status_rule": "未完成 Q2≥100万头/Q3≥140万头 环比兑现验证前，未兑现的400万出栏目标只作 bull；进度未验证 → reference_only",
+      "discrepancy_notes": [
+        "(72+120)/2=96亿，原文取中间平衡点90亿（非严格均值）；原文市值区间写70–120亿，保守头均算式72亿"
+      ],
       "golden": [
-        {"formula": "head_value", "inputs": {"volume_wan": 240, "head_value_yuan": 3000}, "expected": {"market_cap_yi": 72.0}},
-        {"formula": "head_value", "inputs": {"volume_wan": 400, "head_value_yuan": 3000}, "expected": {"market_cap_yi": 120.0}}
-      ]
+        {
+          "formula": "head_value",
+          "inputs": {
+            "volume_wan": 240,
+            "head_value_yuan": 3000
+          },
+          "expected": {
+            "market_cap_yi": 72.0
+          }
+        },
+        {
+          "formula": "head_value",
+          "inputs": {
+            "volume_wan": 400,
+            "head_value_yuan": 3000
+          },
+          "expected": {
+            "market_cap_yi": 120.0
+          }
+        }
+      ],
+      "topology": "T1",
+      "pricing_power": "commodity_cyclical",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "source_ref": "语料 L1212-1219"
     },
     {
-      "id": "yili_2023", "name": "伊利股份", "code": "600887", "year": 2023,
-      "method_families": ["CASH_DIVIDEND"],
-      "expected_playbooks": ["DIVIDEND_BOND"],
-      "formula_keywords": ["分红", "国债", "股息"],
-      "required_inputs": ["dividend", "macro.yield_10y", "finance.annual.net_profit"],
+      "id": "yili_2023",
+      "name": "伊利股份",
+      "code": "600887",
+      "year": 2023,
+      "method_families": [
+        "CASH_DIVIDEND"
+      ],
+      "expected_playbooks": [
+        "DIVIDEND_BOND"
+      ],
+      "formula_keywords": [
+        "分红",
+        "国债",
+        "股息"
+      ],
+      "required_inputs": [
+        "dividend",
+        "macro.yield_10y",
+        "finance.annual.net_profit"
+      ],
       "author_case": "未来分红50-60亿÷10Y国债=1798-2158亿→28-33元",
-      "author_stated_result": "50–60亿÷2.78%=1798–2158亿元→28–33元；+100bp=50/3.8%=1316亿元",
-      "buy_rule": null,
+      "author_stated_result": "未来10年分红50–60亿 ÷ 国债收益率 → 1798–2158亿元，对应28–33元（均值30.5元）；另有10%折扣参考（28附近）",
+      "buy_rule": {
+        "type": "anchor_discount",
+        "discount": 0.9,
+        "note": "语料 L7535“28附近折扣10%”，约25.2元参考",
+        "source_ref": "语料 L7535"
+      },
       "status_rule": "类债锚是下限/交叉，不是无条件目标价",
-      "discrepancy_notes": ["+100bp按2.78+1=3.78%算50亿→1322.75亿；原文按3.8%取整得1316亿；差额为取整口径"],
+      "discrepancy_notes": [
+        "原文只给结果 50–60亿→1798–2158亿，未直接写利率数值；50/1798≈2.781% 为按结果反推的隐含利率（标注 inferred）",
+        "+100bp 压力情景为系统扩展检验（stress_bp 参数），原文未写 3.8%/1316亿 压力测试，不作作者原话"
+      ],
       "golden": [
-        {"formula": "dividend_bond", "inputs": {"dividend_low": 50, "dividend_high": 60, "yield_pct": 2.78, "stress_bp": 100}, "expected": {"market_cap_low_yi": 1798.56, "market_cap_high_yi": 2158.27, "stress_market_cap_low_yi": 1322.75}}
-      ]
+        {
+          "formula": "dividend_bond",
+          "inputs": {
+            "dividend_low": 50,
+            "dividend_high": 60,
+            "yield_pct": 2.78,
+            "stress_bp": 100
+          },
+          "expected": {
+            "market_cap_low_yi": 1798.56,
+            "market_cap_high_yi": 2158.27,
+            "stress_market_cap_low_yi": 1322.75
+          }
+        }
+      ],
+      "topology": "T5",
+      "pricing_power": "monopoly_brand",
+      "expected_status": "reliable",
+      "expected_actionable_buy": true,
+      "expected_safety_discount": 0.9,
+      "source_ref": "语料 L1114-1117, L7535"
     },
     {
-      "id": "cosco_2021", "name": "中远海控", "code": "601919", "year": 2021,
-      "method_families": ["CYCLE_PB", "CYCLE_UNIT"],
-      "expected_playbooks": ["CYCLE_PB", "CYCLE_UNIT"],
-      "formula_keywords": ["PB", "净资产", "单箱", "利润"],
-      "required_inputs": ["valuation_history.pb_mrq", "finance.balance.parent_equity", "op.volume"],
+      "id": "cosco_2021",
+      "name": "中远海控",
+      "code": "601919",
+      "year": 2021,
+      "method_families": [
+        "CYCLE_PB",
+        "CYCLE_UNIT"
+      ],
+      "expected_playbooks": [
+        "CYCLE_PB",
+        "CYCLE_UNIT"
+      ],
+      "formula_keywords": [
+        "PB",
+        "净资产",
+        "单箱",
+        "利润"
+      ],
+      "required_inputs": [
+        "valuation_history.pb_mrq",
+        "finance.balance.parent_equity",
+        "op.volume"
+      ],
       "author_case": "(去年净资产439+今年利润800)×2-3PB=2478-3200亿→15.48-23元；单箱经济性推演",
       "author_stated_result": "(439+800)×2–3PB=2478–3200亿→15.48–23元；单箱(1717−1218)美元×303万TEU×4.57≈370亿",
       "buy_rule": null,
       "status_rule": "周期高景气用资产+当期利润恢复PB，不按PE；无买点",
-      "discrepancy_notes": ["1239×3=3717亿，原文上沿3200亿；按原文PB区间机械计算为2478–3717亿，保留上沿差异"],
+      "discrepancy_notes": [
+        "1239×3=3717亿，原文上沿3200亿；按原文PB区间机械计算为2478–3717亿，保留上沿差异"
+      ],
       "golden": [
-        {"formula": "cycle_pb", "inputs": {"prior_equity": 439, "current_profit": 800, "pb_low": 2, "pb_high": 3}, "expected": {"market_cap_low_yi": 2478.0, "market_cap_high_yi": 3717.0}}
-      ]
+        {
+          "formula": "cycle_pb",
+          "inputs": {
+            "prior_equity": 439,
+            "current_profit": 800,
+            "pb_low": 2,
+            "pb_high": 3
+          },
+          "expected": {
+            "market_cap_low_yi": 2478.0,
+            "market_cap_high_yi": 3717.0
+          }
+        }
+      ],
+      "topology": "CYCLE_PB",
+      "pricing_power": "commodity_cyclical",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false
     },
     {
-      "id": "cambricon_2025", "name": "寒武纪", "code": "688256", "year": 2025,
-      "method_families": ["GROWTH_TERMINAL"],
-      "expected_playbooks": ["GROWTH_TERMINAL"],
-      "formula_keywords": ["TAM", "份额", "利润", "PE", "靠猜"],
-      "required_inputs": ["highlight.describe", "op.tam", "op.market_share", "op.unit_price"],
+      "id": "cambricon_2025",
+      "name": "寒武纪",
+      "code": "688256",
+      "year": 2025,
+      "method_families": [
+        "GROWTH_TERMINAL"
+      ],
+      "expected_playbooks": [
+        "GROWTH_TERMINAL"
+      ],
+      "formula_keywords": [
+        "TAM",
+        "份额",
+        "利润",
+        "PE",
+        "靠猜"
+      ],
+      "required_inputs": [
+        "highlight.describe",
+        "op.tam",
+        "op.market_share",
+        "op.unit_price"
+      ],
       "author_case": "H20缺货60万颗≈600亿→一半落寒武纪→300亿营收×50%=150亿利润×50PE=7500亿（全部靠猜）",
       "author_stated_result": "H20对华销售46亿美元→缺货60万颗≈600亿→一半→300亿营收→150亿利润×50PE=7500亿，全部靠猜",
       "buy_rule": null,
       "status_rule": "reference_only，仅终局/上限；base/情景必须标注靠猜",
       "discrepancy_notes": [],
       "golden": [
-        {"formula": "terminal_profit_pe", "inputs": {"profit_tiers": {"bear": 100, "base": 150, "bull": 200}, "pe_tiers": {"bear": 40, "base": 50, "bull": 60}}, "expected": {"market_cap_yi": {"bear": 4000.0, "base": 7500.0, "bull": 12000.0}}}
-      ]
+        {
+          "formula": "terminal_profit_pe",
+          "inputs": {
+            "profit_tiers": {
+              "bear": 100,
+              "base": 150,
+              "bull": 200
+            },
+            "pe_tiers": {
+              "bear": 40,
+              "base": 50,
+              "bull": 60
+            }
+          },
+          "expected": {
+            "market_cap_yi": {
+              "bear": 4000.0,
+              "base": 7500.0,
+              "bull": 12000.0
+            }
+          }
+        }
+      ],
+      "topology": "T4",
+      "pricing_power": "scarce_frontier",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false
     },
     {
-      "id": "litong_2026", "name": "利通电子", "code": "603629", "year": 2026,
-      "method_families": ["CAPACITY_UNIT"],
-      "expected_playbooks": ["CAPACITY_UNIT"],
-      "formula_keywords": ["产能", "单P", "单价", "净利", "PE"],
-      "required_inputs": ["op.capacity", "op.unit_profit", "op.utilization", "op.orders"],
+      "id": "litong_2026",
+      "name": "利通电子",
+      "code": "603629",
+      "year": 2026,
+      "method_families": [
+        "CAPACITY_UNIT"
+      ],
+      "expected_playbooks": [
+        "CAPACITY_UNIT"
+      ],
+      "formula_keywords": [
+        "产能",
+        "单P",
+        "单价",
+        "净利",
+        "PE"
+      ],
+      "required_inputs": [
+        "op.capacity",
+        "op.unit_profit",
+        "op.utilization",
+        "op.orders"
+      ],
       "author_case": "Q1归母2.71亿/3.3万P→单P年化≈3.28万元；全年4-5万P→12-16亿×30-40PE→640亿",
       "author_stated_result": "Q1 2.71亿年化÷3.3万P≈3.28万元/P/年；4–5万P→12–16亿×30–40PE→640亿元/240元",
       "buy_rule": null,
       "status_rule": "单P/规模证据充分可 reliable；证据缺失→reference_only",
-      "discrepancy_notes": ["索引行17写43.28万元/P，按Q1算术2.71×4÷3.3=3.28；按3.28机械计算4~5万P、30~40PE为393.6~656亿；保留原文640亿近似"],
+      "discrepancy_notes": [
+        "索引行17写43.28万元/P，按Q1算术2.71×4÷3.3=3.28；按3.28机械计算4~5万P、30~40PE为393.6~656亿；保留原文640亿近似"
+      ],
       "golden": [
-        {"formula": "unit_profit_scale", "inputs": {"volume_wan_p": 3.3, "unit_profit_wan_per_p": 3.28}, "expected": {"profit_yi": 10.82}},
-        {"formula": "unit_profit_pe", "inputs": {"volume_low_wan_p": 4, "volume_high_wan_p": 5, "unit_profit_wan_per_p": 3.28, "pe_low": 30, "pe_high": 40}, "expected": {"market_cap_low_yi": 393.6, "market_cap_high_yi": 656.0}}
-      ]
+        {
+          "formula": "unit_profit_scale",
+          "inputs": {
+            "volume_wan_p": 3.3,
+            "unit_profit_wan_per_p": 3.28
+          },
+          "expected": {
+            "profit_yi": 10.82
+          }
+        },
+        {
+          "formula": "unit_profit_pe",
+          "inputs": {
+            "volume_low_wan_p": 4,
+            "volume_high_wan_p": 5,
+            "unit_profit_wan_per_p": 3.28,
+            "pe_low": 30,
+            "pe_high": 40
+          },
+          "expected": {
+            "market_cap_low_yi": 393.6,
+            "market_cap_high_yi": 656.0
+          }
+        }
+      ],
+      "topology": "T1",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false
     },
     {
-      "id": "catl_2021", "name": "宁德时代", "code": "300750", "year": 2021,
-      "method_families": ["GROWTH_VOLUME"],
-      "expected_playbooks": ["GROWTH_ANCHOR", "CYCLE_UNIT", "CAPACITY_UNIT"],
-      "formula_keywords": ["销量", "份额", "单价", "净利", "PE", "空间"],
-      "required_inputs": ["op.volume", "op.market_share", "op.unit_price"],
+      "id": "catl_2021",
+      "name": "宁德时代",
+      "code": "300750",
+      "year": 2021,
+      "method_families": [
+        "GROWTH_VOLUME"
+      ],
+      "expected_playbooks": [
+        "GROWTH_ANCHOR",
+        "CYCLE_UNIT",
+        "CAPACITY_UNIT"
+      ],
+      "formula_keywords": [
+        "销量",
+        "份额",
+        "单价",
+        "净利",
+        "PE",
+        "空间"
+      ],
+      "required_inputs": [
+        "op.volume",
+        "op.market_share",
+        "op.unit_price"
+      ],
       "author_case": "2000万辆×50%新能源×50%份额×5万元×10%净利×20PE=1万亿（空间上限）",
       "author_stated_result": "2000万辆×50%新能源×50%份额=1000万辆×5万元=5000亿×10%=500亿×20PE=1万亿",
       "buy_rule": null,
       "status_rule": "需求空间上限/reference_only，非目标价",
-      "discrepancy_notes": ["2000×50%×50%=500万辆（原文1000万）；500万×5万元=2500亿（原文5000亿）；×10%=250亿（原文500亿）；×20=5000亿（原文1万亿）"],
+      "discrepancy_notes": [
+        "2000×50%×50%=500万辆（原文1000万）；500万×5万元=2500亿（原文5000亿）；×10%=250亿（原文500亿）；×20=5000亿（原文1万亿）"
+      ],
       "golden": [
-        {"formula": "growth_volume", "inputs": {"total_units_wan": 2000, "penetration_pct": 50, "share_pct": 50, "unit_value_yuan": 50000, "net_margin_pct": 10, "pe": 20}, "expected": {"units_wan": 500.0, "revenue_yi": 2500.0, "profit_yi": 250.0, "market_cap_yi": 5000.0}}
-      ]
+        {
+          "formula": "growth_volume",
+          "inputs": {
+            "total_units_wan": 2000,
+            "penetration_pct": 50,
+            "share_pct": 50,
+            "unit_value_yuan": 50000,
+            "net_margin_pct": 10,
+            "pe": 20
+          },
+          "expected": {
+            "units_wan": 500.0,
+            "revenue_yi": 2500.0,
+            "profit_yi": 250.0,
+            "market_cap_yi": 5000.0
+          }
+        }
+      ],
+      "topology": "T1",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false
     },
     {
-      "id": "vanke_2024", "name": "万科A", "code": "000002", "year": 2024,
-      "method_families": ["HIGH_DEBT_EV"],
-      "expected_playbooks": ["HIGH_DEBT", "ASSET_FLOOR"],
-      "formula_keywords": ["含债", "负债", "利润", "真实PE"],
-      "required_inputs": ["finance.balance.total_liabilities", "finance.balance.contract_liab", "finance.ttm.net_profit"],
+      "id": "vanke_2024",
+      "name": "万科A",
+      "code": "000002",
+      "year": 2024,
+      "method_families": [
+        "HIGH_DEBT_EV"
+      ],
+      "expected_playbooks": [
+        "HIGH_DEBT",
+        "ASSET_FLOOR"
+      ],
+      "formula_keywords": [
+        "含债",
+        "负债",
+        "利润",
+        "真实PE"
+      ],
+      "required_inputs": [
+        "finance.balance.total_liabilities",
+        "finance.balance.contract_liab",
+        "finance.ttm.net_profit"
+      ],
       "author_case": "(市值2200+净负债9000−现金1900)÷300亿利润=30倍真实PE",
       "author_stated_result": "真实PE=(2200+9000−1900)/300≈30倍；净负债9000/450=20年",
       "buy_rule": null,
       "status_rule": "地产开发主校验含债EV；不因利润锚失效跳过",
-      "discrepancy_notes": ["(2200+9000−1900)/300=31.0倍，原文写30倍；c2又出现扣合同负债/450口径，存在重复扣减；均保留"],
+      "discrepancy_notes": [
+        "(2200+9000−1900)/300=31.0倍，原文写30倍；原文9000亿为“净负债”又减1900亿现金，存在重复扣减口径歧义（L422）",
+        "另段 L419 用“还9000亿债/300亿利润=30年”（9000/300=30.0）；c2-high-debt.md 自行拼接的统一公式非原文，保留多口径并列"
+      ],
       "golden": [
-        {"formula": "high_debt_ev", "inputs": {"market_cap": 2200, "debt": 9000, "cash": 1900, "profit": 300, "years_profit": 300}, "expected": {"ev_yi": 9300.0, "true_pe": 31.0, "repay_years": 30.0}}
-      ]
+        {
+          "formula": "high_debt_ev",
+          "inputs": {
+            "market_cap": 2200,
+            "debt": 9000,
+            "cash": 1900,
+            "profit": 300,
+            "years_profit": 300
+          },
+          "expected": {
+            "ev_yi": 9300.0,
+            "true_pe": 31.0,
+            "repay_years": 30.0
+          }
+        },
+        {
+          "formula": "full_debt_ev_pe",
+          "inputs": {
+            "mcap_yi": 2200,
+            "total_liab_yi": 9000,
+            "contract_liab_yi": 6900,
+            "profit_yi": 300,
+            "cash_yi": 1900
+          },
+          "expected": {
+            "net_obligation_yi": 200.0,
+            "ev_yi": 2400.0,
+            "true_pe": 8.0
+          }
+        }
+      ],
+      "topology": "BRIDGE",
+      "pricing_power": "toll_spread_processor",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "source_ref": "语料 L419-423, L436"
     },
     {
-      "id": "seres_2023", "name": "赛力斯", "code": "601127", "year": 2023,
-      "method_families": ["REVERSE_PE"],
-      "expected_playbooks": ["REVERSE_PE", "GROWTH_ANCHOR", "GENERAL"],
-      "formula_keywords": ["市值", "PE", "所需", "利润"],
-      "required_inputs": ["quote.market_cap", "peer_pe", "finance.ttm.net_profit"],
+      "id": "gree",
+      "name": "格力电器",
+      "method_families": [
+        "HIGH_DEBT_EV"
+      ],
+      "formula_keywords": [
+        "含债",
+        "合同负债",
+        "真实PE",
+        "利润"
+      ],
+      "author_case": "市值2314亿 + 总负债2554亿 − 合同负债200亿 = 4664亿（机械4668亿）÷ 利润290亿 ≈ 16倍含债真实PE",
+      "discrepancy_notes": [
+        "原文算式 2314+2554−200=4664（机械=4668，差4亿为心算），4664÷290=16.08≈16PE，4668÷290=16.1PE",
+        "原文只扣合同负债200亿，未减货币资金；系统含债函数因此将 cash_yi 默认设为0、显式区分是否扣现金",
+        "原文仅说“负债影响估值，负债越高估值水平越低”，未判“稳健”；同日/同系列对格力另有管理层转型偏谨慎看法"
+      ],
+      "golden": [
+        {
+          "formula": "full_debt_ev_pe",
+          "inputs": {
+            "mcap_yi": 2314,
+            "total_liab_yi": 2554,
+            "contract_liab_yi": 200,
+            "profit_yi": 290,
+            "cash_yi": 0
+          },
+          "expected": {
+            "net_obligation_yi": 2354.0,
+            "ev_yi": 4668.0,
+            "true_pe": 16.1,
+            "repay_years": 8.12
+          }
+        }
+      ],
+      "code": "000651",
+      "year": 2021,
+      "expected_playbooks": [
+        "HIGH_DEBT"
+      ],
+      "required_inputs": [
+        "finance.balance.total_liabilities",
+        "finance.balance.contract_liab",
+        "finance.ttm.net_profit"
+      ],
+      "author_stated_result": "(2314+2554−200)÷290 ≈ 16倍真实PE；负债越高估值水平越低",
+      "buy_rule": null,
+      "status_rule": "含债EV/还债年数作为诊断主校验（reference_only）；原文该段未判“稳健可买”，全语料对格力偏谨慎",
+      "topology": "BRIDGE",
+      "pricing_power": "monopoly_brand",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "source_ref": "语料 L9217"
+    },
+    {
+      "id": "seres_2023",
+      "name": "赛力斯",
+      "code": "601127",
+      "year": 2023,
+      "method_families": [
+        "REVERSE_PE"
+      ],
+      "expected_playbooks": [
+        "REVERSE_PE",
+        "GROWTH_ANCHOR",
+        "GENERAL"
+      ],
+      "formula_keywords": [
+        "市值",
+        "PE",
+        "所需",
+        "利润"
+      ],
+      "required_inputs": [
+        "quote.market_cap",
+        "peer_pe",
+        "finance.ttm.net_profit"
+      ],
       "author_case": "1300亿市值÷20倍（理想22/比亚迪21/长安15）=需60亿利润才支撑",
-      "author_stated_result": "1300亿÷20倍≈需60亿利润；1575亿×0.68≈1080亿买点",
-      "buy_rule": {"type": "case_discount", "target_mcap_yi": 1575, "discount_low": 0.68, "discount_high": 0.70, "note": "1575×0.68=1071亿；原文≈1080亿"},
+      "author_stated_result": "1300亿÷20倍≈需60亿利润支撑（机械65亿）；2024-08-29 推算1800亿收入×3.5%净利率×25PE=1575亿，区间1200–1575亿，折扣参考1000–1080亿（66–71元）",
+      "buy_rule": {
+        "type": "case_range",
+        "target_range_yi": [
+          1200,
+          1575
+        ],
+        "buy_mcap_range_yi": [
+          1000,
+          1080
+        ],
+        "implied_discount_low": 0.635,
+        "implied_discount_high": 0.9,
+        "note": "原文直接给折扣区间1000–1080亿（约0.635–0.90，相对上限1575约0.635–0.686）；0.68为此前系统反推近似",
+        "source_ref": "语料 L9301-9304"
+      },
       "status_rule": "reverse PE 一般 reference_only；买点仅参考案例条件",
-      "discrepancy_notes": ["1300/20=65亿，原文60亿；1575×0.68=1071亿，原文1080亿（近似/不同折扣）"],
+      "discrepancy_notes": [
+        "1300/20=65亿，原文取约60亿",
+        "原文买价写区间1000–1080亿，未写固定0.68折；按1575上限折算约0.635–0.686，0.68为系统反推近似值"
+      ],
       "golden": [
-        {"formula": "reverse_pe", "inputs": {"market_cap": 1300, "peer_pe": 20}, "expected": {"required_profit_yi": 65.0}}
-      ]
+        {
+          "formula": "reverse_pe",
+          "inputs": {
+            "market_cap": 1300,
+            "peer_pe": 20
+          },
+          "expected": {
+            "required_profit_yi": 65.0
+          }
+        },
+        {
+          "formula": "profit_pe",
+          "inputs": {
+            "profit_yi": 63.00000000000001,
+            "pe": 25
+          },
+          "expected": {
+            "market_cap_yi": 1575.0
+          }
+        }
+      ],
+      "source_ref": "语料 L9301-9304, 同业反推段"
     },
     {
-      "id": "luxshare_2021", "name": "立讯精密", "code": "002475", "year": 2021,
-      "method_families": ["CONTRACT_MFG"],
-      "expected_playbooks": ["CONTRACT_MFG", "GROWTH_ANCHOR", "GENERAL"],
-      "formula_keywords": ["代工", "PE", "利润"],
-      "required_inputs": ["finance.ttm.net_profit", "quote.pe_ttm"],
+      "id": "luxshare_2021",
+      "name": "立讯精密",
+      "code": "002475",
+      "year": 2021,
+      "method_families": [
+        "CONTRACT_MFG"
+      ],
+      "expected_playbooks": [
+        "CONTRACT_MFG",
+        "GROWTH_ANCHOR",
+        "GENERAL"
+      ],
+      "formula_keywords": [
+        "代工",
+        "PE",
+        "利润"
+      ],
+      "required_inputs": [
+        "finance.ttm.net_profit",
+        "quote.pe_ttm"
+      ],
       "author_case": "代工厂10-15PE→700-1000亿，股价15-20元",
       "author_stated_result": "代工10–15PE→700–1000亿元",
       "buy_rule": null,
       "status_rule": "代工优先于高负债C2；10–15PE",
-      "discrepancy_notes": ["按70亿利润×15PE=1050亿；原文上沿1000亿（或利润略低），保留近似"],
+      "discrepancy_notes": [
+        "按70亿利润×15PE=1050亿；原文上沿1000亿（或利润略低），保留近似"
+      ],
       "golden": [
-        {"formula": "contract_mfg", "inputs": {"profit_yi": 70, "pe_low": 10, "pe_high": 15}, "expected": {"market_cap_low_yi": 700.0, "market_cap_high_yi": 1050.0}}
-      ]
+        {
+          "formula": "contract_mfg",
+          "inputs": {
+            "profit_yi": 70,
+            "pe_low": 10,
+            "pe_high": 15
+          },
+          "expected": {
+            "market_cap_low_yi": 700.0,
+            "market_cap_high_yi": 1050.0
+          }
+        }
+      ],
+      "topology": "T1",
+      "pricing_power": "oem_contract_mfg",
+      "expected_status": "reliable",
+      "expected_actionable_buy": true
     },
     {
-      "id": "baic_2024", "name": "北汽蓝谷", "code": "600733", "year": 2024,
-      "method_families": ["EVENT_TARGET"],
-      "expected_playbooks": ["EVENT_TARGET", "GENERAL", "ASSET_FLOOR"],
-      "formula_keywords": ["目标", "市值", "买点", "0.7"],
-      "required_inputs": ["forecast", "quote.market_cap"],
+      "id": "baic_2024",
+      "name": "北汽蓝谷",
+      "code": "600733",
+      "year": 2024,
+      "method_families": [
+        "EVENT_TARGET"
+      ],
+      "expected_playbooks": [
+        "EVENT_TARGET",
+        "GENERAL",
+        "ASSET_FLOOR"
+      ],
+      "formula_keywords": [
+        "目标",
+        "市值",
+        "买点",
+        "0.7"
+      ],
+      "required_inputs": [
+        "forecast",
+        "quote.market_cap"
+      ],
       "author_case": "S9 50万×10-12万辆→500-600亿；打7折350亿买入（6.27元），600亿减仓（7.19元）",
       "author_stated_result": "价值500–600亿×0.7=350亿≈6.27元买点；600亿≈7.19元减仓",
-      "buy_rule": {"type": "target_discount", "target_low_yi": 500, "target_high_yi": 600, "discount": 0.7, "buy_mcap_yi": 350, "buy_per_share_yuan": 6.27, "sell_per_share_yuan": 7.19, "falsify": "定价40万<50万或大定弱即离场"},
-      "status_rule": "事件/新品情景 reference_only；买点=目标低端×0.7",
-      "discrepancy_notes": [],
+      "buy_rule": {
+        "type": "target_discount",
+        "target_low_yi": 500,
+        "target_high_yi": 600,
+        "discount": 0.7,
+        "buy_mcap_yi": 350,
+        "buy_per_share_yuan": 6.27,
+        "sell_per_share_yuan": 7.19,
+        "falsify": "定价40万<50万或大定弱即离场"
+      },
+      "status_rule": "事件/新品预期情景；复盘案例明确给出保守下沿500亿×0.7=350亿买点（6.27元，低于区间下沿8.96元本身）",
+      "discrepancy_notes": [
+        "原文复盘写“价值500-600亿市值…500亿市值打7折就是350亿买入6.27元、600亿减仓7.19元”；测算区间下沿（500亿≈8.96元）与买点350亿（6.27元）分属不同层次，买价低于合理区间下沿",
+        "buy_rule 中 0.7 为复盘后验给出的历史买点参考；系统对未兑现事件默认 reference_only 不自动生成买点"
+      ],
       "golden": [
-        {"formula": "event_target", "inputs": {"volume_wan": 50, "asp_low_yuan": 100000, "asp_high_yuan": 120000, "discount": 0.7, "shares_yi": 55.82}, "expected": {"target_low_yi": 500.0, "target_high_yi": 600.0, "buy_mcap_yi": 350.0, "buy_per_share_yuan": 6.27}}
-      ]
+        {
+          "formula": "event_target",
+          "inputs": {
+            "volume_wan": 50,
+            "asp_low_yuan": 100000,
+            "asp_high_yuan": 120000,
+            "discount": 0.7,
+            "shares_yi": 55.82
+          },
+          "expected": {
+            "target_low_yi": 500.0,
+            "target_high_yi": 600.0,
+            "buy_mcap_yi": 350.0,
+            "buy_per_share_yuan": 6.27
+          }
+        }
+      ],
+      "topology": "T4",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "source_ref": "语料 L7380-7385, L7391"
     },
     {
-      "id": "tianqi_2022", "name": "天齐锂业", "code": "002466", "year": 2022,
-      "method_families": ["CYCLE_PROFIT"],
-      "expected_playbooks": ["CYCLE_PROFIT", "CYCLE_PB", "CYCLE_UNIT"],
-      "formula_keywords": ["利润", "PE", "10"],
-      "required_inputs": ["finance.ttm.net_profit", "valuation_history.pb_mrq"],
+      "id": "tianqi_2022",
+      "name": "天齐锂业",
+      "code": "002466",
+      "year": 2022,
+      "method_families": [
+        "CYCLE_PROFIT"
+      ],
+      "expected_playbooks": [
+        "CYCLE_PROFIT",
+        "CYCLE_PB",
+        "CYCLE_UNIT"
+      ],
+      "formula_keywords": [
+        "利润",
+        "PE",
+        "10"
+      ],
+      "required_inputs": [
+        "finance.ttm.net_profit",
+        "valuation_history.pb_mrq"
+      ],
       "author_case": "今年赚120亿，1200亿市值合理（10PE）；光合理没用，买入赚不到钱",
       "author_stated_result": "120亿×10PE=1200亿元",
       "buy_rule": null,
       "status_rule": "盈利周期股可按正常化/当前盈利×周期PE；PB只做交叉",
       "discrepancy_notes": [],
       "golden": [
-        {"formula": "profit_pe", "inputs": {"profit_yi": 120, "pe": 10}, "expected": {"market_cap_yi": 1200.0}}
-      ]
+        {
+          "formula": "profit_pe",
+          "inputs": {
+            "profit_yi": 120,
+            "pe": 10
+          },
+          "expected": {
+            "market_cap_yi": 1200.0
+          }
+        }
+      ],
+      "topology": "T1",
+      "pricing_power": "commodity_cyclical",
+      "expected_status": "reliable",
+      "expected_actionable_buy": true
     },
     {
-      "id": "nanji_2022", "name": "南极电商", "code": "002127", "year": 2022,
-      "method_families": ["SOTP"],
-      "expected_playbooks": ["SOTP", "GENERAL"],
-      "formula_keywords": ["分部", "净利", "PE", "SOTP"],
-      "required_inputs": ["segments", "op.segment_profit"],
+      "id": "nanji_2022",
+      "name": "南极电商",
+      "code": "002127",
+      "year": 2022,
+      "method_families": [
+        "SOTP"
+      ],
+      "expected_playbooks": [
+        "SOTP",
+        "GENERAL"
+      ],
+      "formula_keywords": [
+        "分部",
+        "净利",
+        "PE",
+        "SOTP"
+      ],
+      "required_inputs": [
+        "segments",
+        "op.segment_profit"
+      ],
       "author_case": "分部收支14−1−2−5=6亿；14×25=350亿；15PE→3.5元",
       "author_stated_result": "分部净利14−1−2−5=6亿；14×25=350亿；15PE→3.5元",
       "buy_rule": null,
       "status_rule": "有分部经济数据才SOTP；否则 insufficient",
-      "discrepancy_notes": ["14−1−2−5=6亿×15PE=90亿，与14×25=350亿、15PE→3.5元口径不一致；需拆分分部收入/GMV/利润口径后再加总"],
+      "discrepancy_notes": [
+        "14−1−2−5=6亿×15PE=90亿，与14×25=350亿、15PE→3.5元口径不一致；需拆分分部收入/GMV/利润口径后再加总"
+      ],
       "golden": [
-        {"formula": "profit_bridge", "inputs": {"revenue": 14, "cost_items": [1, 2, 5]}, "expected": {"profit_yi": 6.0}},
-        {"formula": "profit_pe", "inputs": {"profit_yi": 6, "pe": 15}, "expected": {"market_cap_yi": 90.0}}
-      ]
+        {
+          "formula": "profit_bridge",
+          "inputs": {
+            "revenue": 14,
+            "cost_items": [
+              1,
+              2,
+              5
+            ]
+          },
+          "expected": {
+            "profit_yi": 6.0
+          }
+        },
+        {
+          "formula": "profit_pe",
+          "inputs": {
+            "profit_yi": 6,
+            "pe": 15
+          },
+          "expected": {
+            "market_cap_yi": 90.0
+          }
+        }
+      ],
+      "topology": "BRIDGE",
+      "pricing_power": "toll_spread_processor",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false
     },
     {
-      "id": "penghui_2025", "name": "鹏辉能源", "code": "300438", "year": 2025,
-      "method_families": ["CAPACITY_UNIT"],
-      "expected_playbooks": ["CAPACITY_UNIT"],
-      "formula_keywords": ["产能", "单价", "利用率", "净利率", "PE", "敏感性"],
-      "required_inputs": ["op.capacity", "op.unit_price", "op.utilization", "op.unit_cost"],
+      "id": "penghui_2025",
+      "name": "鹏辉能源",
+      "code": "300438",
+      "year": 2025,
+      "method_families": [
+        "CAPACITY_UNIT"
+      ],
+      "expected_playbooks": [
+        "CAPACITY_UNIT"
+      ],
+      "formula_keywords": [
+        "产能",
+        "单价",
+        "利用率",
+        "净利率",
+        "PE",
+        "敏感性"
+      ],
+      "required_inputs": [
+        "op.capacity",
+        "op.unit_price",
+        "op.utilization",
+        "op.unit_cost"
+      ],
       "author_case": "大储40GW×0.29=116亿，小储20GW×0.38×88%，消费35+动力10，合计213亿×6.5%=13.84亿；价格±10%敏感性",
       "author_stated_result": "合计213亿×6.5%=13.84亿；0.36→0.40(+0.04元/Wh)×44.5亿Wh=+1.78亿≈Q3净利87%",
       "buy_rule": null,
       "status_rule": "产能/单价/利用率/净利率齐备可算；单价敏感性必须展示",
-      "discrepancy_notes": ["116+66.88+35+10=227.88亿，原文合计213亿；×6.5%=14.81亿 vs 原文13.84亿；保留原文并记录冲突"],
+      "discrepancy_notes": [
+        "116+66.88+35+10=227.88亿，原文合计213亿；×6.5%=14.81亿 vs 原文13.84亿；保留原文并记录冲突"
+      ],
       "golden": [
-        {"formula": "capacity_revenue", "inputs": {"capacity_gw": 40, "price_yuan_per_wh": 0.29, "utilization_pct": 100}, "expected": {"revenue_yi": 116.0}},
-        {"formula": "capacity_revenue", "inputs": {"capacity_gw": 20, "price_yuan_per_wh": 0.38, "utilization_pct": 88}, "expected": {"revenue_yi": 66.88}},
-        {"formula": "capacity_profit", "inputs": {"capacity_gw": 40, "price_yuan_per_wh": 0.29, "utilization_pct": 100, "net_margin_pct": 6.5}, "expected": {"revenue_yi": 116.0, "profit_yi": 7.54}},
-        {"formula": "price_sensitivity", "inputs": {"volume_yi_wh": 44.5, "delta_yuan_per_wh": 0.04}, "expected": {"delta_profit_yi": 1.78}}
-      ]
+        {
+          "formula": "capacity_revenue",
+          "inputs": {
+            "capacity_gw": 40,
+            "price_yuan_per_wh": 0.29,
+            "utilization_pct": 100
+          },
+          "expected": {
+            "revenue_yi": 116.0
+          }
+        },
+        {
+          "formula": "capacity_revenue",
+          "inputs": {
+            "capacity_gw": 20,
+            "price_yuan_per_wh": 0.38,
+            "utilization_pct": 88
+          },
+          "expected": {
+            "revenue_yi": 66.88
+          }
+        },
+        {
+          "formula": "capacity_profit",
+          "inputs": {
+            "capacity_gw": 40,
+            "price_yuan_per_wh": 0.29,
+            "utilization_pct": 100,
+            "net_margin_pct": 6.5
+          },
+          "expected": {
+            "revenue_yi": 116.0,
+            "profit_yi": 7.54
+          }
+        },
+        {
+          "formula": "price_sensitivity",
+          "inputs": {
+            "volume_yi_wh": 44.5,
+            "delta_yuan_per_wh": 0.04
+          },
+          "expected": {
+            "delta_profit_yi": 1.78
+          }
+        }
+      ],
+      "topology": "T1",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false
     },
     {
-      "id": "shenghong_2025", "name": "胜宏科技", "code": "300476", "year": 2025,
-      "method_families": ["CAPACITY_UNIT"],
-      "expected_playbooks": ["CAPACITY_UNIT", "GROWTH_ANCHOR"],
-      "formula_keywords": ["产能", "单价", "利用率", "净利", "PE"],
-      "required_inputs": ["finance.balance.cip", "finance.cashflow.capex", "op.capacity"],
+      "id": "shenghong_2025",
+      "name": "胜宏科技",
+      "code": "300476",
+      "year": 2025,
+      "method_families": [
+        "CAPACITY_UNIT"
+      ],
+      "expected_playbooks": [
+        "CAPACITY_UNIT",
+        "GROWTH_ANCHOR"
+      ],
+      "formula_keywords": [
+        "产能",
+        "单价",
+        "利用率",
+        "净利",
+        "PE"
+      ],
+      "required_inputs": [
+        "finance.balance.cip",
+        "finance.cashflow.capex",
+        "op.capacity"
+      ],
       "author_case": "产能×单价×利用率→营收×净利率→利润×PE；实际43.1亿 vs 预期35-38亿",
       "author_stated_result": "实际利润43.1亿高于预期35–38亿；上行情景常低估，带±50%",
       "buy_rule": null,
       "status_rule": "量价假设与敏感性必须展示；缺数据→insufficient_anchor",
       "discrepancy_notes": [],
       "golden": [
-        {"formula": "scenario_band", "inputs": {"low": 35, "high": 38}, "expected": {"mid_yi": 36.5}}
-      ]
+        {
+          "formula": "scenario_band",
+          "inputs": {
+            "low": 35,
+            "high": 38
+          },
+          "expected": {
+            "mid_yi": 36.5
+          }
+        }
+      ],
+      "topology": "T1",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reliable",
+      "expected_actionable_buy": true
     },
     {
-      "id": "cosco_special_2024", "name": "中远海特", "code": "600428", "year": 2024,
-      "method_families": ["CYCLE_PROFIT"],
-      "expected_playbooks": ["CYCLE_PROFIT", "CYCLE_PB", "CYCLE_UNIT"],
-      "formula_keywords": ["利润", "PE", "PB"],
-      "required_inputs": ["finance.ttm.net_profit", "valuation_history.pb_mrq"],
+      "id": "cosco_special_2024",
+      "name": "中远海特",
+      "code": "600428",
+      "year": 2024,
+      "method_families": [
+        "CYCLE_PROFIT"
+      ],
+      "expected_playbooks": [
+        "CYCLE_PROFIT",
+        "CYCLE_PB",
+        "CYCLE_UNIT"
+      ],
+      "formula_keywords": [
+        "利润",
+        "PE",
+        "PB"
+      ],
+      "required_inputs": [
+        "finance.ttm.net_profit",
+        "valuation_history.pb_mrq"
+      ],
       "author_case": "假设利润22亿兑现，参照海控5-10PE→110-220亿→5-10元；当前5.94已反映",
       "author_stated_result": "22亿×5–10PE=110–220亿元→5–10元",
       "buy_rule": null,
       "status_rule": "周期正常化利润×周期PE；现价已反映则仅在gap",
       "discrepancy_notes": [],
       "golden": [
-        {"formula": "profit_pe_range", "inputs": {"profit_yi": 22, "pe_low": 5, "pe_high": 10, "shares_yi": 22}, "expected": {"market_cap_low_yi": 110.0, "market_cap_high_yi": 220.0, "per_share_low_yuan": 5.0, "per_share_high_yuan": 10.0}}
-      ]
+        {
+          "formula": "profit_pe_range",
+          "inputs": {
+            "profit_yi": 22,
+            "pe_low": 5,
+            "pe_high": 10,
+            "shares_yi": 22
+          },
+          "expected": {
+            "market_cap_low_yi": 110.0,
+            "market_cap_high_yi": 220.0,
+            "per_share_low_yuan": 5.0,
+            "per_share_high_yuan": 10.0
+          }
+        }
+      ],
+      "topology": "T1",
+      "pricing_power": "toll_spread_processor",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false
     },
     {
-      "id": "will_2021", "name": "韦尔股份", "code": "603501", "year": 2021,
-      "method_families": ["REVERSE_PE"],
-      "expected_playbooks": ["REVERSE_PE", "GROWTH_ANCHOR", "GENERAL"],
-      "formula_keywords": ["市值", "利润", "PE", "反推"],
-      "required_inputs": ["quote.market_cap", "finance.ttm.net_profit"],
+      "id": "will_2021",
+      "name": "韦尔股份",
+      "code": "603501",
+      "year": 2021,
+      "method_families": [
+        "REVERSE_PE"
+      ],
+      "expected_playbooks": [
+        "REVERSE_PE",
+        "GROWTH_ANCHOR",
+        "GENERAL"
+      ],
+      "formula_keywords": [
+        "市值",
+        "利润",
+        "PE",
+        "反推"
+      ],
+      "required_inputs": [
+        "quote.market_cap",
+        "finance.ttm.net_profit"
+      ],
       "author_case": "市值÷利润反推：韦尔3亿利润1200亿市值 vs 长春高新45亿利润500亿市值",
       "author_stated_result": "韦尔3亿利润/1200亿市值；长春高新45亿利润/500亿市值",
       "buy_rule": null,
       "status_rule": "反推方法只作判断现值是否透支，非目标价",
       "discrepancy_notes": [],
       "golden": [
-        {"formula": "implied_pe", "inputs": {"market_cap": 1200, "profit": 3}, "expected": {"implied_pe": 400.0}}
-      ]
+        {
+          "formula": "implied_pe",
+          "inputs": {
+            "market_cap": 1200,
+            "profit": 3
+          },
+          "expected": {
+            "implied_pe": 400.0
+          }
+        }
+      ],
+      "topology": "T5",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false
     },
     {
-      "id": "csh_2021", "name": "长春高新", "code": "000661", "year": 2021,
-      "method_families": ["REVERSE_PE"],
-      "expected_playbooks": ["REVERSE_PE", "GENERAL", "DIVIDEND_BOND"],
-      "formula_keywords": ["市值", "利润", "PE", "反推"],
-      "required_inputs": ["quote.market_cap", "finance.ttm.net_profit"],
+      "id": "csh_2021",
+      "name": "长春高新",
+      "code": "000661",
+      "year": 2021,
+      "method_families": [
+        "REVERSE_PE"
+      ],
+      "expected_playbooks": [
+        "REVERSE_PE",
+        "GENERAL",
+        "DIVIDEND_BOND"
+      ],
+      "formula_keywords": [
+        "市值",
+        "利润",
+        "PE",
+        "反推"
+      ],
+      "required_inputs": [
+        "quote.market_cap",
+        "finance.ttm.net_profit"
+      ],
       "author_case": "45亿利润对应500亿市值反推",
       "author_stated_result": "45亿利润→500亿市值（隐含约11倍PE）",
       "buy_rule": null,
       "status_rule": "反推方法只作参考",
       "discrepancy_notes": [],
       "golden": [
-        {"formula": "implied_pe", "inputs": {"market_cap": 500, "profit": 45}, "expected": {"implied_pe": 11.11}}
-      ]
+        {
+          "formula": "implied_pe",
+          "inputs": {
+            "market_cap": 500,
+            "profit": 45
+          },
+          "expected": {
+            "implied_pe": 11.11
+          }
+        }
+      ],
+      "topology": "T5",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false
     },
     {
-      "id": "shuangxing_2024", "name": "双星新材", "code": "002585", "year": 2024,
-      "method_families": ["ASSET_FLOOR"],
-      "expected_playbooks": ["ASSET_FLOOR", "GENERAL"],
-      "formula_keywords": ["净资产", "库存", "折扣", "清算"],
-      "required_inputs": ["finance.balance.parent_equity", "finance.balance.inventory"],
-      "author_case": "净资产9.5亿，库存归0剩7.5亿，再打折扣→资产/清算价",
-      "author_stated_result": "净资产9.5亿，库存归0剩7.5亿，再打折扣",
+      "id": "shuangxing_2024",
+      "name": "双星新材",
+      "code": "002585",
+      "year": 2024,
+      "method_families": [
+        "ASSET_FLOOR"
+      ],
+      "expected_playbooks": [
+        "ASSET_FLOOR",
+        "GENERAL"
+      ],
+      "formula_keywords": [
+        "净资产",
+        "库存",
+        "折扣",
+        "清算"
+      ],
+      "required_inputs": [
+        "finance.balance.parent_equity",
+        "finance.balance.inventory"
+      ],
+      "author_case": "净资产约95亿（OCR空格作“9 5亿”），扣减库存后剩约75亿（“7 5亿”）；另提及按破产价格买入、把应收账款也考虑归零",
+      "author_stated_result": "净资产95亿，扣减库存后剩75亿，再打折/按破产价参考（具体折扣率原文未给数字）",
       "buy_rule": null,
       "status_rule": "仅资产重/清算型；折后为参考底，不用于轻资产品牌股",
-      "discrepancy_notes": ["“再打折扣”未给具体折扣率；golden用70%示例，需在输出标注为假设"],
+      "discrepancy_notes": [
+        "语料原文为“9 5亿…还剩下7 5亿”（OCR在数字中插入空格）：实为约95亿净资产、扣减后约75亿（与双星实际股本净资产量级一致）；此前版本误读为9.5亿/7.5亿",
+        "原文“再打折扣/破产价格”未给具体折扣率；asset_floor 默认只扣库存减值不打折（base_discount_pct 默认 None），若打折须在 gaps 标为系统假设"
+      ],
       "golden": [
-        {"formula": "asset_floor", "inputs": {"net_assets": 9.5, "inventory": 2.0, "inventory_haircut_pct": 100, "base_discount_pct": 70}, "expected": {"adjusted_equity_yi": 7.5, "asset_floor_yi": 5.25}}
-      ]
+        {
+          "formula": "asset_floor",
+          "inputs": {
+            "net_assets": 95,
+            "inventory": 20
+          },
+          "expected": {
+            "adjusted_equity_yi": 75.0,
+            "asset_floor_yi": 75.0
+          }
+        }
+      ],
+      "topology": "T6",
+      "pricing_power": "commodity_cyclical",
+      "expected_status": "insufficient_anchor",
+      "expected_actionable_buy": false,
+      "source_ref": "语料 L5753-5763"
+    },
+    {
+      "id": "sse_2024_07",
+      "name": "上证指数（2024年7月估算）",
+      "code": "IDX:000001",
+      "target_type": "index",
+      "year": 2024,
+      "method_families": [
+        "INDEX_PE"
+      ],
+      "expected_playbooks": [],
+      "formula_keywords": [
+        "利润",
+        "PE",
+        "总市值",
+        "点位"
+      ],
+      "required_inputs": [
+        "index.mcap",
+        "index.net_profit"
+      ],
+      "author_case": "2024-07-08 指数2922点、沪市总市值45.43万亿、2023年沪市净利4.22万亿；若压缩到10倍PE→42.2万亿→下跌约222点到2700点左右",
+      "author_stated_result": "10倍PE对应42.2万亿市值，下跌7.6%、222点，2700点左右",
+      "buy_rule": null,
+      "status_rule": "宏观/指数情景推演（reference_only），非个股买点",
+      "discrepancy_notes": [
+        "42.2/45.43−1=−7.11%（原文写−7.6%），机械下跌约208点（2922×(42.2/45.43)=2714.3点，原文按跌幅222点估到2700点左右）"
+      ],
+      "golden": [
+        {
+          "formula": "index_pe_valuation",
+          "inputs": {
+            "point": 2922,
+            "mcap_yi": 454300,
+            "profit_yi": 42200,
+            "pe": 10
+          },
+          "expected": {
+            "target_mcap_yi": 422000,
+            "target_point": 2714.3,
+            "change_pct": -7.11,
+            "drop_points": 207.7
+          }
+        }
+      ],
+      "topology": "INDEX_PE",
+      "pricing_power": "toll_spread_processor",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "source_ref": "语料 L9280-9294"
+    },
+    {
+      "id": "sse_2024_11",
+      "name": "上证指数（2024年11月估算）",
+      "code": "IDX:000001_TOP",
+      "target_type": "index",
+      "year": 2024,
+      "method_families": [
+        "INDEX_PE"
+      ],
+      "expected_playbooks": [],
+      "formula_keywords": [
+        "利润",
+        "15",
+        "GDP",
+        "80%",
+        "总市值",
+        "点位"
+      ],
+      "required_inputs": [
+        "index.mcap",
+        "index.net_profit",
+        "macro.gdp"
+      ],
+      "author_case": "路径1：2024全年沪市利润约4.29万亿（较2023年4.22万亿增长1.8%）×15PE≈64.43万亿 vs 当前沪市市值54.09万亿→+约19%，指数约4100点；路径2：GDP 126×1.049≈132万亿，按80%对应总市值105万亿，对照当前沪深总市值89.33万亿→+约18%",
+      "author_stated_result": "两路径综合上证指数高点约4090–4129点（约4100点附近）",
+      "buy_rule": null,
+      "status_rule": "宏观/指数情景推演（reference_only）",
+      "discrepancy_notes": [
+        "路径1：4.22×1.018=4.29596万亿（原文取4.29）；4.29×15=64.35万亿（原文写64.43），64.35/54.09=1.1897（+18.97%），对应点位4129.0点，恰好等于原文综合区间上沿4129",
+        "路径2：原文写“132/105=1.183”，机械 132/105=1.257；但1.183精确等于目标市值(132.174×80%=105.74万亿)÷当前市值89.33万亿=1.1837（+18.37%），故原文是除法写法笔误，经济含义为目标总市值105.74万亿对照现市值",
+        "目标市值占GDP比例采用原文明确的 80% 单点，不用未经语料证实的 70/85/100% 分档"
+      ],
+      "golden": [
+        {
+          "formula": "index_pe_valuation",
+          "inputs": {
+            "point": 3470.66,
+            "mcap_yi": 540900,
+            "profit_yi": 42900,
+            "pe": 15
+          },
+          "expected": {
+            "target_mcap_yi": 643500,
+            "target_point": 4129.0,
+            "change_pct": 18.97
+          }
+        },
+        {
+          "formula": "index_macro_cross",
+          "inputs": {
+            "gdp_yi": 1321740,
+            "target_ratio_pct": 80,
+            "current_mcap_yi": 893300
+          },
+          "expected": {
+            "target_mcap_yi": 1057392,
+            "mcap_ratio": 1.1837,
+            "upside_pct": 18.37
+          }
+        }
+      ],
+      "topology": "INDEX_PE",
+      "pricing_power": "toll_spread_processor",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "source_ref": "语料 L9273-9277"
+    },
+    {
+      "id": "changan_2024",
+      "name": "长安汽车",
+      "code": "000625",
+      "year": 2024,
+      "method_families": [
+        "BRIDGE"
+      ],
+      "expected_playbooks": [],
+      "formula_keywords": [
+        "销量",
+        "单价",
+        "亏损",
+        "补贴",
+        "收支桥"
+      ],
+      "required_inputs": [
+        "op.volume",
+        "finance.ttm.revenue"
+      ],
+      "author_case": "Q1销量69.21万辆（+13.87%），ASP 5.35万 vs 去年6.25万，单车降约0.9万；燃油车补贴阿维塔（营收56亿亏36亿）与深蓝（营收258亿亏29亿）",
+      "author_stated_result": "单车均价下降0.9万（5.35万 vs 6.25万），燃油车对新能源车亏损进行补贴；回复中提及价值13.5–14元向下波动10%合理",
+      "buy_rule": {
+        "type": "case_commentary_note",
+        "price_range_yuan": [
+          13.5,
+          14.0
+        ],
+        "discount_note": 0.9,
+        "note": "出自评论回复（L2285），非正式估值长文主结论",
+        "source_ref": "语料 L2285-2286"
+      },
+      "status_rule": "含亏损新业务补贴结构的 mixed 业务需收支桥拆解；分部口径不全时 reference_only",
+      "discrepancy_notes": [
+        "原文同段写“销售额增长7%”，但给出 本期370.2亿 vs 去年同期380亿（机械同比−2.58%）；两组口径并列保留，按实际销售额370.2/380机械计算ASP=5.35万 vs 6.25万（与原文5.35/6.25一致）",
+        "370.2亿÷69.2113万辆=5.349万元、380亿÷60.7808万辆=6.252万元，差额−0.903万元（原文写0.9万）；原文另写单位“万”对应乘10000口径",
+        "13.5–14元与10%波动来自评论回复（L2285），非正式长文主结论"
+      ],
+      "golden": [
+        {
+          "formula": "unit_asp_check",
+          "inputs": {
+            "revenue_cur_yi": 370.2,
+            "volume_cur": 69.2113,
+            "revenue_prev_yi": 380.0,
+            "volume_prev": 60.7808
+          },
+          "expected": {
+            "volume_yoy_pct": 13.87,
+            "asp_cur": 53488.375,
+            "asp_diff": -9031.368
+          }
+        },
+        {
+          "formula": "unit_asp_check",
+          "inputs": {
+            "revenue_cur_yi": 370.2,
+            "volume_cur": 692113,
+            "revenue_prev_yi": 380.0,
+            "volume_prev": 607808,
+            "unit_div": 100000000
+          },
+          "expected": {
+            "asp_cur": 53488.375,
+            "asp_diff": -9031.368
+          }
+        }
+      ],
+      "topology": "BRIDGE",
+      "pricing_power": "oem_contract_mfg",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "source_ref": "语料 L7548-7571, L2285-2286"
+    },
+    {
+      "id": "sensetime_2024",
+      "name": "商汤-W（港股教学案例）",
+      "code": "HK:00020",
+      "target_type": "hk_stock",
+      "year": 2024,
+      "method_families": [
+        "ASSET_FLOOR"
+      ],
+      "expected_playbooks": [],
+      "formula_keywords": [
+        "净资产",
+        "应收账款",
+        "存货",
+        "参考买入价"
+      ],
+      "required_inputs": [
+        "finance.balance.parent_equity",
+        "finance.balance.accounts_receivable",
+        "finance.balance.inventory"
+      ],
+      "author_case": "前景有希望但不明确：净资产254亿−应收41.08亿−存货5.56亿≈207亿作为折扣参考买入价（约0.6港元），未来市值暂时无法预测",
+      "author_stated_result": "254−41−5.56≈207亿作为折扣买入价（股价0.6附近）；预测未来市值暂时无法预测",
+      "buy_rule": null,
+      "status_rule": "insufficient_anchor：不给盈利目标市值，仅展示净资产扣应收/存货后的资产参考底（不减现金）",
+      "discrepancy_notes": [
+        "原文算式写 254−41−5.56=207（机械 254−41=213，213−5.56=207.44≈207）；按精确应收41.08代入为 254−41.08−5.56=207.36亿",
+        "该口径只扣应收与存货、不减货币资金（103亿）也不加回负债（原文以净资产254为起点已扣过全部负债），不套用其它清算系数"
+      ],
+      "golden": [
+        {
+          "formula": "net_asset_bridge",
+          "inputs": {
+            "base_yi": 254,
+            "deduct_items": [
+              41.08,
+              5.56
+            ]
+          },
+          "expected": {
+            "result_yi": 207.36
+          }
+        },
+        {
+          "formula": "net_asset_bridge",
+          "inputs": {
+            "base_yi": 254,
+            "deduct_items": [
+              41.0,
+              5.56
+            ]
+          },
+          "expected": {
+            "result_yi": 207.44
+          }
+        }
+      ],
+      "topology": "T6",
+      "pricing_power": "scarce_frontier",
+      "expected_status": "insufficient_anchor",
+      "expected_actionable_buy": false,
+      "source_ref": "语料 L8895-8900"
+    },
+    {
+      "id": "guosheng_2024",
+      "name": "国晟科技（规划打假案例）",
+      "code": "603778",
+      "year": 2024,
+      "method_families": [
+        "INSUFFICIENT"
+      ],
+      "expected_playbooks": [],
+      "formula_keywords": [
+        "规划",
+        "落地",
+        "框架协议",
+        "质押",
+        "红旗"
+      ],
+      "required_inputs": [
+        "highlight.describe",
+        "op.capex_plan"
+      ],
+      "author_case": "宣传90GW异质结规划 vs 实际落地约8GW；10GW固态一期仅3GWh未量产；约50亿中标多为框架协议；净资产低、质押高、现金流紧张",
+      "author_stated_result": "远期规划兑现缺乏落地与资金支撑（90GW规划对比落地约8GW），不能按规划产能给市值",
+      "buy_rule": null,
+      "status_rule": "unverified_plan 触发 → insufficient_anchor 或 reference_only（附规划兑现红旗），绝不按规划产能×单价给基准市值",
+      "discrepancy_notes": [
+        "原文通过规划/落地数量、框架协议与实单区分、净资产/质押/现金流定性指标打假，并未给出“资金+OCF+在建工程×2.5”的量化承载力公式——承载力倍数仅作为系统软护栏（origin=system），不冒充作者原话"
+      ],
+      "golden": [
+        {
+          "formula": "scenario_band",
+          "inputs": {
+            "low": 8,
+            "high": 8
+          },
+          "expected": {
+            "mid_yi": 8.0
+          }
+        }
+      ],
+      "topology": "T6",
+      "pricing_power": "commodity_cyclical",
+      "expected_status": "insufficient_anchor",
+      "expected_actionable_buy": false,
+      "source_ref": "语料 L9318-9464"
     }
   ],
   "supplementary_cases": [
     {
-      "id": "jichuan", "name": "济川药业", "method_families": ["SOTP"],
-      "formula_keywords": ["分部", "PE", "加总"],
+      "id": "jichuan",
+      "name": "济川药业",
+      "method_families": [
+        "SOTP"
+      ],
+      "formula_keywords": [
+        "分部",
+        "PE",
+        "加总"
+      ],
       "author_case": "16×10+20×20=560亿；长春利润减半→250亿",
       "discrepancy_notes": [],
       "golden": [
-        {"formula": "sotp_segments", "inputs": {"segments": [{"name": "分部A", "profit": 16, "pe": 10}, {"name": "分部B", "profit": 20, "pe": 20}]}, "expected": {"sotp_market_cap_yi": 560.0}}
+        {
+          "formula": "sotp_segments",
+          "inputs": {
+            "segments": [
+              {
+                "name": "分部A",
+                "profit": 16,
+                "pe": 10
+              },
+              {
+                "name": "分部B",
+                "profit": 20,
+                "pe": 20
+              }
+            ]
+          },
+          "expected": {
+            "sotp_market_cap_yi": 560.0
+          }
+        }
       ]
     },
     {
-      "id": "chalco_marketing", "name": "中铝营销", "method_families": ["CYCLE_PB"],
-      "formula_keywords": ["毛利", "PB", "抵销"],
+      "id": "chalco_marketing",
+      "name": "中铝营销",
+      "method_families": [
+        "CYCLE_PB"
+      ],
+      "formula_keywords": [
+        "毛利",
+        "PB",
+        "抵销"
+      ],
       "author_case": "1.8%毛利→0.5PB；抵销-1175.86亿",
       "discrepancy_notes": []
     },
     {
-      "id": "gree", "name": "格力电器", "method_families": ["HIGH_DEBT_EV"],
-      "formula_keywords": ["含债", "PE", "利润"],
-      "author_case": "(2314+2554−200)/290≈16PE",
-      "discrepancy_notes": [],
-      "golden": [
-        {"formula": "high_debt_ev", "inputs": {"market_cap": 2314, "debt": 2554, "cash": 200, "profit": 290}, "expected": {"ev_yi": 4668.0, "true_pe": 16.1}}
-      ]
-    },
-    {
-      "id": "topway", "name": "拓维信息", "method_families": ["GROWTH_TERMINAL"],
-      "formula_keywords": ["利润", "PE", "终局", "三档"],
+      "id": "topway",
+      "name": "拓维信息",
+      "method_families": [
+        "GROWTH_TERMINAL"
+      ],
+      "formula_keywords": [
+        "利润",
+        "PE",
+        "终局",
+        "三档"
+      ],
       "author_case": "三档300-480/400-700/180-240亿",
       "discrepancy_notes": []
     },
     {
-      "id": "bank_case", "name": "银行教学案例", "method_families": ["BANK_PB"],
-      "formula_keywords": ["PB", "普通股权益", "不良", "拨备"],
+      "id": "bank_case",
+      "name": "银行教学案例",
+      "method_families": [
+        "BANK_PB"
+      ],
+      "formula_keywords": [
+        "PB",
+        "普通股权益",
+        "不良",
+        "拨备"
+      ],
       "author_case": "PB×普通股权益；bear 0.3–0.5PB，极端0.1PB；资产质量+分红/国债辅助",
       "discrepancy_notes": []
     }

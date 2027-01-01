@@ -80,6 +80,26 @@ def fix(d: dict, company_class: str | None = None,
 
     # 作者买点体系：midPoint/watchLine=baseCap/股本；buyZone=mid×0.7（不低于fairLow）
     base_cap = num(sc.get("baseCap"))
+    _vr_c = d.get("valuationRecipe") if isinstance(d.get("valuationRecipe"), dict) else {}
+    if d.get("_driver_tree_mode") or _vr_c.get("mode") == "driver_tree":
+        # DriverTree：程序已按 buyCap 写好 buyZone 与单调链，只保证 0<buy<=watch<=hi
+        lo = max(lo, 0.01)
+        bz = buy_zone if isinstance(buy_zone, (int, float)) and buy_zone > 0 else lo
+        bz = min(bz, hi)
+        wl = watch if isinstance(watch, (int, float)) and watch >= bz else bz
+        wl = min(wl, hi)
+        md = mid if isinstance(mid, (int, float)) and 0 < mid <= hi else round(lo, 2)
+        levels.update({"fairLow": lo, "fairHigh": hi, "buyZone": bz, "watchLine": wl, "midPoint": md})
+        d["midPoint"] = md
+        buy["zone"], buy["watch"] = bz, wl
+        buy["text"] = f"≤ {bz} 元"
+        zones = d.get("zones", [])
+        if isinstance(zones, list) and len(zones) == 4:
+            for z, (mn, mx) in zip(zones, [(0, bz), (bz, wl), (wl, hi), (hi, 9999)]):
+                if isinstance(z, dict):
+                    z["min"], z["max"] = mn, mx
+        changed.append("driver_tree 分区边界保序对齐")
+        return True, changed
     use_author = (isinstance(base_cap, (int, float)) and base_cap > 0
                   and isinstance(shares, (int, float)) and shares > 0)
     if use_author:

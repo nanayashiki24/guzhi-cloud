@@ -119,6 +119,7 @@ def main() -> int:
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--case", help="代码或 case id")
     ap.add_argument("--golden", action="store_true")
+    ap.add_argument("--e2e", action="store_true", help="离线端到端回放（跑 tests/test_driver_case_e2e.py 与 golden）")
     ap.add_argument("--fixture-only", action="store_true")
     ap.add_argument("--search", action="store_true")
     ap.add_argument("--json", action="store_true")
@@ -131,6 +132,14 @@ def main() -> int:
             print(f"未找到案例: {args.case}")
             return 1
 
+    if args.e2e:
+        import subprocess, sys as _sys
+        rc1 = subprocess.call([_sys.executable, "-m", "pytest", "-q", "tests/test_driver_case_e2e.py"],
+                              cwd=str(Path(__file__).resolve().parent.parent))
+        if rc1 != 0:
+            print("作者案例 e2e 回放未通过")
+            return 1
+        args.golden = True
     if args.golden or args.fixture_only:
         checks = [run_case_golden(c) for c in cases]
         bad = [x for x in checks if not x["ok"]]

@@ -38,6 +38,13 @@ class AuthorCase:
     status_rule: str = ""
     discrepancy_notes: tuple[str, ...] = ()
     golden: tuple[dict, ...] = ()
+    topology: str = ""
+    pricing_power: str = ""
+    expected_status: str = ""
+    expected_actionable_buy: Optional[bool] = None
+    expected_safety_discount: Optional[float] = None
+    source_ref: str = ""
+    target_type: str = "stock"
 
 
 def _load_doc() -> dict:
@@ -68,6 +75,13 @@ def _to_case(raw: dict) -> AuthorCase:
         status_rule=str(raw.get("status_rule") or ""),
         discrepancy_notes=tuple(str(x) for x in (raw.get("discrepancy_notes") or [])),
         golden=tuple(raw.get("golden") or []),
+        topology=str(raw.get("topology") or ""),
+        pricing_power=str(raw.get("pricing_power") or ""),
+        expected_status=str(raw.get("expected_status") or ""),
+        expected_actionable_buy=raw.get("expected_actionable_buy"),
+        expected_safety_discount=raw.get("expected_safety_discount"),
+        source_ref=str(raw.get("source_ref") or ""),
+        target_type=str(raw.get("target_type") or "stock"),
     )
 
 

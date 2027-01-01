@@ -25,7 +25,8 @@ from typing import Optional
 from ..utils import normalize_code, market_of, symbol_of, safe_float
 from .common import make_session
 from .dividend import fetch_dividend
-from .f9 import fetch_segments
+from .f9 import fetch_segments, fetch_segment_detail
+from .announcements import fetch_announcements
 from .finance import fetch_finance, fetch_forecast, fetch_peer_summary
 from .highlight import fetch_highlight
 from .profile import fetch_profile
@@ -269,17 +270,18 @@ class DataFetcher:
         tasks = {
             "quote": lambda: self.fetch_quote(code),
             "profile": lambda: fetch_profile(code, market, _sess()),
-            "finance": lambda: fetch_finance(code, market, num_periods=6, session=_sess()),
+            "finance": lambda: fetch_finance(code, market, num_periods=10, session=_sess()),
             "dividend": lambda: fetch_dividend(code, session=_sess()),
             "segments": lambda: fetch_segments(code),
             "forecast": lambda: fetch_forecast(code, market, session=_sess()),
             "valuation_history": lambda: fetch_valuation_history(code, market, _sess()),
             "macro": lambda: fetch_bond_yield(_sess()),
             "highlight": lambda: fetch_highlight(code, _sess()),
+            "announcements": lambda: fetch_announcements(code),
         }
         defaults = {"quote": {}, "profile": {}, "finance": {},
                     "dividend": [], "segments": [], "forecast": [],
-                    "valuation_history": {}, "macro": {}, "highlight": {}}
+                    "valuation_history": {}, "macro": {}, "highlight": {}, "announcements": []}
         fetch_errors: dict = {}
         import time
         deadline = time.time() + 45
@@ -295,6 +297,11 @@ class DataFetcher:
                     data[k] = defaults[k]
         finally:
             ex.shutdown(wait=False, cancel_futures=True)
+        try:
+            data["segment_detail"] = fetch_segment_detail(code)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[{code}] 分部演进解析失败: {type(e).__name__}")
+            data["segment_detail"] = {"segment_history": [], "region_segments": []}
         data["_fetch_errors"] = fetch_errors
 
         data["name"] = (data["quote"].get("name")
@@ -412,8 +419,11 @@ class DataFetcher:
                     extra += f", 合同负债 {b.get('contract_liab')}"
                 if b.get("other_equity_tool") is not None:
                     extra += f", 其他权益工具 {b.get('other_equity_tool')}"
-                for key, label in (("accounts_rece", "应收账款"), ("inventory", "存货"),
+                for key, label in (("accounts_rece", "应收账款"), ("notes_receivables", "应收票据"),
+                                   ("receivables_financing", "应收款项融资"), ("inventory", "存货"),
                                    ("cip", "在建工程"), ("fixed_asset", "固定资产"),
+                                   ("goodwill", "商誉"), ("intangible_asset", "无形资产"),
+                                   ("long_equity_invest", "长期股权投资"), ("trading_fin_assets", "交易性金融资产/理财"),
                                    ("short_loan", "短期借款"), ("long_loan", "长期借款"),
                                    ("bond_payable", "应付债券"), ("lease_liab", "租赁负债"),
                                    ("current_liab_1y", "一年内到期非流动负债"),
@@ -453,22 +463,58 @@ class DataFetcher:
                     f"归母净利 {a.get('net_profit', '?')}, 扣非 {a.get('deduct_profit', '?')}, "
                     f"毛利率 {a.get('gross_margin', '?')}%, ROE {a.get('roe', '?')}%, "
                     f"经营现金流 {a.get('ocf', '?')}, 资本开支 {a.get('capex', '?')}, "
-                    f"自由现金流 {a.get('fcf', '?')}, 资产负债率 {a.get('debt_ratio', '?')}%")
+                    f"自由现金流 {a.get('fcf', '?')}, ROIC {a.get('roic', '—')}%, "
+                    f"总股本 {a.get('total_shares', '—')}亿股, 资产负债率 {a.get('debt_ratio', '?')}%")
 
         quarterly = f.get("quarterly") or []
         if quarterly:
-            lines.append("  单季运行率（累计报表差分，亿元）:")
-            for qq in quarterly[:5]:
+            lines.append("  真实单季运行率（单季差分口径，亿元；毛利率为单季毛利÷单季营收）:")
+            for qq in quarterly[:8]:
+                def _pc(v, sign=False):
+                    if not isinstance(v, (int, float)):
+                        return "—"
+                    return f"{'+' if sign and v >= 0 else ''}{v:.1f}%"
                 lines.append(
-                    f"    {qq.get('quarter', '?')}: 营收 {qq.get('revenue', '?')}, "
-                    f"归母净利 {qq.get('net_profit', '?')}, 扣非 {qq.get('deduct_profit', '?')}, "
-                    f"OCF {qq.get('ocf', '?')}, 毛利率 {qq.get('gross_margin', '?')}%")
+                    f"    {qq.get('quarter', '?')}: 营收 {qq.get('revenue', '?')}（同比{_pc(qq.get('revenue_yoy_q'), True)}，"
+                    f"环比{_pc(qq.get('revenue_qoq'), True)}），归母 {qq.get('net_profit', '?')}，扣非 {qq.get('deduct_profit', '?')}"
+                    f"（扣非同比{_pc(qq.get('deduct_yoy_q'), True)}），单季毛利率 {qq.get('gross_margin', '?')}%"
+                    + ("" if qq.get("gross_margin_source") != "ytd_fallback" else "（累计口径回退）")
+                    + f"，OCF {qq.get('ocf', '?')}，FCF {qq.get('fcf', '?')}")
             lq = quarterly[0]
             if isinstance(lq.get("net_profit"), (int, float)) and isinstance(lq.get("revenue"), (int, float)):
                 lines.append(
                     f"    最新单季年化参考: 营收 {round(lq['revenue']*4, 4)} 亿, "
                     f"归母净利 {round(lq['net_profit']*4, 4)} 亿"
-                    f"（{lq.get('quarter')}单季×4，仅作运行率参考，不构成预测）")
+                    f"（{lq.get('quarter')}单季×4，仅作运行率参考，不构成全年预测）")
+        pextra = f.get("profit_extra") or []
+        if pextra:
+            e0 = pextra[0]
+            lines.append(f"  利润表补充（{e0.get('period')}累计）: 投资收益 {e0.get('invest_income', '—')} 亿"
+                         f"（其中对联营合营 {e0.get('invest_joint_income', '—')} 亿，参股不并表），"
+                         f"少数股东损益 {e0.get('minority_profit', '—')} 亿")
+        seg_det = data.get("segment_detail") or {}
+        sh = seg_det.get("segment_history") or []
+        if sh:
+            lines.append("  分部演进与毛利贡献（谁才是真赚钱引擎）:")
+            for h in sh[:3]:
+                rows = h.get("items") or []
+                desc_s = "；".join(
+                    f"{x['item']}: 收入{x.get('revenue')}亿(占{x.get('revenue_pct')}%，同比{x.get('revenue_yoy') if x.get('revenue_yoy') is not None else '—'}%)"
+                    f"毛利贡献{x.get('gross_profit_pct') if x.get('gross_profit_pct') is not None else '—'}%"
+                    f"毛利率{x.get('gross_margin') if x.get('gross_margin') is not None else '—'}%"
+                    for x in rows[:6])
+                lines.append(f"    {h.get('period')}（按{h.get('kind')}）: {desc_s}")
+        regs = seg_det.get("region_segments") or []
+        if regs:
+            lines.append("  境内外/地区分部（最新期）: " + "；".join(
+                f"{r['item']}: 收入{r.get('revenue')}亿(占{r.get('revenue_pct')}%，同比{r.get('revenue_yoy') if r.get('revenue_yoy') is not None else '—'}%，毛利率{r.get('gross_margin') if r.get('gross_margin') is not None else '—'}%)"
+                for r in regs[:5]))
+        anns = data.get("announcements") or []
+        if anns:
+            lines.append("【近180天官方公告摘录（公司公告直抓，一手经营数据）】")
+            for a in anns[:4]:
+                txt = (a.get("text") or "").replace("\n", " ")[:1200]
+                lines.append(f"  - [{a.get('date')}] {a.get('title')}: {txt}")
         lines.append("")
 
         forecast = data.get("forecast") or []

@@ -1,4 +1,4 @@
-"""估值方法路由器（雷雨季节方法论程序化）
+"""估值方法路由器（作者公开语料方法论程序化）
 
 根据 data/seed/methodology.json 的分类规则，对 raw_data 做公司分类，
 生成：
@@ -360,6 +360,15 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
         op_liab_dominant = ib_ratio_eff < 0.35
     _developer = is_developer_industry(industry, _hl.get("industry_l3"))
     _contract_mfg = _contract_mfg_flag(raw_data, industry_text)
+    # 2027-01-01 净现金护栏：账面货币资金已知且有息负债扣除货币资金后≤0（或理财计入后净有息债≤0）时，
+    # 资产负债率高只是应付/预收等经营性负债，非金融非地产不判 C2 高负债偿债困境。
+    _net_ib_for_c2 = None
+    if balance:
+        _b0 = balance[0]
+        _cash0 = _safe(_b0.get("monetary_funds"))
+        _ib0 = sum(_safe(_b0.get(k)) or 0.0 for k in ("short_loan", "long_loan", "bond_payable", "lease_liab", "current_liab_1y"))
+        if _cash0 is not None and ib_ratio is not None:
+            _net_ib_for_c2 = _ib0 - (_cash0 + (_safe(_b0.get("trading_fin_assets")) or 0.0) * 0.85)
     _event_signal = _has_event_hint(raw_data)
     pa = profit_anchor_status(raw_data)
     price = _safe(quote.get("price"))
@@ -450,6 +459,7 @@ def classify(raw_data: dict, methodology: dict | None = None) -> dict:
                     # 净利爆发式增长（利通电子 +349%）的成长公司不应用含债PE压成价值股。
                     and not _consumer_brand
                     and not _contract_mfg
+                    and not (_net_ib_for_c2 is not None and _net_ib_for_c2 <= 0 and not _developer)
                     and not (np_yoy is not None and np_yoy > 100)):
                 ev = f"资产负债率 {debt_ratio:.0f}% > {debt_thr:.0f}%"
                 if ib_ratio is not None:

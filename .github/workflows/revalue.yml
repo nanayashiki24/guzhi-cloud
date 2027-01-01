@@ -43,6 +43,7 @@ jobs:
           GUZHI_LLM_BREAKER_THRESHOLD: "10"
           GUZHI_LLM_FALLBACK_MODELS: ${{ secrets.GUZHI_LLM_FALLBACK_MODELS }}
           GUZHI_SEARCH_SUPPLEMENT: "1"
+          GUZHI_LIVE_BASE: "https://guzhi-cloud.pages.dev"
         # 2027-01-01：prepare 阶段 LLM 预检等待重试（3 轮）且非致命——网关抖动不再打断整轮任务，交给各 shard 预检熔断
         run: python scripts/preflight.py --llm-rounds 3 --llm-round-wait 45 --llm-non-fatal
       - name: 预检失败通知
@@ -87,7 +88,11 @@ jobs:
       - name: 恢复搜索缓存（research 结果跨 shard 复用）
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: output/cache/search
+          path: |
+            output/cache/search
+            output/cache/search_dyn
+            output/cache/ann
+            output/history
           key: guzhi-search-${{ github.run_id }}-s${{ matrix.shard }}
           restore-keys: |
             guzhi-search-
@@ -101,6 +106,7 @@ jobs:
           GUZHI_LLM_MODEL: ${{ secrets.GUZHI_LLM_MODEL }}
           GUZHI_LLM_FALLBACK_MODELS: ${{ secrets.GUZHI_LLM_FALLBACK_MODELS }}
           GUZHI_SEARCH_SUPPLEMENT: "1"
+          GUZHI_LIVE_BASE: "https://guzhi-cloud.pages.dev"
         run: python scripts/preflight.py --llm-only --llm-timeout 20 --llm-attempts 3 --llm-rounds 3 --llm-round-wait 45
       - name: 预检失败写入重试标记
         if: failure() && steps.preflight.outcome == 'failure'
@@ -121,6 +127,7 @@ jobs:
           GUZHI_LLM_MIN_INTERVAL: "3"
           GUZHI_LLM_MAX_CONCURRENCY: "1"
           GUZHI_SEARCH_SUPPLEMENT: "1"
+          GUZHI_LIVE_BASE: "https://guzhi-cloud.pages.dev"
           GUZHI_SHARD_BUDGET_MIN: "300"
           GUZHI_SHARD_BUDGET_RESERVE_MIN: "10"
           SHARD_CODES: ${{ matrix.codes }}
@@ -159,7 +166,11 @@ jobs:
         if: always()
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: output/cache/search
+          path: |
+            output/cache/search
+            output/cache/search_dyn
+            output/cache/ann
+            output/history
           key: guzhi-search-${{ github.run_id }}-s${{ matrix.shard }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

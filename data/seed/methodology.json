@@ -1,7 +1,7 @@
 {
   "schema_version": "methodology.v1",
   "generated": "2026-08-22",
-  "source": "雷雨季节方法论语料（本地语料母本）+ research/backtest_report.md 案例后验结论（2026-12 校准）",
+  "source": "作者公开语料方法论语料（本地语料母本）+ research/backtest_report.md 案例后验结论（2026-12 校准）",
   "classes": {
     "C1_cycle_price": {
       "name": "周期价格型",
@@ -527,12 +527,12 @@
     "C6_sotp_mixed"
   ],
   "priority_note": "C8>C2>C1 前置：银行金融类行业词判定最客观；高负债次之；周期价格型再次。C2>C1 前置：高负债判定最客观（数字阈值）且胜率最高；C6 兜底（任何公司都可用SOTP验证）",
-  "methodology_version": "1.17-fix-round-2027-01-01",
+  "methodology_version": "1.18-driver-tree-2027-01-01",
   "changelog": [
     {
       "version": "1.1-corpus-2026-12",
       "date": "2026-12-24",
-      "note": "按雷雨季节语料校准：C4 多年稳定、C2 高负债 ROE>25% 检查、C7 年度/TTM 口径、M2 条件化区间宽度；补齐 C3 PCB 等关键词"
+      "note": "按作者公开语料语料校准：C4 多年稳定、C2 高负债 ROE>25% 检查、C7 年度/TTM 口径、M2 条件化区间宽度；补齐 C3 PCB 等关键词"
     },
     {
       "version": "1.2-author-levels-2026-12",
@@ -603,6 +603,11 @@
       "version": "1.17-fix-round-2027-01-01",
       "date": "2027-01-01",
       "note": "全量体检修复轮：证据取数日期剥离/量纲白名单/未查到短路/拼接损坏检测（schema 5）；周期PB独立+正常化盈利锚逐档取高；HIGH_DEBT 回归含债EV诊断口径；caps 量级门禁与现市值 3 倍门禁；SOTP 分部利润量级门禁；Recipe caps 存在时 validator 豁免旧分类硬规则；买点折扣统一 0.7；前端/API/审计适配 insufficient_anchor 与非买点；预检多轮等待重试"
+    },
+    {
+      "version": "1.18-driver-tree-2027-01-01",
+      "date": "2027-01-01",
+      "note": "通用驱动解构与隐含假设引擎：主营产品解构（T1~T6商业拓扑）+ 动态定向证据（公告直提优先、quote 引文核验防幻觉）+ 隐含假设审计（进度兑现门禁/均值回归/生态位PE硬区间/弹性折扣）+ Python 安全 AST 算术树求值与 5 透镜；买点折扣回归案例弹性 0.9/0.8/0.7 且允许低于 fairLow；财务底座补真实单季毛利率、商誉/长投/理财/投资收益与分部毛利贡献演进、近 180 天公告直连；跨期假设追踪"
     }
   ],
   "profit_anchor_broken": {
@@ -672,5 +677,5 @@
       }
     ]
   },
-  "version": "1.17-fix-round-2027-01-01"
+  "version": "1.18-driver-tree-2027-01-01"
 }

@@ -78,7 +78,9 @@ def audit_one(o: dict) -> list:
         else:
             issues.append("S3")
     elif all(isinstance(lv.get(k), (int, float)) for k in ks):
-        if not all(lv[ks[i]] <= lv[ks[i + 1]] for i in range(4)):
+        # 允许买价低于合理下沿：0 < buyZone <= watchLine <= fairHigh 且 0 < fairLow <= fairHigh
+        if not (0 < lv["buyZone"] <= lv["watchLine"] + 1e-6 <= lv["fairHigh"] + 1e-6
+                and 0 < lv["fairLow"] <= lv["fairHigh"] + 1e-6):
             issues.append("S3")
     else:
         issues.append("S3")
@@ -175,6 +177,8 @@ def _quality_one(o: dict, issues: list) -> dict:
         "width": width,
         "zone": zone,
         "playbook": o.get("playbook") or _vr.get("playbook"),
+        "topology": (o.get("driverTree") or {}).get("topology") if isinstance(o.get("driverTree"), dict) else None,
+        "red_flag_count": len((o.get("forensics") or {}).get("redFlags") or []) if isinstance(o.get("forensics"), dict) else 0,
         "valuationStatus": o.get("valuationStatus"),
         "actionableBuy": o.get("actionableBuy", True),
         "ts_bad": ts_bad,
@@ -186,6 +190,15 @@ def _quality_one(o: dict, issues: list) -> dict:
         "peer_note_inconsistent": "不一致" in note,
         "issues": issues,
     }
+
+
+def _count_by(items: list[dict], key: str) -> dict:
+    out: dict = {}
+    for q in items:
+        k = q.get(key)
+        if k:
+            out[str(k)] = out.get(str(k), 0) + 1
+    return out
 
 
 def _aggregate_quality(items: list[dict]) -> dict:
@@ -216,6 +229,8 @@ def _aggregate_quality(items: list[dict]) -> dict:
         },
         "zone_distribution": zones,
         "status_distribution": status_dist,
+        "topology_distribution": _count_by(items, "topology"),
+        "avg_red_flags": avg("red_flag_count"),
         "actionable": sum(1 for q in items if q.get("actionableBuy", True)),
         "timestamp_bad": sum(1 for q in items if q["ts_bad"]),
         "timestamp_gap_noise": sum(1 for q in items if q["timestamp_gap"]),

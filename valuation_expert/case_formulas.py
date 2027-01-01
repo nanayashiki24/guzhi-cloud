@@ -482,12 +482,23 @@ def asset_floor(
     net_assets: float,
     inventory: float,
     inventory_haircut_pct: float = 100.0,
-    base_discount_pct: float = 70.0,
+    base_discount_pct: Optional[float] = None,
 ) -> dict:
-    """净资产 − 库存减值 → 折后资产底（双星案例；折扣率为示例假设）。"""
+    """净资产 − 库存减值 → 资产参考底（双星案例口径：只扣库存减值）。
+
+    2027-01-01：默认不再额外乘人为折扣系数（原默认 70% 系系统假设，非原文）。
+    只有显式传 base_discount_pct 时才额外打折并在步骤中注明为假设。
+    """
     inventory_left = inventory * (1.0 - inventory_haircut_pct / 100.0)
     adjusted = net_assets - inventory * (inventory_haircut_pct / 100.0)
-    floor = adjusted * base_discount_pct / 100.0
+    steps = [
+        f"库存扣减后净资产={net_assets}−{inventory}×{inventory_haircut_pct}%={_r(adjusted)}亿元（剩余库存{_r(inventory_left)}）"
+    ]
+    if base_discount_pct is not None:
+        floor = adjusted * base_discount_pct / 100.0
+        steps.append(f"额外假设折扣 {base_discount_pct}%（非原文给定）→ {_r(floor)}亿元")
+    else:
+        floor = adjusted
     return _out(
         {
             "net_assets": net_assets,
@@ -495,11 +506,123 @@ def asset_floor(
             "inventory_haircut_pct": inventory_haircut_pct,
             "base_discount_pct": base_discount_pct,
         },
-        [
-            f"库存扣减后净资产={net_assets}−{inventory}×{inventory_haircut_pct}%={_r(adjusted)}亿元（剩余库存{_r(inventory_left)}）",
-            f"再按{base_discount_pct}%折={_r(floor)}亿元",
-        ],
+        steps,
         {"adjusted_equity_yi": _r(adjusted), "asset_floor_yi": _r(floor)},
+    )
+
+
+def full_debt_ev_pe(
+    mcap_yi: float,
+    total_liab_yi: float,
+    contract_liab_yi: float,
+    profit_yi: float,
+    cash_yi: float = 0.0,
+) -> dict:
+    """含债真实PE： (市值 + 总负债 − 合同负债 − 现金) ÷ 利润。
+
+    口径说明（语料 L9217 格力 / L422 万科）：
+    - 格力案例算式只减合同负债、未减货币资金：cash_yi 传 0；
+    - 需要减货币资金/广义现金时显式传 cash_yi。
+    """
+    obligation = total_liab_yi - contract_liab_yi - (cash_yi or 0.0)
+    ev = mcap_yi + obligation
+    true_pe = ev / profit_yi if profit_yi else None
+    repay_years = (obligation / profit_yi) if profit_yi and profit_yi > 0 and obligation > 0 else (0.0 if obligation <= 0 and profit_yi and profit_yi > 0 else None)
+    steps = [
+        f"净债务口径(总负债−合同负债−现金)={total_liab_yi}−{contract_liab_yi}−{cash_yi or 0.0}={_r(obligation)}亿元",
+        f"含债EV={mcap_yi}+{_r(obligation)}={_r(ev)}亿元",
+    ]
+    if profit_yi and profit_yi > 0:
+        steps.append(f"含债真实PE={_r(ev)}÷{profit_yi}={_r(true_pe)}倍")
+    else:
+        steps.append("利润非正，含债PE无意义")
+    return _out(
+        {"mcap_yi": mcap_yi, "total_liab_yi": total_liab_yi, "contract_liab_yi": contract_liab_yi,
+         "profit_yi": profit_yi, "cash_yi": cash_yi or 0.0},
+        steps,
+        {"ev_yi": _r(ev), "true_pe": _r(true_pe) if true_pe is not None else None,
+         "repay_years": _r(repay_years) if repay_years is not None else None,
+         "net_obligation_yi": _r(obligation)},
+    )
+
+
+def net_asset_bridge(
+    base_yi: float,
+    add_items: Optional[Iterable[float]] = None,
+    deduct_items: Optional[Iterable[float]] = None,
+) -> dict:
+    """通用加减桥（商汤“净资产−应收−存货”、分部利润桥等）。
+
+    base_yi + Σ add_items − Σ deduct_items。
+    """
+    adds = [float(x) for x in (add_items or [])]
+    deducts = [float(x) for x in (deduct_items or [])]
+    res = float(base_yi) + sum(adds) - sum(deducts)
+    expr = f"{base_yi}" + "".join(f"+{_r(a)}" for a in adds) + "".join(f"−{_r(d)}" for d in deducts)
+    return _out(
+        {"base_yi": base_yi, "add_items": adds, "deduct_items": deducts},
+        [f"{expr}={_r(res)}亿元"],
+        {"result_yi": _r(res)},
+    )
+
+
+def index_pe_valuation(point: float, mcap_yi: float, profit_yi: float, pe: float) -> dict:
+    """宽基指数 PE 法： 目标市值 = 利润 × PE，目标点位 = 当前点位 × 目标市值/当前市值。"""
+    target_mcap = profit_yi * pe
+    ratio = target_mcap / mcap_yi if mcap_yi else None
+    target_point = point * ratio if ratio is not None else None
+    chg_pct = (ratio - 1.0) * 100.0 if ratio is not None else None
+    return _out(
+        {"point": point, "mcap_yi": mcap_yi, "profit_yi": profit_yi, "pe": pe},
+        [f"目标总市值={profit_yi}×{pe}={_r(target_mcap, 0)}亿元（{round(target_mcap / 10000.0, 2)}万亿）",
+         f"市值比={_r(target_mcap)}÷{_r(mcap_yi)}={_r(ratio, 4)}（变动{_r(chg_pct)}%）",
+         f"指数对应点位={point}×{_r(ratio, 4)}={_r(target_point, 1)}点"],
+        {"target_mcap_yi": _r(target_mcap, 0), "target_point": _r(target_point, 1),
+         "change_pct": _r(chg_pct), "point_diff": _r(target_point - point, 1) if target_point is not None else None,
+         "drop_points": _r(point - target_point, 1) if target_point is not None else None},
+    )
+
+
+def index_macro_cross(gdp_yi: float, target_ratio_pct: float, current_mcap_yi: float) -> dict:
+    """宏观市值占比交叉：目标总市值 = 预期GDP × 目标占比%，对照当前总市值求空间。
+
+    原文 L9276 用 预期GDP×80% 得目标总市值 105 万亿、与当前沪深总市值 89.33 万亿对照。
+    """
+    target_mcap = gdp_yi * target_ratio_pct / 100.0
+    ratio = target_mcap / current_mcap_yi if current_mcap_yi else None
+    upside_pct = (ratio - 1.0) * 100.0 if ratio is not None else None
+    return _out(
+        {"gdp_yi": gdp_yi, "target_ratio_pct": target_ratio_pct, "current_mcap_yi": current_mcap_yi},
+        [f"按GDP占比 {target_ratio_pct}% → 对应总市值={gdp_yi}×{target_ratio_pct}%={_r(target_mcap, 0)}亿元",
+         f"目标总市值/当前总市值={_r(target_mcap)}÷{_r(current_mcap_yi)}={_r(ratio, 4)}（空间{_r(upside_pct)}%）"],
+        {"target_mcap_yi": _r(target_mcap, 0), "mcap_ratio": _r(ratio, 4), "upside_pct": _r(upside_pct)},
+    )
+
+
+def unit_asp_check(
+    revenue_cur_yi: float,
+    volume_cur: float,
+    revenue_prev_yi: float,
+    volume_prev: float,
+    unit_div: float = 10000.0,
+) -> dict:
+    """ASP（单均售价）与量价背离检查：ASP = 销售额(亿元)×unit_div / 销量。
+
+    unit_div=10000 时：亿元×10000 / 万辆 = 元/辆（亿元×10000 / 万吨 = 元/吨）；
+    unit_div=1 时：亿元 / 万辆 = 万元/辆。
+    """
+    asp_cur = revenue_cur_yi * unit_div / volume_cur if volume_cur else None
+    asp_prev = revenue_prev_yi * unit_div / volume_prev if volume_prev else None
+    diff = (asp_cur - asp_prev) if (asp_cur is not None and asp_prev is not None) else None
+    vol_yoy = (volume_cur / volume_prev - 1.0) * 100.0 if volume_prev else None
+    rev_yoy = (revenue_cur_yi / revenue_prev_yi - 1.0) * 100.0 if revenue_prev_yi else None
+    return _out(
+        {"revenue_cur_yi": revenue_cur_yi, "volume_cur": volume_cur,
+         "revenue_prev_yi": revenue_prev_yi, "volume_prev": volume_prev, "unit_div": unit_div},
+        [f"本期ASP={revenue_cur_yi}×{unit_div:g}÷{volume_cur}={_r(asp_cur, 3)}；上期ASP={_r(asp_prev, 3)}（变动{_r(diff, 3)}）",
+         f"销量同比{_r(vol_yoy)}% vs 收入同比{_r(rev_yoy)}%"],
+        {"asp_cur": _r(asp_cur, 3), "asp_prev": _r(asp_prev, 3), "asp_diff": _r(diff, 3),
+         "volume_yoy_pct": _r(vol_yoy), "revenue_yoy_pct": _r(rev_yoy)},
     )
 
 
@@ -570,4 +693,9 @@ FORMULA_REGISTRY = {
     "sotp_segments": sotp_segments,
     "bank_pb": bank_pb,
     "scenario_band": scenario_band,
+    "full_debt_ev_pe": full_debt_ev_pe,
+    "net_asset_bridge": net_asset_bridge,
+    "index_pe_valuation": index_pe_valuation,
+    "index_macro_cross": index_macro_cross,
+    "unit_asp_check": unit_asp_check,
 }

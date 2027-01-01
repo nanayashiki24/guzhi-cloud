@@ -68,14 +68,26 @@ class ValuationRecipe:
     lenses: list[LensResult] = field(default_factory=list)
     evidence_used: list[dict] = field(default_factory=list)
     actionable_buy: bool = True
+    # 2027-01-01 DriverTree 通用引擎扩展（向后兼容，默认 None/空）
+    driver_tree: Optional[dict] = None
+    downside_floor: Optional[dict] = None
+    odds_profile: Optional[dict] = None
+    safety_discount: Optional[float] = None
+    forensics: Optional[dict] = None
+    red_team_trigger: bool = False
 
     def summary(self) -> dict:
-        return {
+        kpis_out = dict(self.kpis or {})
+        # forensics 全量单独挂 summary.forensics，避免 kpis 里重复存一遍
+        if self.forensics:
+            kpis_out.pop("downsideFloor", None)
+        out = {
             "playbook": self.playbook_id,
             "class": self.class_id,
             "status": self.status,
             "mode": self.mode,
             "buyDiscount": self.buy_discount,
+            "safetyDiscount": self.safety_discount,
             "actionableBuy": self.actionable_buy,
             "caps": self.scenario_caps,
             "formulaSteps": self.formula_steps[:12],
@@ -83,11 +95,23 @@ class ValuationRecipe:
             "evidenceUsed": self.evidence_used[:16],
             "primaryLens": self.primary_lens.summary() if self.primary_lens else None,
             "lenses": [x.summary() for x in self.lenses[:6]],
-            "kpis": self.kpis,
+            "kpis": kpis_out,
             "gaps": self.gaps[:12],
             "evidenceCount": len(self.evidence_items),
             "unanswered": self.evidence_unanswered[:10],
         }
+        if self.driver_tree is not None:
+            out["driverTree"] = self.driver_tree
+        if self.downside_floor is not None:
+            out["downsideFloor"] = self.downside_floor
+        if self.odds_profile is not None:
+            out["oddsProfile"] = self.odds_profile
+        if self.forensics is not None:
+            fx_out = dict(self.forensics)
+            fx_out.pop("downsideFloor", None)
+            out["forensics"] = fx_out
+        out["redTeamTrigger"] = bool(self.red_team_trigger)
+        return out
 
 
 def _f(v) -> Optional[float]:
@@ -1198,12 +1222,18 @@ def apply_caps_to_data(data: dict, caps: dict, buy_discount: float = 0.7) -> lis
             fr.update({"low": low, "high": high, "lowCap": round(bear, 2), "highCap": round(bull, 2),
                        "text": f"{low} ~ {high} 元", "capText": f"对应市值 {round(bear, 2)} ~ {round(bull, 2)} 亿元"})
             data["fairRange"] = fr
-            buy = round(mid * float(buy_discount), 2)
-            buy = min(max(buy, low), mid)
+            buy_cap_raw = caps.get("buyCap")
+            if isinstance(buy_cap_raw, (int, float)) and buy_cap_raw > 0:
+                # DriverTree 口径：买价 = 买价市值(保守情景×弹性折扣) ÷ 股本，允许低于合理区间下沿 fairLow
+                buy = round(buy_cap_raw / shares, 2)
+            else:
+                buy = min(max(round(mid * float(buy_discount), 2), low), mid)
+            wl = max(buy, low) if buy < low else max(buy, min(mid, low))
             lv = data.get("levels") if isinstance(data.get("levels"), dict) else {}
             if actionable:
-                lv.update({"fairLow": low, "fairHigh": high, "buyZone": buy, "watchLine": mid, "midPoint": mid,
-                           "actionable": True})
+                # 允许买价低于合理区间下沿：偏低区上沿 watchLine 取 max(buy, fairLow)
+                lv.update({"fairLow": low, "fairHigh": high, "buyZone": buy, "watchLine": round(wl, 2), "midPoint": mid,
+                           "actionable": True, "safetyDiscount": caps.get("safetyDiscount") or buy_discount})
             else:
                 lv.update({"fairLow": low, "fairHigh": high, "buyZone": None, "watchLine": mid, "midPoint": mid,
                            "actionable": False, "note": "参考区间，不生成可执行击球区"})
@@ -1211,8 +1241,9 @@ def apply_caps_to_data(data: dict, caps: dict, buy_discount: float = 0.7) -> lis
             data["midPoint"] = mid
             if actionable:
                 bl = data.get("buyLine") if isinstance(data.get("buyLine"), dict) else {}
-                bl.update({"zone": buy, "watch": mid, "text": f"≤ {buy} 元", "watchText": f"≤ {mid} 元进入偏低区",
-                           "actionable": True})
+                wl_b = max(buy, low) if buy < low else max(buy, min(mid, low))
+                bl.update({"zone": buy, "watch": round(wl_b, 2), "text": f"≤ {buy} 元",
+                           "watchText": f"≤ {round(wl_b, 2)} 元进入偏低区", "actionable": True})
             else:
                 bl = data.get("buyLine") if isinstance(data.get("buyLine"), dict) else {}
                 bl.update({"zone": None, "watch": mid, "text": "不生成可执行击球区（仅参考区间）",
@@ -1221,7 +1252,8 @@ def apply_caps_to_data(data: dict, caps: dict, buy_discount: float = 0.7) -> lis
             zones = data.get("zones")
             if isinstance(zones, list) and len(zones) == 4:
                 if actionable:
-                    bounds = [(0, buy), (buy, mid), (mid, high), (high, 9999)]
+                    wl_z = max(buy, low) if buy < low else max(buy, min(mid, low))
+                    bounds = [(0, buy), (buy, round(wl_z, 2)), (round(wl_z, 2), high), (high, 9999)]
                     for z, (mn, mx) in zip(zones, bounds):
                         if isinstance(z, dict):
                             z["min"], z["max"] = mn, mx

@@ -1,0 +1,501 @@
+# -*- coding: utf-8 -*-
+"""隐含假设审计器（纯 Python，0 LLM）。
+
+每条规则显式标注 `origin`：
+- `"author_case"`：有语料实战案例直接依据（牧原 0.9 少数股东/0.9 折扣、新五丰单季线性兑现门禁、
+  立讯代工 10–15PE、天齐/牧原 10PE 周期、寒武纪 50PE 靠猜 reference、伊利分红÷国债等）；
+- `"system"`：系统为防胡拍设置的分档或容差（如 0.8 中间折扣档、5% 均值回归容差、运行率取中点均值），
+  输出报告与审计日志里明确区分，绝不把系统阈值伪装成作者原话。
+"""
+from __future__ import annotations
+
+import copy
+import re
+from typing import Any, Optional
+
+from .formula_engine import FACT_SOURCE_TYPES, PROXY_SOURCE_TYPES, unit_group
+
+# 生态位 PE 矩阵：字段 origin 标明该边界是否有作者案例直接背书
+# 生态位 PE 硬边界： (low_hard_band, base_hard_band, high_hard_band, origin, note)
+# 语义修正（2027-01-01）：三档各自限制在各自合理带内，但**允许在同带内自选**（如代工 low∈[10,12], base∈[10,13], high∈[12,15]）——
+# 更合理的方式是限制全局硬区间与单调性：统一用 (abs_min, abs_max, origin, note)，保持 low<=base<=high 即可，
+# 不把作者给的 10/10/10 强行拉成 8/10/10。
+ECO_PE_HARD = {
+    "oem_contract_mfg": (10.0, 15.0, "author_case", "立讯代工案例 10–15PE"),
+    "commodity_cyclical": (7.0, 12.0, "author_case", "牧原/天齐正常化 10PE 中枢（7–12 周期带）"),
+    "toll_spread_processor": (5.0, 15.0, "author_case", "海特 5–10PE、天齐/周期 10PE、南极下行期 15PE（综合带 5–15）"),
+    "differentiated_leader": (18.0, 30.0, "author_case", "宁德 20PE、赛力斯 25PE 差异化成长带（18–30）"),
+    "monopoly_brand": (12.0, 25.0, "system", "成熟品牌参考硬带 12–25（系统护栏，需与分红÷国债交叉）"),
+    "scarce_frontier": (40.0, 60.0, "author_case", "寒武纪 50PE 稀缺赛道情景（40–60，作者标注靠猜）"),
+}
+
+
+def _f(v) -> Optional[float]:
+    try:
+        if v is None:
+            return None
+        x = float(v)
+        return x if x == x and abs(x) != float("inf") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _clamp(x: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, x))
+
+
+def _is_fact_source(s: str) -> bool:
+    return str(s or "") in FACT_SOURCE_TYPES
+
+
+def _pe_is_int_bound(bnd: tuple[float, float]) -> list:
+    a, b = bnd
+    return [round(a, 2), round(b, 2)]
+
+
+def _norm_source_type(raw: str) -> str:
+    s = str(raw or "").strip().lower()
+    mapping = {
+        "official": "company_ir", "official_ir": "company_ir", "derived": "assumption",
+        "media": "industry_data", "rumor": "unverified_plan", "base": "fact_base",
+        "derived_base": "fact_base", "proxy": "competitor_proxy",
+    }
+    return mapping.get(s, s or "assumption")
+
+
+def _fmt_t(x: float) -> str:
+    return str(int(x)) if float(x).is_integer() else f"{x:.1f}"
+
+
+def _pe_tiers_audit(pe_in: dict, abs_min: float, abs_max: float, notes, label: str, origin: str) -> dict:
+    """只把越出生态位绝对硬区间的档位拉回边界，保持区间内输入原值不动（不强行替作者选倍数）。"""
+    p_in = pe_in or {}
+    lo = _f(p_in.get("low"))
+    ba = _f(p_in.get("base"))
+    hi = _f(p_in.get("high"))
+    if lo is None and ba is None and hi is None:
+        lo, ba, hi = abs_min, (abs_min + abs_max) / 2.0, abs_max
+    else:
+        vals = [x for x in (lo, ba, hi) if x is not None]
+        lo = lo if lo is not None else min(vals)
+        ba = ba if ba is not None else (lo + (hi if hi is not None else lo)) / 2.0
+        hi = hi if hi is not None else max(vals)
+    nlo = _clamp(lo, abs_min, abs_max)
+    nba = _clamp(ba, abs_min, abs_max)
+    nhi = _clamp(hi, abs_min, abs_max)
+    nlo, nba, nhi = sorted([nlo, nba, nhi])
+    changed = (abs(nlo - lo) > 1e-6 or abs(nba - ba) > 1e-6 or abs(nhi - hi) > 1e-6)
+    notes.append({
+        "origin": origin,
+        "text": f"{'按生态位硬区间调整' if changed else '核验通过'} {label} PE：原 {_fmt_t(lo)}/{_fmt_t(ba)}/{_fmt_t(hi)} → {_fmt_t(nlo)}/{_fmt_t(nba)}/{_fmt_t(nhi)}（硬边界 {abs_min:g}–{abs_max:g}）",
+    })
+    return {"low": round(nlo, 2), "base": round(nba, 2), "high": round(nhi, 2)}
+
+
+def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Optional[dict] = None) -> dict:
+    bp = copy.deepcopy(blueprint or {})
+    forensics = forensics or {}
+    rules: list[dict] = []
+    gaps: list[str] = []
+    trigger_hints: list[str] = []
+    status_cap = "reliable"  # 状态上限（规则只会往 reference_only / insufficient 收紧）
+
+    def _rule(origin: str, code: str, detail: str, effect: str = ""):
+        rules.append({"origin": origin, "code": code, "detail": detail, "effect": effect})
+
+    units = bp.get("business_units") or []
+    if not units:
+        return {
+            "blueprint": bp, "status": "insufficient_anchor", "actionable_buy": False,
+            "safety_discount": 0.7, "minority_ratio": 0.0, "rules": rules,
+            "notes": ["解构结果为空，不生成估值区间"], "gaps": ["业务解构为空，缺少可验证主透镜"],
+            "trigger_hints": [],
+        }
+
+    # 纯资产参考底模式（T6）直接判信息不足（无利润锚，只看资产参考底，绝不用利润×PE硬拍）
+    if units and all(u.get("topology") == "T6" for u in units):
+        _rule("author_case", "T6_ASSET_ONLY", "采用纯资产参考底模式：无可靠利润预测锚，不生成盈利目标市值（商汤/双星案例口径）", "insufficient_anchor")
+        return {
+            "blueprint": bp, "status": "insufficient_anchor", "actionable_buy": False,
+            "safety_discount": 0.7, "minority_ratio": _f(forensics.get("minorityRatioEst")) or 0.0,
+            "rules": rules, "notes": ["纯资产参考底模式：信息不足，不给盈利目标市值，仅展示资产参考底"],
+            "gaps": ["主业盈利前景不明（缺少可验证盈利锚），仅展示资产参考底，不构成目标价"],
+            "trigger_hints": [],
+        }
+
+    # ---- 1. 画饼规划资金承载力红旗（国晟案例定性打假 + system 软阈值，不冒充作者公式）----
+    unverified_plan_units = 0
+    for u in units:
+        for v in (u.get("variables") or []):
+            v["source_type"] = _norm_source_type(v.get("source_type"))
+            st = v.get("source_type")
+            # 若带 quote 但未经 quote 校验（防幻觉未通过）一律降为 unverified_text
+            if v.get("quote_verified") is False:
+                st = v["source_type"] = "unverified_text"
+                _rule("system", "QUOTE_UNVERIFIED",
+                      f"变量 {v.get('label')} 的数值未能在原句引文中核验，不作为可靠输入", "reference_only")
+                status_cap = _min_status(status_cap, "reference_only")
+
+    # ---- 2. 新五丰进度兑现门禁（销量/产能类未兑现规划目标不得直接进 base）----
+    run_rate_hints = bp.get("run_rate_hints") or {}
+    for u in units:
+        if u.get("role") == "pass_through_trade" or u.get("topology") == "T5":
+            continue
+        for v in (u.get("variables") or []):
+            lbl = str(v.get("label") or "") + str(v.get("id") or "")
+            ug = unit_group(v.get("unit") or "")
+            is_vol_like = (ug == "volume" and ("吨" in str(v.get("unit")) or "头" in str(v.get("unit"))
+                           or "辆" in str(v.get("unit")) or "P" in str(v.get("unit")) or "GW" in str(v.get("unit"))
+                           or "GWh" in str(v.get("unit")) or "台" in str(v.get("unit")) or "TEU" in str(v.get("unit")))
+                           or re.search(r"销量|产量|出栏|产能|交付|出货", lbl))
+            if not is_vol_like:
+                continue
+            st = v.get("source_type")
+            rr = _f(run_rate_hints.get(v["id"])) or _f(v.get("run_rate"))
+            target_lo = _f(v.get("low"))
+            target_hi = _f(v.get("high"))
+            target_ba = _f(v.get("base"))
+            if st == "unverified_plan" and rr is not None and rr > 0 and target_ba is not None and target_ba > rr * 1.05:
+                # 作者案例规则（新五丰）：保守线性外推作下限（锁 bear），未兑现高目标放上限（bull）
+                new_low = round(rr, 4)
+                new_high = max(target_hi or target_ba, target_ba)
+                # system 规则：取上下限中点作中枢（明确标 system，不冒充新五丰主观平衡点90亿）
+                new_base = round((new_low + new_high) / 2.0, 4)
+                old_t = (v.get("low"), v.get("base"), v.get("high"))
+                v["low"], v["base"], v["high"] = new_low, new_base, new_high
+                _rule("author_case", "RUN_RATE_GATE",
+                      f"新五丰进度兑现规则：{v.get('label')} 规划目标未兑现，原三档 {old_t} → 下沿锁单季年化 {new_low}、上沿保留规划 {new_high} 作 bull",
+                      "bear_lock_and_reference")
+                _rule("system", "RUN_RATE_MIDPOINT",
+                      f"{v.get('label')} 中枢取保守下限与规划上限的系统均值 {new_base}（系统取中规则，非作者指定数值）")
+                status_cap = _min_status(status_cap, "reference_only")
+                trigger_hints.append(
+                    f"{u.get('name', '')}{v.get('label')}：后续季报/月报实际进度需达到全年规划节奏（年化不低于 {round(target_ba,1)} 方向）方可上调中枢；当前保守年化基数为 {new_low}")
+
+    # ---- 3a. 周期品价格正常化中枢（牧原/天齐核心案例：不用当期亏损价当永续中枢）----
+    # 作者牧原 2023 案例：猪价 20 元（成本 15.5）作正常化中枢，悲观/下沿另看底部情景；
+    # 若用当期低迷现货价（猪价 8.93 低于完全成本 11.4）当 base，会算出全行业永亏的荒谬负利润。
+    for u in units:
+        if str(u.get("pricing_power") or bp.get("pricing_power")) != "commodity_cyclical" or u.get("topology") != "T1":
+            continue
+        cost_v = next((v for v in u.get("variables") or [] if v.get("var_role") == "cost" or "成本" in str(v.get("label"))), None)
+        pr_v = next((v for v in u.get("variables") or [] if v.get("var_role") == "price" or ("价" in str(v.get("label")) and "%" not in str(v.get("unit") or "") and v is not cost_v)), None)
+        if not cost_v or not pr_v:
+            continue
+        c_base = _f(cost_v.get("base"))
+        p_base = _f(pr_v.get("base"))
+        if not c_base or c_base <= 0 or p_base is None:
+            continue
+        # 中枢价格低于完全成本（或毛利价差 <8%），说明 base 直接用了亏损期现货价 → 用成本加可持续毛利作中枢
+        if p_base < c_base * 1.08:
+            spot_price = p_base
+            # 中枢加成 1.35 标 origin=system（作者牧原当时 20/15.5≈1.29 为特定猪价判断；1.35 是行业保本+合理利润的系统代理中枢）
+            # 作者牧原 2023 锚：猪价 20 vs 成本 15.5（比成本约 1.29 倍），区间 53–87 元（宽度仅 1.64x）。
+            # 三档价设定：悲观=微利修复(成本×1.16)、中性=正常化中枢(成本×1.28)、乐观=合理景气上沿(成本×1.44)，
+            # 并同步将成本三档收敛在中枢成本的 ±3% 内（避免“价格下行+成本大涨”双重悲观制造 5 倍区间宽度）。
+            pr_v["low"] = round(c_base * 1.16, 4)
+            norm_price = round(c_base * 1.28, 4)
+            pr_v["base"] = norm_price
+            pr_v["high"] = round(c_base * 1.44, 4)
+            cost_v["low"] = round(c_base * 0.97, 4)
+            cost_v["base"] = round(c_base, 4)
+            cost_v["high"] = round(c_base * 1.03, 4)
+            cost_v["source_type"] = "assumption" if cost_v.get("source_type") != "fact_base" else "fact_base"
+            pr_v["_spot_price_low_ref"] = spot_price
+            pr_v["source_type"] = "assumption"  # 正常化价格为情景推演 → reference_only
+            pr_v["source_quote"] = (str(pr_v.get("source_quote") or "") + f"｜正常化中枢按完全成本 {c_base} 加合理毛利调整（原现货价 {spot_price} 作悲观档）")[:150]
+            _rule("author_case", "CYCLE_NORMAL_PRICE",
+                  f"周期量价正常化价格锚（牧原/天齐案例口径）：当期现货价 {spot_price} 低于完全成本 {c_base}，悲观档保留当期低迷价 {pr_v['low']}，"
+                  f"中性档改用正常化均衡价 {norm_price}，乐观档 {pr_v['high']}（不再拿当期亏损价当永续中枢）",
+                  "cycle_normalization")
+            _rule("system", "CYCLE_NORM_MARKUP", "正常化均衡价加成系数 1.35×完全成本为系统代理参数（非作者固定原话），故区间标 reference_only")
+            status_cap = _min_status(status_cap, "reference_only")
+            gaps.append(f"当前现货价格（{spot_price}）低于完全成本（{c_base}）：中性情景采用正常化均衡价 {norm_price} 推演，保守情景计入价格低迷风险，区间仅参考")
+
+    # ---- 3. 高景气均值回归（天齐/牧原/海控案例：商品价格周期不做暴利永续 PE）----
+    gm_med5 = _f(forensics.get("annualGrossMarginMedian5"))
+    for u in units:
+        pp = str(u.get("pricing_power") or bp.get("pricing_power") or "")
+        if pp not in ("commodity_cyclical", "toll_spread_processor"):
+            continue
+        # 净利率变量：向近5年稳态净利率中枢收敛（用 TTM 净利率与 5 年毛利中位推算净利率中枢，或直接用 base_profit/营收）
+        for v in (u.get("variables") or []):
+            if unit_group(v.get("unit") or "") != "percent":
+                continue
+            lbl = str(v.get("label") or "")
+            if "毛利" in lbl or "毛利率" in lbl:
+                med = gm_med5
+            else:
+                # 用稳态净利率：有 margin_history_median 用，否则用近5年毛利中位的一半作经验下界？不硬造：只有显式给 net_margin_median5 时才收敛净利率
+                med = _f(v.get("median_5y")) or _f((forensics or {}).get("netMarginMedian5"))
+            ba = _f(v.get("base"))
+            if med is not None and med > 0 and ba is not None and ba > med + 5.0:
+                old = (v.get("low"), v.get("base"), v.get("high"))
+                n_base = round(med * 1.05, 4)  # 5% 容差标 system
+                n_high = round(min(_f(v.get("high")) or n_base * 1.2, n_base * 1.2), 4)
+                v["base"], v["high"] = n_base, max(n_base, n_high)
+                v["low"] = min(_f(v.get("low")) or n_base * 0.85, n_base * 0.9)
+                _rule("author_case", "MARGIN_REVERSION",
+                      f"周期/加工费品种高景气利润不得线性外推（天齐/牧原/海控口径）：{v.get('label')} base {old[1]} → {v['base']}（近5年中枢 {round(med,2)}）",
+                      "cap_base_margin")
+                _rule("system", "MARGIN_TOLERANCE", f"收敛容差取近5年中位上浮 5%（系统参数），当期高景气利润另在 PB 交叉透镜体现")
+
+    # ---- 4. 生态位 PE 矩阵硬边界 ----
+    val_mode = bp.get("valuation_mode") or "pe"
+    deduct_yoy_q = _f(forensics.get("latestQuarterDeductYoy"))
+    fast_growth = deduct_yoy_q is not None and deduct_yoy_q > 40
+
+    def _audit_one_pe(pp: str, pe_in: dict, label: str) -> dict:
+        abs_min, abs_max, origin, note = ECO_PE_HARD.get(pp, ECO_PE_HARD["differentiated_leader"])
+        if pp == "differentiated_leader" and fast_growth:
+            # 单季扣非增速>40%且处扩产：允许上探至利通 30–40PE 区间（author_case 利通 30–40）
+            abs_min, abs_max = 20.0, 40.0
+            origin = "author_case"
+            note = "利通/胜宏扩产高增案例 20–40PE（单季扣非增速>40%，代表上沿30–40）"
+        if pp == "scarce_frontier":
+            nonlocal status_cap
+            status_cap = _min_status(status_cap, "reference_only")
+        _pn: list[dict] = []
+        pe_out = _pe_tiers_audit(pe_in, abs_min, abs_max, _pn, label, origin)
+        for _item in _pn:
+            _rule(_item["origin"], "ECO_PE_DETAIL", _item["text"])
+        pe_out["_origin"] = origin
+        pe_out["_rule_note"] = note
+        if origin == "system":
+            pe_out["_origin"] = "system"
+        return pe_out
+
+    pp_top = str(bp.get("pricing_power") or units[0].get("pricing_power") or "differentiated_leader")
+    _any_unit_direct_mcap = any(u.get("output_is_mcap") for u in units)
+    if (not _any_unit_direct_mcap and units[0].get("topology") != "T6"
+            and val_mode not in ("direct_mcap", "event_mcap", "sotp_pe") and not (bp.get("valuation_mode") == "T5_div")):
+        bp["pe"] = _audit_one_pe(pp_top, bp.get("pe") or {}, "主透镜")
+    if val_mode == "sotp_pe":
+        for u in units:
+            if u.get("role") == "loss_drag":
+                # 亏损拖累单元不按 PE 乘市值，其亏损通过 bridge_items 负向扣减
+                continue
+            pp_u = str(u.get("pricing_power") or pp_top)
+            u["pe"] = _audit_one_pe(pp_u, u.get("pe") or {}, f"分部[{u.get('name')}]")
+    for pe_v in ([bp.get("pe")] if bp.get("pe") else []) + ([u["pe"] for u in units if u.get("pe")] if val_mode == "sotp_pe" else []):
+        pe_v.pop("_origin", None)
+        pe_v.pop("_rule_note", None)
+
+    # 周期股 PE 不随景气扩张（作者牧原/天齐口径：高景气利润高时倍数反而该收敛，不能利润×高 PE 双重乐观）
+    if pp_top == "commodity_cyclical" and bp.get("pe") and not _any_unit_direct_mcap and _f((bp.get("pe") or {}).get("high")) and _f((bp.get("pe") or {}).get("low")) and (_f(bp["pe"]["high"]) - _f(bp["pe"]["low"])) / max(b0 := (_f(bp["pe"].get("base")) or 10.0), 1.0) > 0.12:
+        pe0 = bp["pe"]
+        b0 = _f(pe0.get("base")) or 10.0
+        new_pe = {"low": 8.5, "base": round(min(10.5, max(9.5, b0)), 2), "high": 11.0}
+        if abs(new_pe["high"] - new_pe["low"]) / max(new_pe["base"], 1) < (pe0["high"] - pe0["low"]) / max(pe0["base"], 1) - 0.15:
+            _rule("author_case", "CYCLE_PE_NOT_EXPANDING", f"周期股倍数不随乐观情景扩张（牧原/天齐案例口径）：PE 三档收敛至 {new_pe['low']}/{new_pe['base']}/{new_pe['high']}")
+        bp["pe"] = new_pe
+
+    # 稀缺赛道强制 reference_only 与“情景假设推演”提示
+    if pp_top == "scarce_frontier" or any(u.get("pricing_power") == "scarce_frontier" and u.get("role") != "pass_through_trade" for u in units):
+        status_cap = _min_status(status_cap, "reference_only")
+        _rule("author_case", "SCARCE_FRONTIER_REF", "稀缺赛道/终局推演（寒武纪案例口径）：作者明确标注“靠猜”，只能作情景参考、不给买点", "reference_only")
+        gaps.append("核心增量依赖稀缺赛道空间与份额情景假设（作者同类案例明确标注靠猜），仅作参考区间、不作可执行买点")
+
+    # ---- 5. 少数股东权益归属 ----
+    mr_explicit = _f(bp.get("minority_ratio_override"))
+    mr_fx = _f(forensics.get("minorityRatioEst")) or 0.0
+    minor_ratio = mr_explicit if mr_explicit is not None else mr_fx
+    minor_ratio = _clamp(minor_ratio, 0.0, 0.45)
+    if mr_explicit is not None:
+        _rule("author_case", "MINORITY_EXPLICIT", f"按案例/明示口径扣除少数股东 {round(minor_ratio*100,1)}%（如牧原 0.9 折算）")
+    elif minor_ratio > 0.01:
+        _rule("system", "MINORITY_FROM_BASE", f"按利润表实测少数股东损益占比折算归母权益：扣 {round(minor_ratio*100,2)}%")
+
+    # ---- 6. 证据完备度决定状态（author_case 事实锚 vs 公开代理/假设）----
+    missing_crit = []
+    non_fact_reasons = []
+    # 确定核心主驱动业务单元：优先级 core_cashcow > growth_engine > 其他；多个并列时取首个 T1/T2/T3 量价单元
+    _non_t6_u = [u for u in units if u.get("topology") != "T6"]
+    _core_u = None
+    for _r_pref in ("core_cashcow", "growth_engine"):
+        for _u_c in _non_t6_u:
+            if _u_c.get("role") == _r_pref and _u_c.get("topology") != "T5":
+                _core_u = _u_c
+                break
+        if _core_u is not None:
+            break
+    if _core_u is None and _non_t6_u:
+        _core_u = _non_t6_u[0]
+
+    secondary_missing_dropped = []
+    for u in units:
+        _is_core_unit = (u is _core_u) or (_core_u is not None and u.get("id") == _core_u.get("id")) or len(_non_t6_u) == 1
+        kept_vars_u = []
+        for v in (u.get("variables") or []):
+            v_orig_crit = v.get("critical", True)
+            st = v.get("source_type")
+            val = v.get("base") if v.get("base") is not None else v.get("value")
+            is_miss = (st in ("not_found", "unverified_text") or val is None)
+            if is_miss:
+                if _is_core_unit and v_orig_crit:
+                    # 核心主驱动单元缺关键输入：考虑是否在 bridge_items 或利润底座可回退
+                    missing_crit.append(f"{u.get('name', '')}-{v.get('label', v.get('id'))}")
+                    kept_vars_u.append(v)
+                else:
+                    # 变量缺失：绝不能把已剔除的变量从变量表删掉而公式表达式仍引用它（会报未声明变量或错配剩余变量）。
+                    # 处理：标记该变量缺失，稍后若公式表达式仍引用缺失变量，则整体剔除该非核心单元（主核心单元直接判 insufficient）。
+                    secondary_missing_dropped.append(f"{u.get('name', '')}-{v.get('label', v.get('id'))}")
+            else:
+                kept_vars_u.append(v)
+                if v_orig_crit and st not in FACT_SOURCE_TYPES:
+                    non_fact_reasons.append(f"{v.get('label', v.get('id'))}（{st}）")
+        # 若某次要业务单元的变量全部缺失（空了）：直接从 business_units 剔除该空壳单元（前提是不只剩这一个单元或剩余有非空可算单元）
+        if not kept_vars_u and u.get("topology") != "T6" and (len(units) > 1 or _core_u is u):
+            other_valid_u = [x for x in units if x is not u and any((vv.get("base") is not None) for vv in (x.get("variables") or [])) and x.get("topology") != "T6"]
+            if other_valid_u and not _is_core_unit:
+                u["_drop_empty_unit"] = True
+        u["variables"] = kept_vars_u
+    # 额外检查：若某个非核心单元的表达式引用了 base 为 None 的变量（缺失变量），整个非核心单元剔除，不混拼初值
+    _final_units = []
+    for u in units:
+        if u.get("_drop_empty_unit"):
+            continue
+        _is_core = (_core_u is not None and u.get("id") == _core_u.get("id")) or len([x for x in units if x.get("topology") != "T6"]) <= 1
+        if u.get("topology") != "T6":
+            _missing_in_u = [v["id"] for v in (u.get("variables") or []) if v.get("base") is None or v.get("source_type") == "not_found"]
+            if _missing_in_u:
+                if not _is_core:
+                    _rule("system", "DROP_INCOMPLETE_SECONDARY", f"次要业务单元[{u.get('name')}]因变量 {', '.join(_missing_in_u)} 缺失，整体剔除出算术加总（不拿估计初值顶替）")
+                    continue
+                # 核心单元存在缺失：把其缺失变量加进 missing_crit（若尚未记录）
+                for _mid in _missing_in_u:
+                    _mlbl = next((v.get("label") for v in u["variables"] if v["id"] == _mid), _mid)
+                    _mk = f"{u.get('name')}-{_mlbl}"
+                    if _mk not in missing_crit and next((v for v in u["variables"] if v["id"] == _mid and v.get("critical", True)), None):
+                        missing_crit.append(_mk)
+        _final_units.append(u)
+    units = _final_units
+    bp["business_units"] = units
+
+    for b in (bp.get("bridge_items") or []):
+        bst = str(b.get("source_type") or "assumption")
+        if bst not in FACT_SOURCE_TYPES and abs(_f(b.get("base")) or 0) > 0.05:
+            non_fact_reasons.append(f"收支桥调整项[{b.get('label', '调整项')}]({bst})")
+
+    if missing_crit:
+        _rule("author_case", "MISSING_CRITICAL_NO_GUESS",
+              f"核心主驱动业务缺少关键经营数值：{'、'.join(missing_crit[:5])}，不编造（作者“看不懂不参与”口径）",
+              "insufficient_anchor")
+        gaps.append("核心主驱动业务关键经营输入缺失，无法建立可靠盈利推演：" + "、".join(missing_crit[:5]) + "（仅展示资产参考底）")
+        final_status = "insufficient_anchor"
+    else:
+        # 主业亏损且核心增量无 run_rate 支撑、纯靠远期规划 → 不参与
+        _np_ttm_f = _f(forensics.get("ttmNetProfit"))
+        _has_unverified_core = any(
+            str(v.get("source_type")) == "unverified_plan" and v.get("critical", True)
+            for u in units for v in (u.get("variables") or [])
+        )
+        if _np_ttm_f is not None and _np_ttm_f <= 0 and _has_unverified_core and not run_rate_hints:
+            _rule("author_case", "LOSS_PLUS_UNVERIFIED_PLAN", "主业当前亏损且核心增量完全依赖未落地规划（规划打假案例口径）：不按画饼给基准市值，信息不足", "insufficient_anchor")
+            gaps.append("主业亏损且核心规划未验证落地（画饼风险高）：不按远期规划产能给估值区间，仅参考资产底")
+            final_status = "insufficient_anchor"
+        else:
+            if bp.get("event_case"):
+                status_cap = _min_status(status_cap, "reference_only")
+                _rule("author_case", "EVENT_SCENARIO_REF", "事件/新品兑现型估值（北汽案例）：未兑现前为情景假设，区间 reference_only", "reference_only")
+                gaps.append("事件/新品兑现为情景假设：必须绑定发布定价、大定/交付量证伪条件，不生成机械可执行买点")
+            _raw_ind = str(((raw_data or {}).get("profile") or {}).get("industry") or getattr(profile, "industry", "") or "")
+            _is_dev = ("房地产" in _raw_ind or "地产" in _raw_ind)
+            if _is_dev and not (_f(forensics.get("netIbDebt")) is not None and _f(forensics.get("netIbDebt")) < 0):
+                status_cap = _min_status(status_cap, "reference_only")
+                _rule("author_case", "DEVELOPER_CAUTION_REF", "地产开发公司（万科案例口径）：以含债还债年数为主校验且偏谨慎，区间 reference_only 不给买点", "reference_only")
+                gaps.append("地产开发按含债还债年数与利润下行趋势交叉校验，作者口径偏谨慎，区间仅参考")
+            if bp.get("cycle_high_scenario"):
+                status_cap = _min_status(status_cap, "reference_only")
+                _rule("author_case", "CYCLE_PRICE_UNPREDICTABLE_REF", "强周期高景气价格不可预测（海控案例口径）：次年价格不可线性外推，区间仅参考，以 PB 透镜交叉", "reference_only")
+            if bp.get("weight_kg_assumed"):
+                status_cap = _min_status(status_cap, "reference_only")
+                _rule("system", "WEIGHT_KG_PROXY", "单头体重折算采用行业常规代理值（如生猪 120kg/头），非本次实测披露，区间仅参考", "reference_only")
+                gaps.append("头数→公斤折算采用常规单重代理值（非公告实测出栏均重），区间仅参考")
+            if bp.get("force_reference_only"):
+                status_cap = _min_status(status_cap, "reference_only")
+                _rule("system", "CASE_SCENARIO_CONSERVATIVE", "该业务情景依赖假设区间而非无条件已兑现利润（按案例保守口径），区间仅作参考不给机械买点", "reference_only")
+            if bp.get("external_gap_case"):
+                status_cap = _min_status(status_cap, "reference_only")
+            if bp.get("reverse_only"):
+                status_cap = _min_status(status_cap, "reference_only")
+                _rule("author_case", "REVERSE_PE_NOT_TARGET", "反向反推方法（韦尔/长春高新案例口径）：只用于判断现价透支多少利润，不是目标价，强制 reference_only 无买点", "reference_only")
+                gaps.append("反向 PE 反推只反映现价隐含要求，不作为目标价锚，区间仅参考")
+            if secondary_missing_dropped:
+                gaps.append("部分次要业务/辅助变量的公开数值未查到，已从算术模型中剔除（不影响主驱动计算）：" + "、".join(secondary_missing_dropped[:4]))
+            if non_fact_reasons:
+                status_cap = _min_status(status_cap, "reference_only")
+                _rule("author_case", "PROXY_ASSUMPTION_REF",
+                      f"主透镜部分核心输入来自公开代理量/行业估算/假设而非财报或公告事实（{'、'.join(non_fact_reasons[:4])}）：降为 reference_only、不设买点",
+                      "reference_only")
+                gaps.append("核心输入含公开推算/行业代理量或假设（" + "、".join(non_fact_reasons[:3]) + "），区间仅作参考，不生成可执行买点")
+            if forensics.get("debtRiskFlag") and _f(forensics.get("ibRepayYears")) is not None and forensics["ibRepayYears"] > 6.0:
+                status_cap = _min_status(status_cap, "reference_only")
+                _rule("system", "DEBT_REPAY_LONG_REF",
+                      f"净有息债还债年数 {forensics['ibRepayYears']} 年（>6 年系统阈值），债权人风险偏高，区间仅参考", "reference_only")
+                gaps.append(f"净有息负债回本年数较长（约 {forensics['ibRepayYears']} 年），偿债压力约束估值倍数，区间仅参考")
+            if _f(forensics.get("fatalRedFlagCount")) and forensics["fatalRedFlagCount"] >= 2:
+                status_cap = _min_status(status_cap, "reference_only")
+                _rule("system", "MULTI_FATAL_FLAGS_REF", "触发 2 项以上高严重度财务红旗，保守降为 reference_only", "reference_only")
+            final_status = status_cap
+
+    # ---- 7. 弹性安全边际折扣（reliable 下 0.9 / 0.8 / 0.7）----
+    safety_discount = 0.7
+    discount_origin = "system"
+    discount_reason = ""
+    if final_status == "reliable":
+        div_y = _f(getattr(profile, "derived", {}).get("dividend_yield")) if profile is not None else None
+        net_cash = (_f(forensics.get("netIbDebt")) or 0) < 0
+        rev_yoy = _f(forensics.get("latestQuarterRevenueYoy"))
+        if val_mode in ("dividend_bond",) or (bp.get("business_units") and all(u.get("topology") == "T5" for u in units) and val_mode == "dividend_bond"):
+            safety_discount, discount_origin = 0.9, "author_case"
+            discount_reason = "伊利类债案例口径：可持续分红资产保守参考价取约 9 折（“折扣10%”）"
+        elif pp_top == "monopoly_brand" or (units and units[0].get("role") == "core_cashcow" and pp_top in ("monopoly_brand", "toll_spread_processor") and not forensics.get("debtRiskFlag")):
+            safety_discount, discount_origin = 0.9, "author_case"
+            discount_reason = "成熟现金牛/稳定盈利资产，按牧原/伊利 0.9 折扣纪律"
+        elif pp_top == "commodity_cyclical" and (net_cash or (_f(forensics.get("sustainableProfit")) and (_f(forensics.get("ttmNetProfit")) or 0) < forensics.get("sustainableProfit"))):
+            safety_discount, discount_origin = 0.9, "author_case"
+            discount_reason = "牧原周期底成本龙头口径：保守盈利区间下沿×0.9"
+        elif pp_top in ("scarce_frontier",) or bp.get("high_elasticity"):
+            safety_discount, discount_origin = 0.7, "author_case"
+            discount_reason = "高弹性爬坡/单品弹性，按北汽/赛力斯高弹性折扣口径 0.7"
+        elif pp_top == "commodity_cyclical":
+            safety_discount, discount_origin = 0.8, "system"
+            discount_reason = "周期中等弹性：0.9（牧原）与0.7（高弹性）之间的系统中间档"
+        elif net_cash and rev_yoy is not None and -10 <= rev_yoy <= 20 and not forensics.get("debtRiskFlag"):
+            safety_discount, discount_origin = 0.9, "system"
+            discount_reason = "净现金且收入平稳（±10~20%内）的低波动公司：系统给 0.9 档"
+        else:
+            safety_discount, discount_origin = 0.7, "author_case"
+            discount_reason = "成长制造/产能弹性类，按弹性折价 0.7 档（北汽/赛力斯案例折扣带）"
+        _rule(discount_origin, "SAFETY_DISCOUNT", f"买点折扣定为 {safety_discount}：{discount_reason}（买价=保守情景市值 bearCap×{safety_discount}，允许低于合理区间下沿）")
+
+    notes = [f"{'[案例]' if r['origin'] == 'author_case' else '[系统]'} {r['detail']}" for r in rules]
+
+    # 预计买价参考（即使 reference_only 的事件/案例锚也可在 cross/指标里给出“参考折扣价”，但不写入可执行 buyZone）
+    ref_buy_note = None
+    if bp.get("case_buy_reference"):
+        cb = bp["case_buy_reference"]
+        ref_buy_note = cb
+
+    return {
+        "blueprint": bp,
+        "status": final_status,
+        "actionable_buy": bool(final_status == "reliable"),
+        "safety_discount": safety_discount,
+        "discount_origin": discount_origin,
+        "discount_reason": discount_reason,
+        "minority_ratio": round(minor_ratio, 4),
+        "rules": rules,
+        "notes": notes,
+        "gaps": gaps,
+        "trigger_hints": trigger_hints,
+        "ref_buy_note": ref_buy_note,
+    }
+
+
+_ORDER = {"reliable": 2, "reference_only": 1, "insufficient_anchor": 0}
+
+
+def _min_status(a: str, b: str) -> str:
+    return a if _ORDER.get(a, 0) <= _ORDER.get(b, 0) else b

@@ -96,8 +96,9 @@ def _replace_price_refs(text, mapping: dict) -> str:
 def apply_author_buy_levels(data: dict, company_class: str = "", buy_discount: float | None = None) -> list:
     """按作者买点体系对齐 levels/buyLine/zones。
 
-    - midPoint = watchLine = 基准情景合理价 baseCap / shares
-    - buyZone = midPoint × 0.7（作者案例口径：北汽目标低端×0.7、赛力斯 0.68–0.7），且不低于 fairLow
+    - midPoint = 基准情景合理价 baseCap / shares（独立基准价）
+    - buyZone：若提供 buy_cap（DriverTree 口径 buyCap=保守情景×弹性折扣）则 buyZone=buyCap/shares（允许低于 fairLow）；
+      否则按 legacy 口径 buyZone=midPoint×buy_discount 且不低于 fairLow。watchLine 为偏低区上沿（≥buyZone）。
     数字对齐后同步自由文本里的旧价格引用（LLM 按自己给的 mid/buy 写的分区结论，
     如「1.13元及以下」「1.26至2.49元」；不改会出现文字写 1.26、分区边界却是 1.18 的分裂）。
     """
@@ -110,6 +111,10 @@ def apply_author_buy_levels(data: dict, company_class: str = "", buy_discount: f
         bl0 = data.get("buyLine") if isinstance(data.get("buyLine"), dict) else {}
         if lv.get("actionable") is False or bl0.get("actionable") is False:
             return ["仅参考区间/不生成可执行击球区（不套用买点）"]
+        # DriverTree 模式（levels 或 valuationRecipe 标记 mode=driver_tree）：买价已由程序权威写入 buyCap，不做旧 mid 夹逼
+        _vr0 = data.get("valuationRecipe") if isinstance(data.get("valuationRecipe"), dict) else {}
+        if data.get("_driver_tree_mode") or _vr0.get("mode") == "driver_tree":
+            return notes
         lo, hi = fr.get("low"), fr.get("high")
         base_cap = sc.get("baseCap")
         if not (isinstance(shares, (int, float)) and shares > 0
@@ -442,6 +447,45 @@ class ValuationEngine:
         )
         self.system_prompt = build_full_system_prompt()
 
+    def _driver_mode(self) -> bool:
+        return getattr(getattr(self.config, "pipeline", None), "mode", "legacy") == "driver_tree"
+
+    def _value_driver_tree(self, code: str, auto_fix: bool = True, prep: dict | None = None):
+        from .driver_pipeline import run_driver_pipeline
+        _use_prep = bool(prep and prep.get("raw_data"))
+        peer_data = (prep.get("peer_data") or []) if _use_prep else []
+        peers_context = (prep.get("peers_context") or "") if _use_prep else ""
+        if _use_prep:
+            raw_data = prep["raw_data"]
+            data_context = prep.get("data_context") or self.fetcher.format_data_context(raw_data)
+        else:
+            try:
+                raw_data = self.fetcher.fetch_all(code)
+            except Exception as e:  # noqa: BLE001
+                msg = f"数据获取失败: {type(e).__name__}"
+                logger.error(f"[{code}] {msg}")
+                return False, {}, [msg]
+            data_context = self.fetcher.format_data_context(raw_data)
+            try:
+                peer_codes = self.fetcher.get_peer_codes(
+                    code, industry_hint=(raw_data.get("profile") or {}).get("industry", ""),
+                    market_cap=(raw_data.get("quote") or {}).get("market_cap"))
+                peer_codes = [c for c in (peer_codes or []) if normalize_code(c) != code][:5]
+                if peer_codes:
+                    peer_data = self.fetcher.fetch_peers(peer_codes)
+                    if peer_data:
+                        peers_context = self.fetcher.format_peers_context(peer_data, code=code)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[{code}] 同业获取失败: {type(e).__name__}")
+        try:
+            core_errors = self.fetcher.validate_core_data(raw_data)
+        except Exception:  # noqa: BLE001
+            core_errors = []
+        if core_errors:
+            return False, {}, ["核心数据不完整: " + "; ".join(core_errors)]
+        return run_driver_pipeline(self, code, raw_data, data_context, peer_data, peers_context,
+                                   auto_fix=auto_fix, prep=prep)
+
     def _prevalidate_fix(self, data: dict, code: str, preserve_caps: bool = False) -> list:
         """写盘前的确定性校正（不改分析结论，只修算术自洽）。
 
@@ -467,9 +511,13 @@ class ValuationEngine:
                     wl0 = float(lv0.get("watchLine") or 0)
                     mp0 = float(lv0.get("midPoint") or 0)
                     if lo0 > 0 and hi0 > lo0:
-                        nb = min(max(bz0, lo0), hi0)
+                        _allow_below = bool(data.get("_driver_tree_mode")
+                                            or (isinstance(data.get("valuationRecipe"), dict) and data["valuationRecipe"].get("mode") == "driver_tree"))
+                        nb = min(max(bz0, 0.01 if _allow_below else lo0), hi0)
                         nw = min(max(wl0, nb), hi0)
-                        nm = min(max(mp0, nw), hi0)
+                        nm = min(max(mp0, wl0 if _allow_below else nw), hi0)
+                        if _allow_below and wl0 < nb:
+                            nw = nb
                         if (abs(nb - bz0) > 1e-9 or abs(nw - wl0) > 1e-9
                                 or abs(nm - mp0) > 1e-9):
                             lv0["buyZone"], lv0["watchLine"], lv0["midPoint"] = nb, nw, nm
@@ -722,6 +770,8 @@ class ValuationEngine:
             (success, data_dict, error_list)
         """
         code = normalize_code(code)
+        if self._driver_mode():
+            return self._value_driver_tree(code, auto_fix=auto_fix, prep=prep)
         errors = []
         _search_ctx = ""
         _evidence_bundle = None
@@ -807,7 +857,7 @@ class ValuationEngine:
         # Step 4: LLM 深度估值分析
         logger.info(f"[{code}] Step 4: LLM 深度估值分析...")
 
-        # 方法路由：公司分类 + 硬规则指令 + few-shot（雷雨季节方法论，可配置关闭）
+        # 方法路由：公司分类 + 硬规则指令 + few-shot（作者公开语料方法论，可配置关闭）
         method_directives = ""
         company_class = ""
         classification: dict = {}
@@ -1482,7 +1532,9 @@ class BatchRunner:
             run = self.output.create_run(codes, label)
 
         wave_size = self.config.batch.wave_size
-        max_retries = self.config.batch.max_retries
+        # driver_tree 模式主循环已内置 1 次结构修复与确定性矫正，批次级不再整批串行重跑（防失败股翻倍耗时）
+        max_retries = (self.config.batch.max_retries
+                       if getattr(getattr(self.config, "pipeline", None), "mode", "driver_tree") == "legacy" else 0)
         try:
             _budget_min = float(os.environ.get("GUZHI_SHARD_BUDGET_MIN", "0") or 0)
             _reserve_s = float(os.environ.get("GUZHI_SHARD_BUDGET_RESERVE_MIN", "10") or 10) * 60
