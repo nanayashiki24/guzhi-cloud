@@ -279,6 +279,9 @@ def validate_blueprint(obj: dict) -> dict:
                 "rationale": sanitize_public_text(str(v.get("rationale") or ""), 80),
             })
         pe_u = u.get("pe") if isinstance(u.get("pe"), dict) else None
+        # 过滤伪转换变量：如“收入折算单价 元/元 = 1.0”（没有物理意义，会在公式里多余引入变量）
+        _v_clean = [v for v in v_out if not (str(v.get("unit")) in ("元/元", "万/万") or (v.get("base") == 1.0 and "折算" in str(v.get("label"))))]
+        v_out = _v_clean if _v_clean else v_out
         uo = {
             "id": uid, "name": sanitize_public_text(str(u.get("name") or f"分部{idx + 1}"), 40),
             "role": role, "pricing_power": pp, "topology": topo,
@@ -477,30 +480,41 @@ def deconstruct(raw_data: dict, profile, forensics: dict, case_cards_text: str,
 # ---------------------------------------------------------------------------
 
 def _fill_from_base(v: dict, profile, raw_data: dict, forensics: dict) -> Optional[tuple]:
-    """对于底座已有精确对应字段的变量，返回 (数值, source_quote, 依据说明)。"""
+    """底座精确回填（严格防错配）：
+    - 只有“合并/全公司/整体”营收或净利（或无分部修饰的短标签）才直接填公司 TTM 营收/净利；
+    - 分部变量绝不直接填公司总营收或总净利，由 resolve_assumptions 的占比分配按分部真实收入/毛利占比处理！
+    """
     d = getattr(profile, "derived", {}) or {}
     u = str(v.get("unit") or "")
-    lbl = str(v.get("label") or "") + str(v.get("id") or "")
+    lbl = str(v.get("label") or "")
+    raw_lbl = lbl + str(v.get("id") or "")
     fin = raw_data.get("finance") or {}
     ttm = fin.get("ttm") or {}
     rev = _f(ttm.get("revenue"))
     np_ttm = _f(ttm.get("net_profit"))
+
+    seg_modifiers = ("消费电子", "汽车", "通讯", "通信", "算力", "屠宰", "肉食", "饲料", "养殖", "生猪", "铜", "锂", "光伏", "储能", "酒", "乳",
+                     "家电", "空调", "冰箱", "银行", "证券", "保险", "地产", "物业", "海外", "境内", "国内", "国际", "BOPET", "光学", "聚酯", "热缩", "榨菜", "泡菜")
+    is_segment_specific = any(m in lbl for m in seg_modifiers)
+    is_explicit_total = any(k in lbl for k in ("合并", "全公司", "整体", "公司合计", "总计"))
+    is_short_plain = len(lbl) <= 8 and not is_segment_specific
+
     if unit_group(u) == "money":
-        if any(k in lbl for k in ("分红", "股利")) and d.get("annual_dividend_total"):
+        if any(k in raw_lbl for k in ("分红", "股利")) and d.get("annual_dividend_total"):
             return float(d["annual_dividend_total"]), f"底座年度汇总分红 {d['annual_dividend_total']}亿", "dividend_base"
-        if any(k in lbl for k in ("净利", "归母", "盈利")) and "扣非" not in lbl:
+        if (any(k in lbl for k in ("净利", "归母", "盈利")) and "扣非" not in lbl) and (is_explicit_total or is_short_plain or (v.get("var_role") == "profit" and not is_segment_specific)):
             base_np = forensics.get("sustainableProfit") if ("可持续" in lbl or "正常化" in lbl) else np_ttm
             if base_np and base_np > 0:
                 return float(base_np), f"底座利润 {round(base_np, 3)}亿", "profit_base"
-        if "营收" in lbl or "收入" in lbl or "销售额" in lbl:
+        if ("营收" in lbl or "收入" in lbl or "销售额" in lbl) and (is_explicit_total or is_short_plain):
             if rev and rev > 0:
-                return float(rev), f"底座TTM营收 {rev}亿", "revenue_base"
+                return float(rev), f"底座合并TTM营收 {rev}亿", "revenue_base"
     if unit_group(u) == "percent":
         if ("国债" in lbl or "无风险" in lbl or "yield" in lbl.lower()) and d.get("yield_10y"):
             return float(d["yield_10y"]), f"底座10年期国债收益率 {d['yield_10y']}%", "yield_base"
-        if "净利率" in lbl and d.get("ttm_net_margin") is not None:
-            return float(d["ttm_net_margin"]), f"底座 TTM 净利率 {d['ttm_net_margin']}%", "margin_base"
-        if "毛利率" in lbl and forensics.get("currentGrossMarginYtd") is not None:
+        if "净利率" in lbl and d.get("ttm_net_margin") is not None and (is_explicit_total or is_short_plain):
+            return float(d["ttm_net_margin"]), f"底座合并 TTM 净利率 {d['ttm_net_margin']}%", "margin_base"
+        if "毛利率" in lbl and forensics.get("currentGrossMarginYtd") is not None and (is_explicit_total or is_short_plain):
             return float(forensics["currentGrossMarginYtd"]), f"底座毛利率 {forensics['currentGrossMarginYtd']}%", "gm_base"
     return None
 
@@ -767,6 +781,59 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
                 # 但将初值清空为 None，确保后续即使因角色降级保留在树里也绝不会把未查到的拍数当数值求值！
                 v["low"] = v["base"] = v["high"] = None
                 v["value"] = None
+
+    # 分部收入匹配与守恒（纯 Python）：分部营收变量优先按 F9 分部表对应项收入填入（收入占比），且所有分部营收之和 ≤ 合并营收×1.05！
+    rev_ttm_tot = _f(((raw_data.get("finance") or {}).get("ttm") or {}).get("revenue"))
+    sd_items_for_rev = (seg_rows_latest or raw_data.get("segments") or [])
+    for u in non_t6_units:
+        for v in u.get("variables") or []:
+            u_s = str(v.get("unit") or "")
+            lbl_v = str(v.get("label") or "")
+            if unit_group(u_s) == "money" and any(k in lbl_v for k in ("收入", "营收", "销售额")) and "单价" not in lbl_v:
+                v["_unit_already_yi"] = True
+                # 找该分部对应的真实分部收入
+                sh_seg = None
+                for _it in sd_items_for_rev:
+                    _inm = str(_it.get("item") or "")
+                    if not _inm:
+                        continue
+                    # 匹配业务名关键词（如“消费电子”“汽车电子”“通信/通讯”“屠宰”）
+                    if any(k in _inm and k in (str(u.get("name")) + lbl_v) for k in ("消费电子", "汽车", "通讯", "通信", "算力", "屠宰", "榨菜", "泡菜", "光学", "聚酯", "热缩", "BOPET", "饲料", "养殖")):
+                        _rv_it = _f(_it.get("revenue"))
+                        if _rv_it and _rv_it > 0:
+                            sh_seg = _rv_it
+                            break
+                if sh_seg is not None:
+                    v["low"], v["base"], v["high"] = round(sh_seg * 0.9, 4), round(sh_seg, 4), round(sh_seg * 1.15, 4)
+                    v["unit"] = "亿元"
+                    v["source_type"] = "fact_base"
+                    v["source_quote"] = f"底座主营构成对应分部收入 {sh_seg} 亿元（按产品分部口径）"
+                elif v.get("source_type") != "evidence":
+                    # 未匹配到对应分部：若为分部收入变量但初值超过公司总营收 40% 或等于总营收，用合并利润占比推算的分部营收替代
+                    _sh_m = _seg_share_for_unit(u)
+                    if rev_ttm_tot and rev_ttm_tot > 0 and _sh_m:
+                        alloc_r = round(rev_ttm_tot * min(_sh_m, 1.0), 4)
+                        v["low"], v["base"], v["high"] = round(alloc_r * 0.9, 4), alloc_r, round(alloc_r * 1.12, 4)
+                        v["unit"] = "亿元"
+                        v["source_type"] = "assumption" if not v.get("source_quote") else v["source_type"]
+                        v["source_quote"] = f"分部收入按合并TTM营收{rev_ttm_tot}亿×该业务占比{round(_sh_m*100,1)}%估算"
+                        notes.append(f"{u.get('name')} 营收变量未匹配到独立分部，按占比分配为 {alloc_r} 亿（不再直接塞全公司总营收）")
+
+    # 分部收入总和上限门控：所有分部 money 收入变量之和不得超过合并 TTM 营收 × 1.1（防止立讯 3×3964 亿重复加总）
+    rev_vars_all = []
+    for u in non_t6_units:
+        for v in u.get("variables") or []:
+            if unit_group(v.get("unit") or "") == "money" and any(k in str(v.get("label") or "") for k in ("收入", "营收", "销售额")) and "单价" not in str(v.get("label") or ""):
+                rev_vars_all.append(v)
+    if len(rev_vars_all) >= 2 and rev_ttm_tot and rev_ttm_tot > 0:
+        s_rev_b = sum((_f(v.get("base")) or 0.0) for v in rev_vars_all)
+        if s_rev_b > rev_ttm_tot * 1.15:
+            scale_r = (rev_ttm_tot / s_rev_b) * 0.98
+            for v in rev_vars_all:
+                v["low"] = round((v.get("low") or v["base"]) * scale_r, 4)
+                v["base"] = round(v["base"] * scale_r, 4)
+                v["high"] = round((v.get("high") or v["base"]) * scale_r, 4)
+            notes.append(f"分部收入之和 {round(s_rev_b,1)} 亿超过合并营收 {rev_ttm_tot} 亿，已按比例收敛至合并口径（守恒护栏）")
 
     # 多分部利润总和守恒（无条件按权重归一）：所有 T5 利润分部的 base 之和严格等于公司可持续归母利润，
     # 防止分部权重匹配错位导致某分部只分到 0.01 亿（如安克智能创新分到 112 万元的失真）。

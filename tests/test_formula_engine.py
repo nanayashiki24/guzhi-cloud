@@ -211,3 +211,31 @@ def test_table_column_parser_sailun_unit():
     r = _local_announcement_extract({"id": "v", "label": "轮胎销量", "unit": "万条"}, anns)
     assert r is not None and r["value"] == 2433.79 and r["unit"] == "万条"
     assert "产量（万条）" in r["quote"] and "2,433.79" in r["quote"]
+
+
+def test_segment_revenue_never_filled_with_company_total():
+    """回归：云端 canary 曾出现 3 个分部收入变量都被填成合并 TTM 营收 3964 亿导致市值虚高 4 倍。"""
+    from valuation_expert.data_profile import build_profile
+    from valuation_expert.deconstructor import resolve_assumptions
+    raw = {
+        "code": "002475", "name": "立讯精密",
+        "quote": {"price": 48.94, "market_cap": 3791.49, "total_shares": 77.47},
+        "finance": {"ttm": {"net_profit": 181.38, "revenue": 3964.42}, "income": [{"period": "2026-09-30", "gross_margin": 11.9}],
+                    "balance": [{"parent_equity": 1204.7}]},
+        "segments": [{"item": "消费电子", "revenue": 2642.6, "gross_margin": 10.25},
+                     {"item": "汽车电子", "revenue": 495.5, "gross_margin": 14.14}],
+    }
+    prof = build_profile(raw)
+    fx = {"ttmNetProfit": 181.38, "sustainableProfit": 175.0, "netIbDebt": 500.0}
+    bp = {
+        "title": "分部收入估值", "pricing_power": "oem_contract_mfg", "valuation_mode": "pe",
+        "business_units": [
+            {"id": "u1", "name": "消费电子", "role": "core_cashcow", "pricing_power": "oem_contract_mfg", "topology": "T1",
+             "variables": [{"id": "rev1", "label": "消费电子产品销售额收入", "unit": "亿元", "low": 3500, "base": 3964, "high": 4200},
+                           {"id": "m1", "label": "消费电子净利率", "unit": "%", "low": 4.1, "base": 4.5, "high": 5.0}]},
+        ],
+        "pe": {"low": 10, "base": 12, "high": 15}, "bridge_items": [],
+    }
+    out, _, _ = resolve_assumptions(bp, prof, fx, raw, {})
+    rev_var = out["business_units"][0]["variables"][0]
+    assert rev_var["base"] < 3000.0 and rev_var["base"] == 2642.6

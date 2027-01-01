@@ -262,6 +262,8 @@ def _local_announcement_extract(var: dict, announcements: list[dict], base_summa
             break
     if not kws and len(lbl_clean) >= 2:
         kws = [lbl_clean]
+    # 特异性词检查：若变量明确限定为“屠宰/自产/外销/零售”等特定子集，而匹配句中并未出现该限定词，则不把整体销量错配给子集
+    _specific_words = [w for w in ("屠宰", "自产", "外销", "自营", "出口", "散养", "种猪", "仔猪") if w in vlabel]
     # 明确排除的干扰词：若句子里只出现这些而没有任何目标关键词，不强行匹配
     exclude_if_only = []
     if any(k in vlabel for k in ("出栏", "销量")):
@@ -282,6 +284,12 @@ def _local_announcement_extract(var: dict, announcements: list[dict], base_summa
         segs = re.split("[。；;\n]", clean_text)
         best = None
         for si, seg in enumerate(segs):
+            # 限定词一致性：变量问的是“生猪屠宰量”，而分句只讲“商品猪销售”未提“屠宰”（且后面表格虽有屠宰量在别的分句），不在销售句里硬拿数字
+            if _specific_words and not any(w in seg for w in _specific_words):
+                # 允许看紧邻下一句是否含限定词
+                _next_seg = segs[si + 1] if si + 1 < len(segs) else ""
+                if not any(w in _next_seg for w in _specific_words):
+                    continue
             for k_rank, kw in enumerate(kws):
                 pos = seg.find(kw)
                 if pos < 0:
