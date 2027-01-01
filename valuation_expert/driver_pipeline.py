@@ -143,7 +143,17 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
                 v["searched_missing"] = True
 
     # 5. 回填解析 + 二次精排案例（若解构拓扑明确）
+    from .deconstructor import apply_topology_skeleton as _apply_skel
     resolved_bp, run_rate_hints, res_notes = resolve_assumptions(bp_raw, profile, forensics, raw_data, ev_map)
+    # 拓扑骨架确定性对齐（在证据回填后执行，使补入的 T5 分部立即走正常权重分配，两次运行拓扑严格一致）
+    resolved_bp, _skel_notes = _apply_skel(raw_data, profile, forensics, resolved_bp)
+    if _skel_notes:
+        res_notes = list(res_notes or []) + _skel_notes
+        logger.info(f"[{code}] 拓扑骨架对齐: {res_notes[-1] if _skel_notes else ''}")
+        # 补入的 T5 变量尚未按真实 w_i 分配（上面骨架补了默认初值 5 亿）：再跑一次轻量利润份额回填（仅对 profit 变量按 w_i 重算）
+        if resolved_bp.get("_skeleton_kind") in ("t1_plus_secondary_t5", "pure_t5_by_f9"):
+            resolved_bp, _rr2, _rn2 = resolve_assumptions(resolved_bp, profile, forensics, raw_data, ev_map)
+            res_notes += (_rn2 or [])[:6]
     tops = [u.get("topology") for u in resolved_bp.get("business_units") or []]
     pps = [u.get("pricing_power") for u in resolved_bp.get("business_units") or []]
     cases2 = retrieve_cases(topology_hint=(tops[0] if tops else ""),

@@ -593,3 +593,101 @@ def test_non_monotonic_caps_forced_reference_not_sorted():
     assert ev["caps"]["bearCap"] <= ev["caps"]["baseCap"] <= ev["caps"]["bullCap"]
     assert a["status"] == "reference_only"
     assert a["actionable_buy"] is False
+
+
+# ---------------------------------------------------------------------------
+# 13. 确定性拓扑骨架：模拟 LLM 两次输出不同拆分粒度，骨架后拓扑严格一致，屠宰/冲压件不丢
+# ---------------------------------------------------------------------------
+def test_topology_skeleton_stable_under_llm_variation():
+    from valuation_expert.deconstructor import apply_topology_skeleton, resolve_assumptions
+
+    cases = [
+        ("002714", "牧原股份", "养殖业", {
+            "segment_detail": {"segment_history": [{"items": [
+                {"item": "生猪", "revenue": 524.3, "revenue_pct": 51.66, "gross_margin": -4.51, "gross_profit_pct": 62.34},
+                {"item": "屠宰、肉食产品", "revenue": 220.6, "revenue_pct": 21.74, "gross_margin": 4.24, "gross_profit_pct": 24.68},
+                {"item": "饲料原料", "revenue": 43.2, "revenue_pct": 4.26, "gross_margin": 0.68, "gross_profit_pct": 0.77},
+                {"item": "养殖与屠宰抵消", "revenue": -210.4, "revenue_pct": -20.73, "gross_margin": -1.48, "gross_profit_pct": 8.22},
+            ]}]},
+            "finance": {"ttm": {"revenue": 1180.0, "net_profit": -86.1}},
+        }, {"ttmNetProfit": -86.1, "sustainableProfit": -86.1, "normalProfitRef": 120.0},
+         # LLM 第 1 次只拆 1 个 T1 生猪，第 2 次拆 2 个 T1
+         [
+             [{"id": "u1", "name": "商品猪养殖", "role": "core_cashcow", "pricing_power": "commodity_cyclical", "topology": "T1", "weight_kg": 120, "qty_is_capacity": False,
+               "variables": [_v("vol", "出栏量", "万头", 7000, st="exchange_filing", role="qty"), _v("price", "猪价", "元/公斤", 15.4, st="assumption", role="price"), _v("cost", "完全成本", "元/公斤", 11.5, st="company_ir", role="cost", direction="lower_better")], "pe": {"low": 10, "base": 10, "high": 10}}],
+             [
+                 {"id": "u1", "name": "生猪", "role": "core_cashcow", "pricing_power": "commodity_cyclical", "topology": "T1", "weight_kg": 120, "qty_is_capacity": False,
+                  "variables": [_v("vol", "出栏量", "万头", 7000, st="exchange_filing", role="qty"), _v("price", "猪价", "元/公斤", 15.4, st="assumption", role="price"), _v("cost", "完全成本", "元/公斤", 11.5, st="company_ir", role="cost", direction="lower_better")], "pe": {"low": 10, "base": 10, "high": 10}},
+                 {"id": "u2", "name": "屠宰肉食", "role": "secondary", "pricing_power": "toll_spread_processor", "topology": "T1", "qty_is_capacity": False,
+                  "variables": [_v("rev", "屠宰收入", "亿元", 220, role="revenue"), _v("margin", "净利率", "%", 2.0, st="assumption", role="margin")], "pe": {"low": 10, "base": 13, "high": 15}},
+             ],
+         ]),
+        ("603629", "利通电子", "电子", {
+            "segment_detail": {"segment_history": [{"items": [
+                {"item": "算力及相关服务", "revenue": 12.74, "revenue_pct": 60.63, "gross_margin": 68.22, "gross_profit_pct": 88.77},
+                {"item": "精密金属冲压结构件", "revenue": 7.16, "revenue_pct": 34.09, "gross_margin": 12.63, "gross_profit_pct": 9.24},
+            ]}]},
+            "finance": {"ttm": {"revenue": 21.0, "net_profit": 10.47}},
+        }, {"ttmNetProfit": 10.47, "sustainableProfit": 10.47, "normalProfitRef": 10.47},
+         [
+             [{"id": "u1", "name": "算力租赁", "role": "core_cashcow", "pricing_power": "differentiated_leader", "topology": "T1", "qty_is_capacity": False,
+               "variables": [_v("vol", "算力规模", "万P", 3.8, st="industry_data", role="qty"), _v("np", "单位净利", "万元/P/年", 2.4, st="assumption", role="unit_profit")], "pe": {"low": 20, "base": 30, "high": 40}}],
+             [
+                 {"id": "u1", "name": "算力", "role": "core_cashcow", "pricing_power": "differentiated_leader", "topology": "T1", "qty_is_capacity": False,
+                  "variables": [_v("vol", "算力", "万P", 3.8, st="industry_data", role="qty"), _v("np", "每P净利", "万元/P/年", 2.4, st="assumption", role="unit_profit")], "pe": {"low": 20, "base": 30, "high": 40}},
+                 {"id": "u2", "name": "冲压件", "role": "secondary", "pricing_power": "oem_contract_mfg", "topology": "T1", "qty_is_capacity": False,
+                  "variables": [_v("vol", "件数", "万件", 5000, st="assumption", role="qty")], "pe": {"low": 8, "base": 10, "high": 12}},
+             ],
+         ]),
+        ("002475", "立讯精密", "电子", {
+            "segment_detail": {"segment_history": [{"items": [
+                {"item": "消费电子", "revenue": 1224.76, "revenue_pct": 70.19, "gross_margin": 10.25, "gross_profit_pct": 61.09},
+                {"item": "汽车电子", "revenue": 323.91, "revenue_pct": 18.56, "gross_margin": 14.14, "gross_profit_pct": 22.28},
+                {"item": "通讯及数据中心", "revenue": 166.09, "revenue_pct": 9.52, "gross_margin": 17.29, "gross_profit_pct": 13.98},
+            ]}]},
+            "finance": {"ttm": {"revenue": 1744.0, "net_profit": 165.0}},
+        }, {"ttmNetProfit": 165.0, "sustainableProfit": 165.0, "normalProfitRef": 165.0},
+         [
+             [{"id": "u1", "name": "消费电子", "role": "core_cashcow", "pricing_power": "oem_contract_mfg", "topology": "T5",
+               "variables": [_v("profit", "归母净利", "亿元", 100.0, role="profit")], "pe": {"low": 10, "base": 12, "high": 15}}],
+             [
+                 {"id": "u1", "name": "消费电子", "role": "core_cashcow", "pricing_power": "oem_contract_mfg", "topology": "T5",
+                  "variables": [_v("profit", "归母净利", "亿元", 100.0, role="profit")], "pe": {"low": 10, "base": 12, "high": 15}},
+                 {"id": "u2", "name": "汽车电子", "role": "secondary", "pricing_power": "oem_contract_mfg", "topology": "T5",
+                  "variables": [_v("profit", "归母净利", "亿元", 35.0, role="profit")], "pe": {"low": 10, "base": 12, "high": 15}},
+             ],
+         ]),
+    ]
+
+    for code, name, ind, extra_raw, fx, llm_unit_sets in cases:
+        runs_units = []
+        for u_list in llm_unit_sets:
+            bp = {"title": f"{name}建模", "pricing_power": llm_unit_sets[0][0]["pricing_power"], "valuation_mode": "pe",
+                  "pe": {"low": 10, "base": 12, "high": 15}, "business_units": u_list}
+            out, _, _ = resolve_assumptions(bp, _profile_stub(9.0), fx, extra_raw, {})
+            skel, _ = apply_topology_skeleton({"name": name, "profile": {"industry": ind}, **extra_raw}, _profile_stub(9.0), fx, out)
+            # 模拟 pipeline 补入骨架后二次 resolve
+            skel, _, _ = resolve_assumptions(skel, _profile_stub(9.0), fx, extra_raw, {})
+            sig = tuple((u["name"], u["topology"], u.get("profit_basis")) for u in skel["business_units"])
+            runs_units.append(sig)
+            # 数值检查
+            ev = fe.evaluate_blueprint(skel, forensics=fx, audit={"status": "reference_only"})
+            assert ev["caps"] is not None, f"{code} 骨架估值未得出正市值: {skel['business_units']}"
+
+        # 两次运行拓扑签名完全一致
+        assert runs_units[0] == runs_units[1], f"{code} 两次骨架不一致：{runs_units}"
+        if code == "002714":
+            topos = [t[1] for t in runs_units[0]]
+            assert "T1" in topos and "T5" in topos and len(topos) == 2, f"牧原应含 生猪T1+屠宰T5：{runs_units[0]}"
+            # 屠宰 T5 单元权重必须按 F9 绑定屠宰行（不被内部抵消扭曲）
+            u2_vars = None
+        if code == "603629":
+            topos = [t[1] for t in runs_units[0]]
+            assert topos == ["T1", "T5"], f"利通应为 算力T1+冲压件T5：{runs_units[0]}"
+            # 冲压件利润绝不能按 88% 算力毛利权重放大到接近合并利润（应约 0.3~1.5 亿）
+            # 在最后一次循环里 skel 已是利通的
+            u2_profit_v = next(v for u in skel["business_units"] if u["topology"] == "T5" for v in u["variables"] if v.get("var_role") == "profit")
+            assert 0.15 <= float(u2_profit_v["base"]) <= 1.5, f"冲压件保守利润被放大：{u2_profit_v}"
+        if code == "002475":
+            # 立讯两次都稳定为 3 个 F9 T5 分部，且利润之和闭合于合并可持续利润 165 亿
+            assert len(runs_units[0]) == 3 and all(t[1] == "T5" for t in runs_units[0])

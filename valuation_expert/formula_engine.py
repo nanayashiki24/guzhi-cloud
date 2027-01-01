@@ -390,7 +390,7 @@ def build_unit_expression(unit: dict, global_val_mode: str = "") -> dict:
         p_id = _find_by_role(("norm_profit", "profit", "profit_yi", "np", "np_norm")) or next(iter(vid_map.keys()), None)
         if not p_id:
             raise FormulaError("T5 正常化利润模式缺少利润变量")
-        return {"kind": "unit_profit", "profit_expr": p_id, "revenue_expr": None,
+        return {"kind": "unit_profit", "profit_expr": p_id, "revenue_expr": unit.get("revenue_expr"),
                 "formula_note": f"正常化/可持续归母利润：{vid_map[p_id].get('label', p_id)}（亿元）"}
 
     if topo == "T3":
