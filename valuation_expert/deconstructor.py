@@ -1254,6 +1254,37 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
                 # 若填入的是物理量且属于“头/吨/件”计数，检查是否极不合理（如单位对但数量级偏离解构初值 100 倍以上，则不强制）
                 continue
 
+            # A2. 本地 0-LLM 产销量表直填（优先于联网 research，免检索等待且为公告实数）
+            _rt_vol_hit = False
+            if unit_group(str(v.get("unit") or "")) == "volume" and v.get("source_type") != "fact_base":
+                _vp_rows = ((raw_data.get("_report_tables") or {}).get("volume_price")) or []
+                _unit_vol_u = str(v.get("unit") or "")
+                for _rvp in _vp_rows:
+                    _it_r = str(_rvp.get("item") or "")
+                    _lbl_c = _clean_seg_name(str(v.get("label") or ""))
+                    _it_c = _clean_seg_name(_it_r)
+                    if _it_c and len(_it_c) >= 2 and (_it_c in _lbl_c or _lbl_c in _it_c or _it_c[:2] in str(v.get("label") or "")):
+                        _sv = _f(_rvp.get("sales"))
+                        _ru = str(_rvp.get("raw_unit") or "")
+                        if _sv and _sv > 0:
+                            _num_val = _sv
+                            if "万" in _ru and "万" not in _unit_vol_u:
+                                _num_val *= 1e4
+                            elif "万" not in _ru and "万" in _unit_vol_u:
+                                _num_val /= 1e4
+                            _st_src = str(_rvp.get("source_title") or "")
+                            if ("季度" in _st_src) and "累计" not in _st_src and "年" not in str(v.get("label")):
+                                _num_val = _num_val * 4.0
+                            v["low"], v["base"], v["high"] = round(_num_val * 0.95, 4), round(_num_val, 4), round(_num_val * 1.05, 4)
+                            v["unit"] = _unit_vol_u
+                            v["source_type"] = "exchange_filing"
+                            v["source_quote"] = f"本地公告产销量表直提：{_it_r} 销量 {_sv}{_ru}（出处：{_st_src[:24]}，公告日期 {_rvp.get('date') or ''}）"[:160]
+                            v["origin"] = "report_table_direct"
+                            _rt_vol_hit = True
+                            break
+            if _rt_vol_hit:
+                continue
+
             # B. 底座回填（严格按分部/合并边界）
             is_multi = len(units) > 1
             fb = _fill_from_base(v, profile, raw_data, forensics, is_multi_unit=is_multi, matched_seg=mseg)
@@ -1694,6 +1725,12 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
                         price_v["origin"] = "revenue_consistency_calibrated"
                         price_v["source_quote"] = f"量价营收守恒校准：按分部TTM营收约 {_ttm_seg_rev_est} 亿元 ÷ 年化销量 {round(vol_b,1)} {vol_u_s} 反推单价约 {round(_imp,2)} {price_u_s}（原初值与分部营收偏离 {_ratio_dev:.1f} 倍已纠正）"
                         notes.append(f"[{u.get('name')}] 单价初值与分部营收×销量不匹配（偏离 {_ratio_dev:.2f}x），已按分部TTM营收 {round(_ttm_seg_rev_est,1)} 亿÷年化销量校准单价为 {round(_imp,2)} {price_u_s}")
+
+    # 控股子公司亏损拖累表 0-LLM 直抽：补入扣减桥（标 assumption → reference_only）
+    _rt_b_sub = ((raw_data.get("_report_tables") or {}).get("subsidiary_bridge_items")) or []
+    if _rt_b_sub and not (out.get("bridge_items") or []):
+        out["bridge_items"] = json.loads(json.dumps(_rt_b_sub, ensure_ascii=False))
+        notes.append("从定期报告《主要控股参股公司分析》本地直抽亏损子公司拖累，已计入收支桥扣减项")
 
     out["weight_kg_assumed"] = any(u.get("_weight_kg_assumed") for u in units)
     out["unit_weights"] = weights

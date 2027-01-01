@@ -121,6 +121,51 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
         logger.warning(f"[{code}] 画像构建异常: {type(e).__name__}")
     forensics = compute_forensics(raw_data, profile)
 
+    # Layer 0：纯 Python 0-LLM 秒级出清（深亏高债利润锚失效 / 高PB无折价金融 / 无催化百倍泡沫）
+    if bool(getattr(cfg, "layer0_clear_enabled", True)):
+        from .deterministic_report import should_layer0_clear, build_deterministic_report
+        _l0_info = should_layer0_clear(raw_data, forensics, profile)
+        if _l0_info is not None:
+            _l0_t0 = time.time()
+            _l0_data = build_deterministic_report(code, raw_data, forensics, profile, peer_data, _l0_info)
+            try:
+                apply_peer_fields(_l0_data, peer_data or [], raw_data)
+            except Exception:
+                pass
+            _l0_validator = Validator(method_class=None)
+            class _L0Rec:
+                scenario_caps = None
+                status = "insufficient_anchor"
+                actionable_buy = False
+                safety_discount = 0.7
+                playbook_id = "DETERMINISTIC_L0"
+                evidence_used = []
+            _l0_res = _l0_validator.validate_json(_l0_data, code, raw_data=raw_data, recipe=_L0Rec(), profile=profile)
+            if _l0_res.ok:
+                try:
+                    from .thesis_tracker import record_and_review
+                    _l0_out_dir = cfg.resolve_output_dir()
+                    _l0_tr = record_and_review(_l0_out_dir, code, {}, round(float(_l0_data["midPoint"]), 2), "insufficient_anchor")
+                    if _l0_tr:
+                        _l0_data["thesisReview"] = sanitize_tree(_l0_tr)
+                except Exception:
+                    pass
+                _l0_data = enforce_banned_clean(_l0_data)
+                engine.output.write_data_js(code, _l0_data)
+                engine.output.update_manifest(code, name=_l0_data.get("name", ""), market=_l0_data.get("market", "sz"))
+                if not getattr(cfg, "defer_scan_index", False):
+                    engine.output.generate_scan_index()
+                logger.info(f"[{code}] Layer 0 0-LLM 秒级出清落盘 ✓（耗时 {time.time()-_l0_t0:.2f}s，类型 {_l0_info['kind']}，状态 {_l0_data.get('valuationStatus')}）")
+                if prep is not None:
+                    prep["raw_data"] = raw_data
+                return True, _l0_data, []
+            else:
+                logger.info(f"[{code}] Layer 0 报告校验未过，回退标准流程：{_l0_res.errors[:2]}")
+
+    # 本地三张黄金表 0-LLM 解析结果汇总
+    _rt_bundle = _collect_report_tables_local(raw_data)
+    raw_data["_report_tables"] = _rt_bundle
+
     # 2. 预检索参考案例卡：不再传空 hint（空 hint 会让打分全为 0 退化为按 id 字母表选案例！），
     #    按公司底座粗先验（亏损/高负债/高分红现金牛/成长制造）给案例池初筛，再拼 4 张跨范式代表卡供解构选型参考。
     from .case_library import load_cases as _load_all_cases
@@ -148,9 +193,24 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
                            timeout=min(65, int(cfg.llm.timeout or 65)))
     except Exception:
         dcfg = cfg.llm
-    decon_llm = LLMClient(dcfg)
+    from .blueprint_cache import load_cached_blueprint, save_cached_blueprint
+    _out_dir_bc = cfg.resolve_output_dir() if hasattr(cfg, 'resolve_output_dir') else None
     t_d = time.time()
-    bp_raw, d_calls, d_warns = deconstruct(raw_data, profile, forensics, init_cards, decon_llm)
+    bp_raw = _try_direct_dividend_blueprint(raw_data, profile, forensics)
+    if bp_raw is not None:
+        d_calls, d_warns = 0, []
+        logger.info(f"[{code}] 确定性类债预判命中，免解构 LLM 调用")
+    else:
+        bp_cached = load_cached_blueprint(_out_dir_bc, code, raw_data) if (_out_dir_bc is not None and not getattr(cfg, "disable_blueprint_cache", False)) else None
+        if bp_cached is not None and bp_cached.get("business_units"):
+            bp_raw = bp_cached
+            d_calls, d_warns = 0, []
+            logger.info(f"[{code}] 复用同财报期解构缓存蓝图（0 解构 LLM）")
+        else:
+            decon_llm = LLMClient(dcfg)
+            bp_raw, d_calls, d_warns = deconstruct(raw_data, profile, forensics, init_cards, decon_llm)
+            if _out_dir_bc is not None:
+                save_cached_blueprint(_out_dir_bc, code, raw_data, bp_raw)
     logger.info(f"[{code}] 解构完成（{time.time()-t_d:.1f}s，调用 {d_calls} 次）：title={bp_raw.get('title')} "
                 f"units={[(u.get('name'), u.get('topology'), u.get('pricing_power')) for u in bp_raw.get('business_units', [])]}")
 
@@ -451,7 +511,8 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
 
     valuation_data = None
     last_errs = []
-    max_attempts = 1 + (1 if auto_fix else 0)
+    # 数字全由 Python 写，LLM 只写定性文本，默认不整篇重跑
+    max_attempts = 1 + (1 if (auto_fix and bool(getattr(cfg, "writer_allow_retry", False))) else 0)
     for attempt in range(1, max_attempts + 1):
         prompt_use = user_prompt if attempt == 1 else (
             user_prompt + "\n\n## 上次输出结构校验未通过，请只修正下列 JSON 结构问题（不要改任何估值结论数字）：\n"
@@ -1633,3 +1694,75 @@ def _enrich_six_sections(data: dict, raw_data: dict, forensics: dict, recipe, au
     # 保存 weighing 供前端红框优先读取（若提供 weigingText 顶层字段，前端优先显示；否则用当前 zone 的 weighing）
     data["weighingText"] = data.get("_weighing_override") or (zs_cur[0].get("weighing") if zs_cur else "")
     data.pop("_weighing_override", None)
+
+
+def _collect_report_tables_local(raw_data: dict) -> dict:
+    """汇总本地公告已解析的三表结果 + 直接对已抓公告正文跑 0-LLM 产销量解析（0 请求、0 LLM）。"""
+    from .report_tables import parse_report_tables
+    vp_all, subs_all, loss_drag_all, rc_vals = [], [], 0.0, []
+    bridge_extra = []
+    pileup_items = []
+    for a in (raw_data.get("announcements") or []):
+        if not isinstance(a, dict):
+            continue
+        rt = a.get("report_tables")
+        if not isinstance(rt, dict) and a.get("text"):
+            try:
+                rt = parse_report_tables(str(a.get("text")))
+            except Exception:
+                rt = None
+        if not isinstance(rt, dict):
+            continue
+        for row_v in (rt.get("volume_price") or []):
+            if isinstance(row_v, dict):
+                vp_all.append(dict(row_v, source_title=str(a.get("title") or "")[:30], date=str(a.get("date") or "")))
+        for p_it in (rt.get("inventory_pileup_items") or []):
+            if p_it not in pileup_items:
+                pileup_items.append(p_it)
+        if not subs_all and rt.get("subsidiaries"):
+            subs_all = list(rt.get("subsidiaries") or [])
+            loss_drag_all = float(rt.get("loss_drag_parent_yi") or 0.0)
+            bridge_extra = list(rt.get("bridge_items") or [])
+        if rt.get("restricted_cash_yi") is not None:
+            rc_vals.append(float(rt["restricted_cash_yi"]))
+    return {
+        "volume_price": vp_all[:10], "inventory_pileup_items": pileup_items,
+        "inventory_pileup_flag": bool(pileup_items),
+        "subsidiaries": subs_all[:10], "loss_drag_parent_yi": round(loss_drag_all, 3),
+        "subsidiary_bridge_items": bridge_extra,
+        "restricted_cash_yi": max(rc_vals) if rc_vals else None,
+    }
+
+
+def _try_direct_dividend_blueprint(raw_data: dict, profile, forensics: dict) -> Optional[dict]:
+    """确定性类债预判：成熟高股息非周期消费/公用且盈利稳态，直接构造类债蓝图（后续骨架A与resolve照常校准）。"""
+    d = getattr(profile, "derived", {}) if profile is not None else {}
+    div_y = _f(d.get("dividend_yield")) if isinstance(d, dict) else None
+    ttm_np = _f(forensics.get("ttmNetProfit")) or 0.0
+    ind = str((raw_data.get("profile") or {}).get("industry") or "")
+    l3_s = " ".join(str(x) for x in ((raw_data.get("highlight") or {}).get("industry_l3") or []))
+    full_ind = ind + " " + l3_s
+    _cyc_kw = ("养殖", "畜牧", "农林", "有色", "煤炭", "钢铁", "石油", "采矿", "磷", "化肥", "化工", "航运", "地产", "建筑", "家电", "汽车", "机械")
+    _fin_kw = ("银行", "保险", "证券", "多元金融")
+    if div_y is None or div_y < 3.0 or ttm_np <= 0:
+        return None
+    if any(k in full_ind for k in _cyc_kw) or any(k in full_ind for k in _fin_kw):
+        return None
+    if not (any(k in full_ind for k in ("食品", "饮料", "乳", "酒", "公用", "水电", "水力发电", "核电", "水务", "高速", "收费公路", "铁路", "燃气"))):
+        return None
+    if forensics.get("profitPositive3Years") is False:
+        return None
+    return {
+        "title": "可持续分红÷长期要求回报率（类债）",
+        "pricing_power": "monopoly_brand", "valuation_mode": "dividend_bond",
+        "why_not_volume_price": "多品类成熟现金牛按可持续分红折现锚定。",
+        "business_units": [{
+            "id": "u1", "name": "主营类债分红资产", "role": "core_cashcow", "pricing_power": "monopoly_brand",
+            "topology": "T5", "profit_mode": "dividend_bond", "profit_basis": "parent", "qty_is_capacity": False,
+            "variables": [
+                {"id": "u1_div", "orig_id": "div", "var_role": "dividend", "label": "可持续年度分红总额", "unit": "亿元", "low": 40, "base": 50, "high": 60, "direction": "higher_better", "source_type": "assumption", "critical": True},
+                {"id": "u1_yield_pct", "orig_id": "yield_pct", "var_role": "yield", "label": "长期要求回报率", "unit": "%", "low": 2.7, "base": 2.78, "high": 2.85, "direction": "lower_better", "source_type": "assumption", "critical": True},
+            ], "pe": {"low": 12, "base": 15, "high": 20},
+        }],
+        "pe": {"low": 12, "base": 15, "high": 20}, "bridge_items": [], "search_queries": [], "_direct_dividend_preflight": True,
+    }

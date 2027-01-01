@@ -514,6 +514,12 @@ def audit_blueprint(blueprint: dict, forensics: dict, profile=None, raw_data: Op
                       f"主透镜部分核心输入来自公开代理量/行业估算/假设而非财报或公告事实（{'、'.join(non_fact_reasons[:4])}）：降为 reference_only、不设买点",
                       "reference_only")
                 gaps.append("核心输入含公开推算/行业代理量或假设（" + "、".join(non_fact_reasons[:3]) + "），区间仅作参考，不生成可执行买点")
+            if forensics.get("cipDepreciationCliff"):
+                status_cap = _min_status(status_cap, "reference_only")
+                _rule("system", "CIP_DEPRECIATION_CLIFF", "在建工程占固定资产比例高且持续扩张，转固折旧悬崖风险：区间降为 reference_only")
+                gaps.append("在建工程转固后新增折旧可能显著压缩未来利润率，当前盈利区间仅作参考、不设机械买点")
+            if forensics.get("capexHarvestInflection"):
+                _rule("system", "CAPEX_HARVEST_INFLECTION", "在建工程回落与资本开支收缩出现自由现金流拐点，历史扩产期现金流缺口不作为永续惩罚项")
             if forensics.get("debtRiskFlag") and not bp.get("_div_bond_fact_eligible") and _f(forensics.get("ibRepayYears")) is not None and forensics["ibRepayYears"] > 6.0:
                 status_cap = _min_status(status_cap, "reference_only")
                 _rule("system", "DEBT_REPAY_LONG_REF",

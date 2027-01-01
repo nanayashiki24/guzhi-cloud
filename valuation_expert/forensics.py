@@ -335,7 +335,36 @@ def compute_forensics(raw_data: dict, profile=None) -> dict:
     _ann_np_yoy = round((_np_ann_0 - _np_ann_1) / abs(_np_ann_1) * 100.0, 2) if (_np_ann_0 is not None and _np_ann_1 and abs(_np_ann_1) > 0) else None
     _3y_prof_pos = all(v is not None and v > 0 for v in (_np_ann_0, _np_ann_1, _np_ann_2))
 
+    # ---- 资本开支周期与在建转固折旧算子（0 LLM，origin="system"）----
+    _cip0 = _f(b0.get("cip")) or 0.0
+    _fa0 = _f(b0.get("fixed_asset")) or 0.0
+    _cip1 = _f(balances[1].get("cip")) if len(balances) >= 2 else None
+    _cip_prev = _f(balances[3].get("cip")) if len(balances) >= 4 else None  # 约 1 年前同期
+    _fa_prev = _f(balances[3].get("fixed_asset")) if len(balances) >= 4 else None
+    _capex_anns = [_f(a.get("capex")) for a in annual[:3] if _f(a.get("capex")) is not None]
+    # 折旧悬崖：在建工程 / 固定资产 > 40% 且在建工程仍快速扩张（同比 +25%）→ 转固后新增折旧将吞噬利润率
+    cip_cliff = bool(_fa0 > 0 and _cip0 / _fa0 >= 0.40 and _cip_prev and _cip_prev > 0 and (_cip0 - _cip_prev) / _cip_prev >= 0.25)
+    # CapEx 收官拐点：历史连续扩产（此前 FCF 因大额资本开支承压）但最新在建工程回落、资本开支收缩、OCF 仍强 → 自由现金流拐点
+    _capex_prev3y = sum(v for v in _capex_anns[1:3] if v is not None)
+    _capex_latest = _capex_anns[0] if _capex_anns else None
+    _ocf_ttm = _f(_d(fin.get("ttm")).get("ocf"))
+    capex_harvest = bool(_cip_prev and _cip0 < _cip_prev * 0.90 and _capex_latest is not None and _capex_prev3y > 0
+                         and _capex_latest < (_capex_prev3y / 2.0) * 0.75 and (_ocf_ttm or 0) > 0)
+    capex_signals = []
+    if cip_cliff:
+        capex_signals.append({"type": "CIP_DEPRECIATION_CLIFF", "origin": "system",
+                              "note": f"在建工程 {_cip0:.1f} 亿占固定资产 {round(_cip0/_fa0*100)}% 且同比扩张明显，未来转固新增折旧将压制利润释放"})
+    if capex_harvest:
+        capex_signals.append({"type": "CAPEX_HARVEST_INFLECTION", "origin": "system",
+                              "note": f"在建工程回落且资本开支较前期扩产均值明显收缩，而经营现金流 TTM 仍达 {_ocf_ttm} 亿，自由现金流迎拐点（不应被历史负FCF误杀）"})
+
+    _l3_for_rank = ((raw_data.get("highlight") or {}).get("industry_l3") or [None])[0] or str((raw_data.get("profile") or {}).get("industry") or "")
     return {
+        "industryL3": str(_l3_for_rank or ""),
+        "cipRatioToFixedAsset": round(_cip0 / _fa0, 3) if _fa0 > 0 else None,
+        "cipDepreciationCliff": cip_cliff,
+        "capexHarvestInflection": capex_harvest,
+        "capexCycleSignals": capex_signals,
         "cumulativeDividend3yEst": _cum_div_3y,
         "annualNetProfitYoy": _ann_np_yoy,
         "profitPositive3Years": _3y_prof_pos,

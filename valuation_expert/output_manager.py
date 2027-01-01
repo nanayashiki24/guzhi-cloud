@@ -216,6 +216,8 @@ class OutputManager:
                     "safetyDiscount": (obj.get("levels") or {}).get("safetyDiscount") if isinstance(obj.get("levels"), dict) else None,
                     "redFlagCount": len((obj.get("forensics") or {}).get("redFlags") or []) if isinstance(obj.get("forensics"), dict) else 0,
                     "topology": (obj.get("driverTree") or {}).get("topology") if isinstance(obj.get("driverTree"), dict) else None,
+                    "redTeamPass": (obj.get("redTeamReview") or {}).get("pass") if isinstance(obj.get("redTeamReview"), dict) else None,
+                    "oppScore": _calc_opp_score_safe(obj),
                     "zones": [
                         {"min": z.get("min"), "max": z.get("max"),
                          "label": z.get("label"), "tone": z.get("tone")}
@@ -246,6 +248,11 @@ class OutputManager:
         scan_path = self.data_dir / "scan-index.js"
         atomic_write_text(scan_path, content)
         logger.info(f"生成 scan-index.js: {len(items)} 个标的, 跳过 {skipped}")
+        try:
+            from .cross_ranker import load_or_build_cross_rankings
+            load_or_build_cross_rankings(self.data_dir.parent)
+        except Exception:
+            pass
 
     def _extract_json_from_text(self, text: str, start: int) -> Optional[dict]:
         """从文本指定位置提取 JSON 对象"""
@@ -335,3 +342,12 @@ class OutputManager:
         completed = set(normalize_code(c) for c in run.get("completedCodes", []))
         missing = [c for c in target if c not in completed]
         return missing
+
+
+
+def _calc_opp_score_safe(obj: dict) -> float:
+    try:
+        from .cross_ranker import score_candidate_opp
+        return score_candidate_opp(obj).get("oppScore")
+    except Exception:
+        return None

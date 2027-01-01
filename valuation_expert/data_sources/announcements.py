@@ -201,26 +201,72 @@ def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
                 continue
             _normal_cnt += 1
         text = ""
-        if content_url and c["art"]:
+        _report_tables_info = None
+        if content_url and c["art"] and not _BODY_CIRCUIT_OPEN["open"]:
             try:
-                time.sleep(0.35)
+                time.sleep(0.6)
                 r2 = s.get(str(content_url), params={
                     "art_code": c["art"], "client_source": "web", "page_index": 1,
                 }, timeout=timeout)
                 if r2.status_code == 200:
-                    raw_t = ((r2.json() or {}).get("data") or {}).get("notice_content") or ""
+                    d2 = (r2.json() or {}).get("data") or {}
+                    raw_t = d2.get("notice_content") or ""
                     text = _clean_html_text(raw_t)
-                    # 切片策略：定期报告前 2600 字全是封面/目录/重要提示，物理量价在“管理层讨论与分析”段，
-                    # 用锚点窗口抽取 3 处不重叠命中（每处 ±1050 字），简报类直接取前 2600 字。
-                    if any(k in c["kind"] for k in ("季度报告", "半年度报告", "年度报告")) and len(text) > 4000:
-                        text = _extract_mda_windows(text, max_chars=4200)
+                    # 定期报告：接口按每页 5000 字分页（page_index=1 只有封面目录），按目录页码估算最多额外拉 2 个定向正文页
+                    # 安全纪律：串行、间隔 >=1.5s，一旦遇 ConnectionError/连接重置立即熔断本次全部后续正文请求，绝不触发 WAF 封 IP
+                    if c["kind"] in ("半年度报告", "年度报告") and len(text) > 3500:
+                        _total_pages = int(d2.get("page_size") or 0)
+                        if _total_pages and _total_pages > 8:
+                            _target_pages = _estimate_mda_page_indices(text, _total_pages)
+                            _extra_texts = []
+                            for _pi in _target_pages[:2]:
+                                if _BODY_CIRCUIT_OPEN["open"]:
+                                    break
+                                try:
+                                    time.sleep(1.6)
+                                    r3 = s.get(str(content_url), params={
+                                        "art_code": c["art"], "client_source": "web", "page_index": _pi,
+                                    }, timeout=timeout)
+                                    if r3.status_code == 200:
+                                        _pt = ((r3.json() or {}).get("data") or {}).get("notice_content") or ""
+                                        _extra_texts.append(_clean_html_text(_pt))
+                                except Exception as _pe:  # noqa: BLE001
+                                    # 连接重置/超时：立刻熔断正文分页，避免触发风控封禁
+                                    _BODY_CIRCUIT_OPEN["open"] = True
+                                    logger.warning(f"[ann] {code} 正文分页请求被重置/失败（{_pe.__class__.__name__}），立即熔断本次正文抓取保护 IP")
+                                    break
+                            if _extra_texts:
+                                _combined_extra = "\n\n".join(_extra_texts)
+                                try:
+                                    from ..report_tables import parse_report_tables
+                                    _report_tables_info = parse_report_tables(_combined_extra)
+                                except Exception:
+                                    _report_tables_info = None
+                                text = (_extract_mda_windows(_combined_extra, max_chars=4200) + "\n\n" + text[:600])[:6800]
+                    elif any(k in c["kind"] for k in ("季度报告",)):
+                        m_end = re.search(r"\n(?:[一二三四五六七八九十]+、)?(?:风险提示|备查文件)", text)
+                        if m_end and m_end.start() > 200:
+                            text = text[: m_end.start()]
+                        text = text[:2600]
                     else:
                         m_end = re.search(r"\n(?:[一二三四五六七八九十]+、)?(?:风险提示|备查文件)", text)
                         if m_end and m_end.start() > 200:
                             text = text[: m_end.start()]
                         text = text[:2600]
+            except ConnectionError:
+                _BODY_CIRCUIT_OPEN["open"] = True
+                logger.warning(f"[ann] {code} 正文接口 ConnectionError，熔断本次正文抓取（保留已抓内容，后续不拉正文页）")
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"[ann] {code} 正文获取失败 {type(e).__name__}")
+        # 对经营数据公告也本地 0-LLM 解析产销量表
+        if _report_tables_info is None and text and c["kind"] in ("经营数据", "产销快报", "产销数据", "销售简报", "主要经营数据"):
+            try:
+                from ..report_tables import parse_volume_price_table
+                _vp_rows = parse_volume_price_table(text)
+                if _vp_rows:
+                    _report_tables_info = {"volume_price": _vp_rows}
+            except Exception:
+                pass
         # 跳过没有任何正文的（除非是很新的标题，供红队识别规划口径）
         if not text and len(out) >= max_docs:
             continue
@@ -231,6 +277,7 @@ def fetch_announcements(code: str, days: int = 180, max_docs: int = 4,
         out.append({
             "title": c["title"][:80], "date": c["date"], "kind": c["kind"],
             "text": text, "tags": _tags_out, "transition_signal": bool(c.get("transition_signal")), "deal_amount_yi": _deal_yi,
+            "report_tables": _report_tables_info,
             # url 仅供本地运行内部核对（不落公开报告）；域从配置接口地址推导，仓库不硬编码
             "url": (str(r.url).split("/api/")[0] + f"/notices/{c['art']}" if c["art"] and r is not None else ""),
         })
@@ -267,3 +314,33 @@ def _extract_deal_amount_yi(text: str):
         if 0.001 <= yi <= 100000:
             cands.append(yi)
     return round(max(cands), 3) if cands else None
+
+
+# 进程内正文分页熔断开关（防止单股或整批并发拉取触发公告接口 WAF 封 IP）
+_BODY_CIRCUIT_OPEN = {"open": False}
+
+
+def _estimate_mda_page_indices(toc_text: str, total_pages: int) -> list[int]:
+    """根据目录中的“第X节 管理层讨论与分析 / 财务报表”页码估算对应的 5000 字分页 page_index（每 5000 字约对应 3~4 页 PDF）。"""
+    s = str(toc_text or "")
+    m_mda = re.search(r"第[三四五]节\s*[\u4e00-\u9fa5]*(?:管理层讨论与分析|经营情况讨论与分析)[^\d]{0,15}(\d{1,3})", s)
+    m_fin = re.search(r"(?:财务报告|财务会计报告|财务报表)[^\d]{0,15}(\d{1,3})", s)
+    pages = []
+    if m_mda:
+        pg = int(m_mda.group(1))
+        # 目录页码是 PDF 页码，接口 page_index 是按 5000 字切片（PDF 页均约 1100~1500 字 → 5000字 ≈ 3.5 PDF页）
+        est_idx = max(2, min(total_pages, int(pg / 3.4) + 1))
+        pages.extend([max(2, est_idx - 1), est_idx])
+    if m_fin and len(pages) < 2:
+        pg_f = int(m_fin.group(1))
+        est_fin = max(2, min(total_pages, int(pg_f / 3.4)))
+        if est_fin not in pages:
+            pages.append(est_fin)
+    if not pages:
+        pages = [4, 5]
+    # 去重保序
+    out = []
+    for p in pages:
+        if p not in out and p <= total_pages:
+            out.append(p)
+    return out[:2]

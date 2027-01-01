@@ -46,7 +46,10 @@ def merge_artifacts(artifacts_dir: Path, out_dir: Path) -> int:
     n = 0
     if not artifacts_dir.exists():
         return 0
-    for p in artifacts_dir.rglob("*.js"):
+    # 排序保证 Layer 2 红队证伪后的最终产物在普通 shard 产物之后覆盖合入（避免被旧分片文件回写）
+    _all_js = list(artifacts_dir.rglob("*.js"))
+    _all_js.sort(key=lambda x: (1 if "layer2-redteam" in str(x) else 0, str(x)))
+    for p in _all_js:
         if not (_CODE_RE.match(p.stem) and p.parent.name == "data"):
             continue
         if not valid_stock_js(p):
