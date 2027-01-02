@@ -157,7 +157,7 @@ def retrieve_cases_pre_deconstruct(raw_data: dict, forensics: dict, top_k: int =
     elif ttm is not None and ttm < 0 and any(k in ind for k in ("软件", "半导体", "电子", "计算机", "通信", "医药", "传媒")):
         _add(["sensetime_2024", "cambricon_2025"], 22)
     # 3) 高股息 + 高 FCF 转化 + 低增速消费/公用
-    if div_y is not None and div_y >= 3.0 and (fcf_conv is None or fcf_conv >= 0.7) and (rev_yoy is None or rev_yoy < 12.0):
+    if div_y is not None and div_y >= 3.0 and (fcf_conv is not None and fcf_conv >= 0.7) and (rev_yoy is None or rev_yoy < 12.0):
         _add(["yili_2023", "gree"], 30)
         if any(k in ind for k in ("家电", "白电", "空调", "厨电", "小家电")):
             _add(["gree"], 14)
@@ -181,10 +181,151 @@ def retrieve_cases_pre_deconstruct(raw_data: dict, forensics: dict, top_k: int =
     ranked = sorted(cases, key=lambda c: (-scores.get(c.id, 0.0), c.id))
     picked = [c for c in ranked if scores.get(c.id, 0.0) > 0][:top_k]
     if len(picked) < top_k:
-        for cid in ("muyuan_2023", "yili_2023", "luxshare_2021", "vanke_2024", "sensetime_2024"):
+        _fallback_ids = ("vanke_2024", "shuangxing_2024", "sensetime_2024", "cambricon_2025") if (ttm is not None and ttm < 0) else ("muyuan_2023", "yili_2023", "luxshare_2021", "vanke_2024", "sensetime_2024")
+        for cid in _fallback_ids:
             c = by_id.get(cid)
             if c and c not in picked:
                 picked.append(c)
             if len(picked) >= top_k:
                 break
     return picked[:top_k]
+
+
+
+# ---------------------------------------------------------------------------
+# V4：9 维财务特征向量检索（纯财务特征，不依赖申万行业名）
+# ---------------------------------------------------------------------------
+
+def _clip01(x):
+    return max(0.0, min(1.0, float(x))) if isinstance(x, (int, float)) else 0.0
+
+
+def _company_feature_vector(raw_data: dict, forensics: dict) -> list[float]:
+    """从底座/forensics 构造 9 维归一化财务特征向量（与案例 feature_vector 同语义）。"""
+    fx = forensics or {}
+    fin = (raw_data or {}).get("finance") or {}
+    ttm = _f_pre(fx.get("ttmNetProfit"))
+    if ttm is None:
+        ttm = _f_pre(((fin.get("ttm") or {}).get("net_profit")))
+    loss = 1.0 if (ttm is not None and ttm < 0) else 0.0
+    gm = _f_pre(fx.get("currentGrossMarginYtd")) or _f_pre(fx.get("annualGrossMarginMedian5"))
+    if gm is None:
+        ann = fin.get("annual") or []
+        if ann and isinstance(ann[0], dict):
+            gm = _f_pre(ann[0].get("gross_margin"))
+    dim_gm = _clip01((gm or 0.0) / 100.0)
+    gm_series = []
+    for a in (fin.get("annual") or [])[:4]:
+        if isinstance(a, dict) and _f_pre(a.get("gross_margin")) is not None:
+            gm_series.append(_f_pre(a.get("gross_margin")))
+    gm_series = list(reversed(gm_series))
+    gm_slope_norm = 0.0
+    if len(gm_series) >= 2:
+        slope = (gm_series[-1] - gm_series[0]) / max(1, len(gm_series) - 1)
+        gm_slope_norm = max(-1.0, min(1.0, slope / 10.0))
+    else:
+        tr = fx.get("gm3yTrajectory")
+        if isinstance(tr, dict) and tr.get("slope_pp_per_year") is not None:
+            gm_slope_norm = max(-1.0, min(1.0, float(tr["slope_pp_per_year"]) / 10.0))
+    ded_yoy = _f_pre(fx.get("latestQuarterDeductYoy"))
+    if ded_yoy is None:
+        qs = fin.get("quarterly") or []
+        if qs and isinstance(qs[0], dict):
+            ded_yoy = _f_pre(qs[0].get("deduct_yoy_q"))
+    dim_growth = max(-1.0, min(1.0, (ded_yoy or 0.0) / 100.0))
+    # 联营/投资收益占比
+    assoc_ratio = 0.0
+    pp = fx.get("profitPurity")
+    if isinstance(pp, dict):
+        assoc_ratio = _clip01((_f_pre(pp.get("associateShareOfProfit")) or 0.0) / 100.0)
+    else:
+        pe0 = (fin.get("profit_extra") or [{}])[0] if isinstance(fin.get("profit_extra"), list) and fin.get("profit_extra") else {}
+        inc0 = (fin.get("income") or [{}])[0] if isinstance(fin.get("income"), list) and fin.get("income") else {}
+        j = _f_pre(pe0.get("invest_joint_income")) if isinstance(pe0, dict) else None
+        np0 = _f_pre(inc0.get("net_profit")) if isinstance(inc0, dict) else None
+        if j is not None and np0 and np0 > 0:
+            assoc_ratio = _clip01(j / np0)
+    # 分部毛利率极差
+    seg_range = 0.0
+    sd = (raw_data or {}).get("segment_detail") or {}
+    if isinstance(sd, dict):
+        hist = sd.get("segment_history") or []
+        if hist and isinstance(hist[0], dict):
+            gms = [_f_pre(it.get("gross_margin")) for it in (hist[0].get("items") or []) if isinstance(it, dict)]
+            gms = [x for x in gms if x is not None]
+            if len(gms) >= 2:
+                seg_range = min(1.0, (max(gms) - min(gms)) / 100.0)
+    # 境内外增速差
+    region_diff = 0.0
+    if isinstance(sd, dict):
+        rs = sd.get("region_split")
+        if isinstance(rs, dict) and rs.get("overseas_yoy_minus_domestic_yoy") is not None:
+            region_diff = max(-1.0, min(1.0, float(rs["overseas_yoy_minus_domestic_yoy"]) / 100.0))
+    # 杠杆（优先扣合同负债真实负债率，退化到净有息债/权益）
+    lev = fx.get("exContractDebtRatio")
+    if lev is None:
+        b0 = (fin.get("balance") or [{}])[0] if isinstance(fin.get("balance"), list) and fin.get("balance") else {}
+        if isinstance(b0, dict):
+            tl = _f_pre(b0.get("total_liabilities"))
+            ta = _f_pre(b0.get("total_assets"))
+            cl = _f_pre(b0.get("contract_liab")) or 0.0
+            if tl is not None and ta is not None and ta - cl > 0:
+                lev = (tl - cl) / (ta - cl)
+    if lev is None:
+        lev = fx.get("ibToEquity")
+    if lev is None:
+        eq = _f_pre(fx.get("parentEquity"))
+        nd = _f_pre(fx.get("netIbDebt"))
+        if eq and eq > 0 and nd is not None:
+            lev = nd / eq
+    dim_lev = max(-1.5, min(1.5, float(lev or 0.0)))
+    fcf_conv = _f_pre(fx.get("fcfConversion"))
+    dim_fcf = max(-1.0, min(1.5, float(fcf_conv if fcf_conv is not None else 0.5)))
+    return [loss, dim_gm, gm_slope_norm, dim_growth, assoc_ratio, seg_range, region_diff, dim_lev, dim_fcf]
+
+
+def _cosine_weighted(a: list[float], b: list[float]) -> float:
+    weights = [1.4, 1.0, 1.2, 1.0, 1.0, 0.8, 0.8, 1.2, 1.0]
+    num = den_a = den_b = 0.0
+    for i in range(9):
+        av = float(a[i]) if i < len(a) else 0.0
+        bv = float(b[i]) if i < len(b) else 0.0
+        w = weights[i]
+        num += w * av * bv
+        den_a += w * av * av
+        den_b += w * bv * bv
+    if den_a <= 1e-12 or den_b <= 1e-12:
+        return 0.0
+    return num / ((den_a ** 0.5) * (den_b ** 0.5))
+
+
+def retrieve_case_minds(raw_data: dict, forensics: dict, top_k: int = 3) -> list:
+    """V4：按 9 维财务特征向量（非行业词）检索最同构原案例思维卡。"""
+    cases = [c for c in load_cases(include_supplementary=True)
+             if c.target_type in ("stock", "hk_stock")]
+    vec = _company_feature_vector(raw_data or {}, forensics or {})
+    scored = []
+    for c in cases:
+        cv = list(c.feature_vector) if getattr(c, "feature_vector", None) else []
+        if len(cv) < 9:
+            continue
+        # 亏损股禁止被高股息/稳态现金牛案例高分匹配（旧 bug 的结构性防线）
+        if vec[0] >= 0.99 and cv[0] < 0.5:
+            sim = _cosine_weighted(vec, cv) - 0.25
+        else:
+            sim = _cosine_weighted(vec, cv)
+        scored.append((sim, c.id, c))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [x[2] for x in scored[:max(1, top_k)]]
+
+
+def format_case_mind_cards(cases: list, max_chars: int = 1600) -> str:
+    lines = ["【同构原案例思维卡（按9维财务特征匹配，只作“原作者怎么找锚/去水分”的启发；与本案底座事实冲突时以本案事实为准）】"]
+    for c in cases:
+        lines.append(
+            f"- {c.name}（{c.id}）：异动={str(getattr(c, 'anomaly_trigger', '') or c.author_case)[:90]} | "
+            f"查证={str(getattr(c, 'evidence_hunted', '') or '')[:90]} | "
+            f"假设锚定={str(getattr(c, 'assumption_rule', '') or '')[:100]} | "
+            f"否决/退出={str(getattr(c, 'veto_or_exit', '') or '')[:70]}"
+        )
+    return "\n".join(lines)[:max_chars]

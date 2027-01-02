@@ -104,7 +104,7 @@ def test_sanity_caps_drops_absurd_magnitude():
     ok = _sanity_caps({"bearCap": 60, "baseCap": 90, "bullCap": 120}, prof, gaps)
     assert ok and not gaps
     bad = _sanity_caps({"bearCap": 4000, "baseCap": 5000, "bullCap": 6000}, prof, gaps)
-    assert bad is None and gaps and "倍" in gaps[0]
+    assert bad is None and gaps and "按风控纪律不预测目标市值" in gaps[-1]
     low = _sanity_caps({"bearCap": 1, "baseCap": 2, "bullCap": 3}, prof, [])
     assert low is None
     # build_recipe 层：命中门禁 → insufficient_anchor 且无 caps

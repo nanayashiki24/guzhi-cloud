@@ -315,6 +315,42 @@ def build_unit_expression(unit: dict, global_val_mode: str = "") -> dict:
         elif global_val_mode == "direct_mcap" and topo == "T4":
             mode = "event_mcap"
 
+    # V4：显式自定义表达式优先于任何拓扑模板分支（必须在 T5/T3/T4/BRIDGE 默认分支之前）
+    if unit.get("expression"):
+        expr = str(unit["expression"])
+        validate_expr_syntax(expr, set(vid_map.keys()))
+        if unit.get("output_is_mcap"):
+            return {"kind": "direct_mcap", "mcap_expr": expr, "profit_expr": None,
+                    "formula_note": f"业务单元直接市值表达式（单位亿元）：{expr}"}
+        return {"kind": "unit_profit", "profit_expr": expr, "revenue_expr": unit.get("revenue_expression") or None,
+                "formula_note": f"自定义业务利润表达式：{expr}"}
+
+    # V4：普通股权益×PB 模式（如银行/重资产/破净资产锚，统一用普通股净资产变量，不混入永续债）
+    if mode == "pb_equity":
+        eq_id = by_role.get("equity") or by_role.get("book_equity")
+        if not eq_id:
+            for k, v in vid_map.items():
+                lbl = str(v.get("label") or "")
+                if any(t in k.lower() for t in ("ordinary_equity", "book_equity", "parent_equity", "net_asset", "equity")) or any(w in lbl for w in ("普通股", "归母净资产", "每股净资产", "净资产")):
+                    eq_id = k
+                    break
+        if not eq_id:
+            raise FormulaError("pb_equity 模式缺少普通股净资产变量（ordinary_equity）")
+        pb_id = by_role.get("pb") or by_role.get("pb_multiple")
+        if not pb_id:
+            for k, v in vid_map.items():
+                lbl = str(v.get("label") or "")
+                if k.lower() in ("pb", "pb_multiple", "pb_ratio") or "PB" in lbl.upper() or "市净率" in lbl:
+                    pb_id = k
+                    break
+        if pb_id:
+            return {"kind": "direct_mcap", "mcap_expr": f"{eq_id} * {pb_id}", "profit_expr": None,
+                    "formula_note": f"普通股净资产×PB：{eq_id}（亿元）×{pb_id}（倍）→ 目标市值（亿元）"}
+        if isinstance(unit.get("pe"), (dict, int, float)):
+            return {"kind": "pb_mcap", "equity_expr": eq_id, "profit_expr": None, "mcap_expr": None,
+                    "formula_note": f"普通股净资产×PB三档（{eq_id}×PB）→ 目标市值（亿元）"}
+        raise FormulaError("pb_equity 模式缺少 PB 变量或 pe(PB) 三档")
+
     if topo == "T6":
         return {"kind": "asset_floor", "profit_expr": None, "steps": ["纯资产参考底模式：不计算利润锚"]}
 
@@ -467,16 +503,6 @@ def build_unit_expression(unit: dict, global_val_mode: str = "") -> dict:
             except Exception:
                 pass
 
-    # 若解构器提供自定义表达式，校验合法变量与语法
-    if unit.get("expression") and unit.get("custom_expression_verified"):
-        expr = str(unit["expression"])
-        validate_expr_syntax(expr, set(vid_map.keys()))
-        if unit.get("output_is_mcap"):
-            return {"kind": "direct_mcap", "mcap_expr": expr, "profit_expr": None,
-                    "formula_note": f"业务单元直接市值表达式（单位亿元）：{expr}"}
-        return {"kind": "unit_profit", "profit_expr": expr, "revenue_expr": None,
-                "formula_note": f"自定义业务利润表达式：{expr}"}
-
     # 营收(亿元) × 净利率(%) 模式（服务业/软件/算力租赁等金额口径建模常用）
     _margin_any = next((v["id"] for v in unit.get("variables") or [] if unit_group(str(v.get("unit") or "")) == "percent" and ("margin" in v["id"] or "净利率" in str(v.get("label")) or v.get("var_role") == "margin")), None)
     if _rev_var_id and _margin_any and unit.get("topology") in ("T1", "T5"):
@@ -628,19 +654,31 @@ def _resolve_profit_basis(u: dict, unit_profit_ids: dict[str, str]) -> str:
     pb = str(u.get("profit_basis") or "").strip()
     if pb in ("parent", "pre_minority"):
         return pb
-    # 单元是否由“归母净利”或“归母利润”直接驱动
+    # 单元是否由“归母净利/归母利润/核心经营归母利润/联营合营收益/扣非归母”直接驱动
+    # V4.1：凡源自底座归母净利、利润纯度 TTM(coreAdjustedParentProfitTTM)、联营投资收益或扣非归母的变量，
+    # 强制 parent，绝不二次乘 (1 - minority_ratio)。
     for v in (u.get("variables") or []):
+        role = str(v.get("var_role") or "").strip().lower()
         lbl = str(v.get("label") or "") + str(v.get("id") or "")
-        if v.get("var_role") in ("profit",) and ("归母" in lbl or v.get("origin") in ("fact_base", "evidence")):
+        ab = str(v.get("anchor_basis") or "").strip()
+        st = str(v.get("source_type") or "").strip()
+        origin = str(v.get("origin") or "").strip()
+        is_fact = bool(ab == "fact_base" or st == "fact_base" or origin in ("fact_base", "evidence")
+                       or ab.startswith("verified_evidence:"))
+        if role in ("associate_income", "associate_profit", "joint_income", "equity_income", "associate_equity"):
             return "parent"
-        if v.get("origin") == "derived_proxy" and v.get("var_role") == "unit_profit":
+        if role in ("profit", "np", "net_profit", "norm_profit", "profit_yi", "core_profit", "parent_profit"):
+            if is_fact or any(w in lbl for w in ("归母", "核心经营利润", "联营", "合营", "扣非")):
+                return "parent"
+        if any(w in lbl for w in ("归母", "核心经营利润", "核心调整利润", "扣非", "联营合营", "联营企业", "合营企业", "权益法投资收益")):
+            if is_fact or role in ("profit", "associate_income", "associate_profit", "other"):
+                return "parent"
+        if origin == "derived_proxy" and role == "unit_profit":
+            return "parent"
+        if "归母净利率" in str(v.get("label") or "") and unit_group(str(v.get("unit") or "")) == "percent":
             return "parent"
     if u.get("profit_mode") == "unit_profit_direct" and any(v.get("origin") == "derived_proxy" for v in (u.get("variables") or [])):
         return "parent"
-    # 若含归母净利率标签
-    for v in (u.get("variables") or []):
-        if "归母净利率" in str(v.get("label") or "") and unit_group(str(v.get("unit") or "")) == "percent":
-            return "parent"
     # 其余（纯物理量价×单价−成本、或行业净利率推算）按“未扣少数股东”口径处理（仅当有 override 或实测占比时扣减一次）
     return "pre_minority"
 
@@ -708,6 +746,12 @@ def evaluate_blueprint(bp: dict, profile=None, raw_data: Optional[dict] = None,
                 m = eval_expr(spec["mcap_expr"], local_env)
                 u_direct[uid] = m
                 u_details.append({"id": uid, "name": u.get("name"), "mcap_yi": round(m, 2)})
+            elif spec["kind"] == "pb_mcap":
+                eqv = eval_expr(spec["equity_expr"], local_env)
+                pbv = _pe_val(u.get("pe") or {}, scen, bp.get("pe") or {})
+                m = eqv * pbv
+                u_direct[uid] = m
+                u_details.append({"id": uid, "name": u.get("name"), "mcap_yi": round(m, 2)})
             elif spec["kind"] == "asset_floor":
                 u_details.append({"id": uid, "name": u.get("name"), "note": "资产参考底，无利润"})
             else:
@@ -747,7 +791,7 @@ def evaluate_blueprint(bp: dict, profile=None, raw_data: Optional[dict] = None,
             tot = 0.0
             for u in resolved_units:
                 uid = u["id"]
-                if u.get("_spec", {}).get("kind") == "direct_mcap":
+                if u.get("_spec", {}).get("kind") in ("direct_mcap", "pb_mcap"):
                     mv = u_direct.get(uid, 0.0)
                     tot += mv
                     parts.append(f"{u.get('name', uid)} 直接市值 {_fmt(mv)}亿")
@@ -864,12 +908,13 @@ def _namespace_unique_ids(bp: dict) -> dict:
             if new_id != old_id:
                 rename_map[old_id] = new_id
                 v["id"] = new_id
-        expr = u.get("expression")
-        if expr and rename_map:
-            def _sub(m):
-                tok = m.group(0)
-                return rename_map.get(tok, tok)
-            u["expression"] = _re.sub(r"[A-Za-z_][A-Za-z0-9_]*", _sub, str(expr))
+        def _sub(m):
+            tok = m.group(0)
+            return rename_map.get(tok, tok)
+        for _ek in ("expression", "revenue_expression"):
+            expr = u.get(_ek)
+            if expr and rename_map:
+                u[_ek] = _re.sub(r"[A-Za-z_][A-Za-z0-9_]*", _sub, str(expr))
         u["profit_mode"] = u.get("profit_mode")  # unchanged
     for b in (out.get("bridge_items") or []):
         pass
@@ -1070,6 +1115,102 @@ def compute_odds_profile(forensics: dict, caps: Optional[dict]) -> dict:
     return out
 
 
+def _real_revenue_for_unit(unit: dict, raw_data: dict) -> Optional[float]:
+    """取该业务单元对应的真实营收基数（优先分部同项营收，其次合并营收），单位亿元。"""
+    raw = raw_data if isinstance(raw_data, dict) else {}
+    name = str(unit.get("name") or "")
+    sd = raw.get("segment_detail") if isinstance(raw.get("segment_detail"), dict) else {}
+    for h in (sd.get("segment_history") or [])[:2]:
+        if not isinstance(h, dict):
+            continue
+        for it in (h.get("items") or []):
+            if not isinstance(it, dict):
+                continue
+            iname = str(it.get("item") or "")
+            rev = _f_or_none(it.get("revenue"))
+            if rev is None or rev <= 0:
+                continue
+            if name and iname and (iname in name or name in iname or (len(iname) >= 3 and iname[:3] in name) or (len(name) >= 3 and name[:3] in iname)):
+                return float(rev)
+    fin = raw.get("finance") if isinstance(raw.get("finance"), dict) else {}
+    ann = fin.get("annual") if isinstance(fin.get("annual"), list) else []
+    if ann and isinstance(ann[0], dict):
+        rv = _f_or_none(ann[0].get("revenue"))
+        if rv and rv > 0:
+            return float(rv)
+    ttm = fin.get("ttm") if isinstance(fin.get("ttm"), dict) else {}
+    rv = _f_or_none(ttm.get("revenue"))
+    if rv and rv > 0:
+        return float(rv)
+    inc = fin.get("income") if isinstance(fin.get("income"), list) else []
+    if inc and isinstance(inc[0], dict):
+        rv = _f_or_none(inc[0].get("revenue"))
+        if rv and rv > 0:
+            return float(rv)
+    return None
+
+
+def check_dimension_conservation(model: dict, raw_data: Optional[dict] = None,
+                                 forensics: Optional[dict] = None) -> list[dict]:
+    """V4 量纲/量级守恒检查：量价单元隐含基准营收 vs 真实分部/合并营收偏离 >3x 返回错误清单。
+
+    返回 [{"unit_id","unit_name","implied_revenue_yi","actual_revenue_yi","ratio","message"}, ...]
+    """
+    raw_data = raw_data if isinstance(raw_data, dict) else {}
+    errors: list[dict] = []
+    units = (model or {}).get("business_units") or []
+    val_mode = str((model or {}).get("valuation_mode") or "")
+    specs = []
+    for u in units:
+        if not isinstance(u, dict):
+            continue
+        if u.get("topology") == "T6" and not u.get("expression") and not u.get("variables"):
+            continue
+        try:
+            spec = build_unit_expression(u, val_mode)
+        except Exception:  # noqa: BLE001
+            continue
+        rev_expr = spec.get("revenue_expr") or u.get("revenue_expression")
+        if not rev_expr:
+            continue
+        try:
+            env = {}
+            for v in (u.get("variables") or []):
+                env[v["id"]] = scenario_env(v, "base")
+            for g in ((model or {}).get("global_variables") or []):
+                env[g["id"]] = scenario_env(g, "base")
+            implied = eval_expr(str(rev_expr), env)
+        except Exception:  # noqa: BLE001
+            continue
+        specs.append((u, spec, implied))
+    for u, spec, implied in specs:
+        actual = _real_revenue_for_unit(u, raw_data)
+        if actual is None or actual <= 0:
+            continue
+        if implied is None or implied != implied or abs(implied) == float("inf"):
+            errors.append({"unit_id": u.get("id"), "unit_name": u.get("name"), "implied_revenue_yi": None,
+                           "actual_revenue_yi": round(float(actual), 2), "ratio": None,
+                           "message": f"业务[{u.get('name')}]营收表达式无法求值"})
+            continue
+        if implied <= 0:
+            errors.append({"unit_id": u.get("id"), "unit_name": u.get("name"),
+                           "implied_revenue_yi": round(float(implied), 2),
+                           "actual_revenue_yi": round(float(actual), 2), "ratio": 0.0,
+                           "message": f"业务[{u.get('name')}]量价隐含营收 {round(float(implied),2)} 亿元非正"})
+            continue
+        ratio = float(implied) / float(actual)
+        if ratio > 3.0 or ratio < (1.0 / 3.0):
+            errors.append({
+                "unit_id": u.get("id"), "unit_name": u.get("name"),
+                "implied_revenue_yi": round(float(implied), 2),
+                "actual_revenue_yi": round(float(actual), 2), "ratio": round(ratio, 2),
+                "message": (f"业务[{u.get('name')}]量价隐含基准营收 {round(float(implied),2)} 亿元 与真实营收 "
+                            f"{round(float(actual),2)} 亿元 偏离 {round(ratio,2)}x（超过 3x 守恒线），"
+                            "请检查量价单位/换算系数/是否把投资额当产能或漏乘利用率"),
+            })
+    return errors
+
+
 def to_recipe(eval_out: dict, audit: dict, forensics: dict, bp: dict, profile, raw_data: dict) -> Any:
     """包装为现有 ValuationRecipe 对象（供 apply_caps_to_data / Validator / API 零改动复用）。"""
     from .recipes import LensResult, ValuationRecipe
@@ -1124,6 +1265,8 @@ def to_recipe(eval_out: dict, audit: dict, forensics: dict, bp: dict, profile, r
                 "low": v.get("low"), "base": v.get("base"), "high": v.get("high"),
                 "direction": v.get("direction", "higher_better"),
                 "sourceType": v.get("source_type", "assumption"),
+                "anchorBasis": v.get("anchor_basis") or "",
+                "qId": v.get("q_id") or "",
                 "quote": sanitize_public_text(v.get("source_quote") or "", 160),
             })
 
@@ -1156,6 +1299,9 @@ def to_recipe(eval_out: dict, audit: dict, forensics: dict, bp: dict, profile, r
         "topSensitivity": eval_out.get("topSensitivity"),
         "whyNotVolumePrice": bp.get("why_not_volume_price") or "",
         "expressionSummary": (eval_out.get("scenario_details", {}).get("base", {}) or {}).get("formula", ""),
+        "modelRationale": bp.get("model_rationale") or "",
+        "analogCaseNote": bp.get("analog_case_note") or "",
+        "fallbackGeneric": bool(bp.get("_fallback_generic")),
     }
     odds = compute_odds_profile(forensics or {}, caps)
 

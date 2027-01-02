@@ -181,10 +181,12 @@ def _clamp_width(caps: Optional[dict], max_ratio: float, gaps: list) -> Optional
 
 
 def _sanity_caps(caps: Optional[dict], profile, gaps: list) -> Optional[dict]:
-    """caps 量级门禁（P0-2）：与现市值/归母净资产相差 30 倍以上，几乎总是单位/口径错误。
+    """caps 量级门禁（全自动泡沫/周期顶豁免，零人工复核话术）。
 
-    例：深天马 10.7 万亿上限（面积单位错配）、拓维信息几毛钱下沿（利润口径）。
-    命中时丢弃 caps（转 insufficient_anchor，由 build_recipe 处理），不发布明显失真的区间。
+    - 向上爆表（base > max(mcap, equity) × 30）仍需拦截，防面积/单价乘错爆出万亿市值；
+    - 向下远低于现市值（base < mcap / 30）时，只要 base ≥ 近5年最低真实正盈利年度 × 5PE，
+      即证明模型取的是公司真实历史常态盈利锚，量纲无误，纯属市场极端估值溢价或强周期顶溢价：
+      保留 caps（上层确保状态 reference_only、actionableBuy=False），给出大白话提示。
     """
     if not caps:
         return caps
@@ -194,13 +196,44 @@ def _sanity_caps(caps: Optional[dict], profile, gaps: list) -> Optional[dict]:
     base = _f(caps.get("baseCap"))
     if not base or base <= 0:
         return caps
-    reason = ""
-    if mcap and mcap > 0 and (base > mcap * 30 or base < mcap / 30):
-        reason = f"Recipe 中枢 {round(base, 1)} 亿与现市值 {round(mcap, 1)} 亿相差 {max(base / mcap, mcap / base):.0f} 倍"
-    elif equity and equity > 0 and base > equity * 30:
-        reason = f"Recipe 中枢 {round(base, 1)} 亿超过归母净资产 {round(equity, 1)} 亿的 30 倍"
-    if reason:
-        gaps.append(reason + "：疑似单位/口径错误，caps 不采用（转信息不足，需人工核对输入）")
+
+    # 汇总近 5 年完整年度 + TTM 正值利润作为真实历史盈利参考池
+    pos_profits = []
+    ann_nps = d.get("annual_net_profits") if isinstance(d.get("annual_net_profits"), list) else []
+    for x in ann_nps[:5]:
+        fx_v = _f(x)
+        if fx_v is not None and fx_v > 0:
+            pos_profits.append(fx_v)
+    if not pos_profits:
+        for a in (d.get("annual_rows") or []):
+            if isinstance(a, dict):
+                v = _f(a.get("net_profit"))
+                if v is not None and v > 0:
+                    pos_profits.append(v)
+    np_ttm = _f(d.get("ttm_net_profit")) or _f(d.get("net_profit_ttm"))
+    if np_ttm is not None and np_ttm > 0:
+        pos_profits.append(np_ttm)
+
+    is_down_anomaly = bool(mcap and mcap > 0 and base < mcap / 30)
+    is_up_explosion = bool((mcap and mcap > 0 and base > mcap * 30)
+                           or (equity and equity > 0 and base > equity * 30))
+
+    if is_down_anomaly and not is_up_explosion:
+        min_pos = min(pos_profits) if pos_profits else None
+        if (min_pos is not None and base >= min_pos * 5.0) or (
+                np_ttm and np_ttm > 0 and mcap / np_ttm >= 120.0 and base >= np_ttm * 3.0):
+            gaps.append(f"当前总市值 {round(mcap, 1)} 亿元大幅超出公司多年历史常态盈利支撑的基本面参考中枢"
+                        f"（{round(base, 1)} 亿元），现价包含极高景气周期或远期预期溢价，仅列基本面参考区间、不设高确定性买点")
+            return caps
+        reason_dbg = f"down_scale_mismatch base={base} mcap={mcap} min_pos={min_pos}"
+        logger.warning(f"[sanity_caps] caps discarded ({reason_dbg})")
+        gaps.append("公开分部量价口径不足以建立稳健盈利测算，按风控纪律不预测目标市值，仅以账面净资产折算安全底线供风险对照")
+        return None
+
+    if is_up_explosion:
+        reason_dbg = f"up_explosion base={base} mcap={mcap} equity={equity}"
+        logger.warning(f"[sanity_caps] caps discarded ({reason_dbg})")
+        gaps.append("公开分部量价口径不足以建立稳健盈利测算，按风控纪律不预测目标市值，仅以账面净资产折算安全底线供风险对照")
         return None
     return caps
 

@@ -273,7 +273,7 @@ class DataFetcher:
     #  综合获取
     # ================================================================
 
-    def fetch_all(self, code: str) -> dict:
+    def fetch_all(self, code: str, include_announcements: bool = True) -> dict:
         code = normalize_code(code)
         market = market_of(code)
         logger.info(f"开始获取 {code} 的底座数据 (云端公网源)...")
@@ -309,8 +309,9 @@ class DataFetcher:
             "valuation_history": lambda: fetch_valuation_history(code, market, _sess()),
             "macro": lambda: fetch_bond_yield(_sess()),
             "highlight": lambda: fetch_highlight(code, _sess()),
-            "announcements": lambda: fetch_announcements(code),
         }
+        if include_announcements:
+            tasks["announcements"] = lambda: fetch_announcements(code)
         defaults = {"quote": {}, "profile": {}, "finance": {},
                     "dividend": [], "segments": [], "forecast": [],
                     "valuation_history": {}, "macro": {}, "highlight": {}, "announcements": []}
@@ -384,7 +385,7 @@ class DataFetcher:
         else:
             lines.append("  (行情数据获取失败)")
             lines.append("  ⚠️ 全部行情源失败：严禁编造现价/市值/PB；必须在 gaps 里"
-                         "明确标注「实时行情缺失，现价与估值锚需人工核验」")
+                         "明确标注「实时行情缺失，现价与估值锚仅作待验证占位、不构成买点」")
         lines.append("")
 
         # 公司简况

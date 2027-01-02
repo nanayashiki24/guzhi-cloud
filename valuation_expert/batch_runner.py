@@ -497,9 +497,9 @@ class ValuationEngine:
         self.system_prompt = build_full_system_prompt()
 
     def _driver_mode(self) -> bool:
-        return getattr(getattr(self.config, "pipeline", None), "mode", "legacy") == "driver_tree"
+        return getattr(getattr(self.config, "pipeline", None), "mode", "legacy") in ("driver_tree", "feature_first", "v4")
 
-    def _value_driver_tree(self, code: str, auto_fix: bool = True, prep: dict | None = None):
+    def _value_driver_tree(self, code: str, auto_fix: bool = True, prep: dict | None = None, stage4_only: bool = False):
         from .driver_pipeline import run_driver_pipeline
         _use_prep = bool(prep and prep.get("raw_data"))
         peer_data = (prep.get("peer_data") or []) if _use_prep else []
@@ -534,7 +534,7 @@ class ValuationEngine:
             return False, {}, ["核心数据不完整: " + "; ".join(core_errors)]
         raw_data["peer_data"] = peer_data  # 传递完整同业财务指标供第四节逐家对比与 peers 数组对齐
         return run_driver_pipeline(self, code, raw_data, data_context, peer_data, peers_context,
-                                   auto_fix=auto_fix, prep=prep)
+                                   auto_fix=auto_fix, prep=prep, stage4_only=stage4_only)
 
     def _prevalidate_fix(self, data: dict, code: str, preserve_caps: bool = False) -> list:
         """写盘前的确定性校正（不改分析结论，只修算术自洽）。
@@ -805,7 +805,7 @@ class ValuationEngine:
         return notes
 
     def value_single(self, code: str, auto_fix: bool = True, prep: dict | None = None,
-                     cache_bust: bool = False) -> tuple[bool, dict, list[str]]:
+                     cache_bust: bool = False, stage4_only: bool = False) -> tuple[bool, dict, list[str]]:
         """对单只股票执行完整估值
 
         流程:
@@ -821,7 +821,7 @@ class ValuationEngine:
         """
         code = normalize_code(code)
         if self._driver_mode():
-            return self._value_driver_tree(code, auto_fix=auto_fix, prep=prep)
+            return self._value_driver_tree(code, auto_fix=auto_fix, prep=prep, stage4_only=stage4_only)
         errors = []
         _search_ctx = ""
         _evidence_bundle = None

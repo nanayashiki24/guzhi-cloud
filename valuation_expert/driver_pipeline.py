@@ -69,7 +69,7 @@ def _build_driver_main_rows(recipe, bp: dict, eval_out: dict, shares: float) -> 
         return []
     b_cap, m_cap, h_cap = float(caps["bearCap"]), float(caps["baseCap"]), float(caps["bullCap"])
     val_mode = str(bp.get("valuation_mode") or "")
-    units = [u for u in (bp.get("business_units") or []) if u.get("topology") != "T6"]
+    units = [u for u in (bp.get("business_units") or []) if u.get("topology") != "T6" or u.get("profit_mode") == "pb_equity"]
     details = eval_out.get("scenario_details") or {}
     rows = []
     if val_mode == "sotp_pe" and len(units) >= 2:
@@ -103,7 +103,8 @@ def _build_driver_main_rows(recipe, bp: dict, eval_out: dict, shares: float) -> 
 
 def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
                         peer_data: list, peers_context: str,
-                        auto_fix: bool = True, prep: Optional[dict] = None) -> tuple[bool, dict, list[str]]:
+                        auto_fix: bool = True, prep: Optional[dict] = None,
+                        stage4_only: bool = False) -> tuple[bool, dict, list[str]]:
     """执行完整 driver_tree 估值并落盘（返回 success, data, errors）。"""
     from .batch_runner import _ensure_insufficient_structure
     from .thesis_tracker import record_and_review
@@ -112,6 +113,10 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
     code = str(code).zfill(6)
     errors: list[str] = []
     cfg = engine.config
+    _pipe_mode = str(getattr(getattr(cfg, "pipeline", None), "mode", "driver_tree") or "driver_tree")
+    if _pipe_mode in ("feature_first", "v4"):
+        return _run_feature_first_pipeline(engine, code, raw_data, data_context, peer_data, peers_context,
+                                           auto_fix=auto_fix, prep=prep, stage4_only=stage4_only)
 
     # 1. 画像 + 财务体检
     from .data_profile import build_profile
@@ -120,6 +125,7 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
     except Exception as e:  # noqa: BLE001
         profile = None
         logger.warning(f"[{code}] 画像构建异常: {type(e).__name__}")
+    raw_data["_report_tables"] = _collect_report_tables_local(raw_data)
     forensics = compute_forensics(raw_data, profile)
 
     # Layer 0：纯 Python 0-LLM 秒级出清（深亏高债利润锚失效 / 高PB无折价金融 / 无催化百倍泡沫）
@@ -433,13 +439,19 @@ def run_driver_pipeline(engine, code: str, raw_data: dict, data_context: str,
         _is_cyc = bool(resolved_bp.get("business_units")) and all(u.get("pricing_power") == "commodity_cyclical" for u in resolved_bp.get("business_units") if u.get("role") != "pass_through_trade")
         max_w = (2.6 if _is_cyc else 3.0) if recipe.status == "reliable" else (3.0 if _is_cyc else 4.5)
         recipe.scenario_caps = _clamp_width(recipe.scenario_caps, max_w, recipe.gaps)
+        _gaps_before_sc = len(recipe.gaps)
         kept = _sanity_caps(recipe.scenario_caps, profile, recipe.gaps)
+        _sc_extreme_premium = any("极高景气周期或远期预期溢价" in str(g) for g in recipe.gaps[_gaps_before_sc:])
         if kept is None:
             recipe.scenario_caps = None
             recipe.status = "insufficient_anchor"
             recipe.actionable_buy = False
             recipe.primary_lens.caps = None
             recipe.primary_lens.status = "insufficient_anchor"
+        elif _sc_extreme_premium:
+            recipe.status = "reference_only"
+            recipe.actionable_buy = False
+            recipe.scenario_caps["actionable_buy"] = False
         elif recipe.status == "reliable" and recipe.scenario_caps["bullCap"] / max(recipe.scenario_caps["bearCap"], 0.01) > 3.05:
             recipe.status = "reference_only"
             recipe.actionable_buy = False
@@ -803,8 +815,8 @@ def _program_fill_driver(data: dict, code: str, raw_data: dict, forensics: dict,
         "equityParent": b0.get("parent_equity"),
         "peTTM": q.get("pe_ttm"),
         "pb": q.get("pb"),
-        "divYield": q.get("dividend_yield") if q.get("dividend_yield") is not None else ((getattr(profile, "derived", {}) or {}).get("dividend_yield") if profile is not None else None),
-        "dividend_yield": q.get("dividend_yield") if q.get("dividend_yield") is not None else ((getattr(profile, "derived", {}) or {}).get("dividend_yield") if profile is not None else None),
+        "divYield": ((getattr(profile, "derived", {}) or {}).get("dividend_yield") if (profile is not None and isinstance(getattr(profile, "derived", None), dict) and "dividend_yield" in (getattr(profile, "derived", {}) or {})) else q.get("dividend_yield")),
+        "dividend_yield": ((getattr(profile, "derived", {}) or {}).get("dividend_yield") if (profile is not None and isinstance(getattr(profile, "derived", None), dict) and "dividend_yield" in (getattr(profile, "derived", {}) or {})) else q.get("dividend_yield")),
         "high52": q.get("high52"),
         "low52": q.get("low52"),
     })
@@ -1237,7 +1249,7 @@ def lv_get(data: dict, key: str):
 _MAIN_WRITER_LLM_CACHE: dict[int, Any] = {}
 
 
-def _call_main_writer_llm(engine, sys_prompt: str, user_prompt: str) -> dict:
+def _call_main_writer_llm(engine, sys_prompt: str, user_prompt: str, reasoning_effort: str = "medium") -> dict:
     """主文生成专用低推理强度调用（reasoning_effort=low, temperature=0.2, max_tokens=8192）。
     若测试替身不支持扩展 kwargs（TypeError），回退 engine.llm.chat_json 普通调用。
     """
@@ -1251,7 +1263,7 @@ def _call_main_writer_llm(engine, sys_prompt: str, user_prompt: str) -> dict:
             w_llm = _MAIN_WRITER_LLM_CACHE.get(key)
             if w_llm is None:
                 from .llm_client import LLMClient
-                wcfg = _dc.replace(llm_cfg, reasoning_effort="medium", max_tokens=8000,
+                wcfg = _dc.replace(llm_cfg, reasoning_effort=reasoning_effort, max_tokens=8000,
                                    timeout=min(200, int(getattr(llm_cfg, "timeout", 200) or 200)))
                 w_llm = LLMClient(wcfg)
                 _MAIN_WRITER_LLM_CACHE[key] = w_llm
@@ -1261,14 +1273,14 @@ def _call_main_writer_llm(engine, sys_prompt: str, user_prompt: str) -> dict:
     if target_llm is not None:
         try:
             return target_llm.chat_json(sys_prompt, user_prompt, temperature=0.3,
-                                        reasoning_effort="medium", max_tokens=8000)
+                                        reasoning_effort=reasoning_effort, max_tokens=8000)
         except TypeError:
             pass
         except Exception as _we:
             # 主文 JSON 截断/解析失败时仅重试一次（提高 max_tokens 到 9000），其余异常原样抛出
             if "无法从 LLM 响应中解析 JSON" in str(_we):
                 return target_llm.chat_json(sys_prompt, user_prompt + chr(10) + "[上次输出 JSON 被截断，请确保输出完整合法 JSON，可略压缩 bullBearBalance 条目字数]",
-                                            temperature=0.3, reasoning_effort="medium", max_tokens=9000)
+                                            temperature=0.3, reasoning_effort=reasoning_effort, max_tokens=9000)
             raise
     fallback_llm = getattr(engine, "llm", None)
     if fallback_llm is not None:
@@ -1371,7 +1383,21 @@ def _human_calc_string(u: dict, scen: str, detail_u: dict | None, bp: dict) -> s
         yv = next((v for v in vars_list if unit_group(v.get("unit") or "") == "percent"), None)
         d_num = _val(dv)
         y_num = _val(yv)
-        return f"分红{d_num}亿÷回报率{y_num}%={mcap_y:.0f}亿" if mcap_y is not None and d_num != "—" and y_num != "—" else f"分红折现={mcap_y:.0f}亿"
+        if mcap_y is not None and d_num != "—" and y_num != "—":
+            return f"分红{d_num}亿÷回报率{y_num}%={mcap_y:.0f}亿"
+        if mcap_y is not None:
+            return f"分红折现={mcap_y:.0f}亿"
+        return f"分红{d_num}亿÷回报率{y_num}%"
+
+    # 普通股权益×PB：普通股净资产X亿×PB=市值Z亿
+    if mode == "pb_equity":
+        eqv = next((v for v in vars_list if v.get("var_role") in ("equity", "book_equity") or "净资产" in str(v.get("label") or "")), None)
+        pbv = next((v for v in vars_list if v.get("var_role") == "pb" or unit_group(v.get("unit") or "") == "multiple" or "PB" in str(v.get("label") or "").upper()), None)
+        if mcap_y is not None:
+            if eqv is not None and pbv is not None:
+                return f"普通股净资产{_val(eqv)}亿×PB{_val(pbv)}={mcap_y:.0f}亿"
+            return f"普通股权益×PB={mcap_y:.0f}亿"
+        return "普通股权益×PB估值"
 
     # T5 利润：归母利润X亿 × PE
     if topo == "T5" or u.get("use_t5_profit") or mode in ("unit_profit_direct",):
@@ -1443,7 +1469,8 @@ def _build_six_section_cross(recipe, bp: dict, eval_out: dict, raw_data: dict, f
         if len(parts_f) == 1 and "=" in parts_f[0] and isinstance(res_m, (int, float)):
             scen_formulas[scen] = parts_f[0].split("=")[0].strip() + f" = {res_m:.0f}亿"
         else:
-            scen_formulas[scen] = (f"{prefix} → 合计{res_m:.0f}亿" if isinstance(res_m, (int, float)) else prefix)
+            scen_formulas[scen] = (f"{prefix} → 合计{res_m:.0f}亿" if (prefix and isinstance(res_m, (int, float))) else
+                                   (f"普通股权益×PB → 合计{res_m:.0f}亿" if isinstance(res_m, (int, float)) else (prefix or "资产参考底")))
     cross.append({"name": "主路径（情景算式）", "bear": scen_formulas["bear"], "base": scen_formulas["base"], "bull": scen_formulas["bull"]})
 
     # 第 2 行起：真正独立的交叉透镜（排除与主模型重复的 dividend_bond 或完全相同的口径）
@@ -1718,9 +1745,10 @@ def _enrich_six_sections(data: dict, raw_data: dict, forensics: dict, recipe, au
                      else "信息不足，仅列示资产参考与现价占位，不构成目标价。"))
         sc_llm = str(data.get("scenariosNote") or "").strip()
         analog_note = str((bp or {}).get("analog_case_note") or "").strip()
-        analog_txt = (f"同构原案例参考：{analog_note[:90]}。" if analog_note else "")
+        analog_clean = _v41_sentence_prefix(analog_note, 110)
+        analog_txt = (f"同构原案例参考：{analog_clean}" if analog_clean else "")
         note_full = (sc_llm + " " if sc_llm else "") + sens_txt + " " + disc_txt + (" " + analog_txt if analog_txt else "")
-        data["scenarios"]["note"] = sanitize_public_text(note_full, 520)
+        data["scenarios"]["note"] = sanitize_public_text(_v41_clip_sentence_tail(note_full, 518), 520)
     else:
         fl0 = (forensics.get("downsideFloor") or {})
         data["scenarios"]["cross"] = [{
@@ -1878,6 +1906,9 @@ def _collect_report_tables_local(raw_data: dict) -> dict:
     vp_all, subs_all, loss_drag_all, rc_vals = [], [], 0.0, []
     bridge_extra = []
     pileup_items = []
+    cust_anchor = {}
+    backlog_anchor = {}
+    capm_anchor = {}
     for a in (raw_data.get("announcements") or []):
         if not isinstance(a, dict):
             continue
@@ -1901,12 +1932,39 @@ def _collect_report_tables_local(raw_data: dict) -> dict:
             bridge_extra = list(rt.get("bridge_items") or [])
         if rt.get("restricted_cash_yi") is not None:
             rc_vals.append(float(rt["restricted_cash_yi"]))
+        _cs = rt.get("customer_supplier") if isinstance(rt.get("customer_supplier"), dict) else {}
+        if _cs and any(_cs.get(k) is not None for k in ("top5_customer_pct", "top1_customer_pct", "top5_supplier_pct")):
+            for k, v in _cs.items():
+                if cust_anchor.get(k) in (None, "") and v not in (None, ""):
+                    cust_anchor[k] = v
+        _bo = rt.get("backlog_orders") if isinstance(rt.get("backlog_orders"), dict) else {}
+        if _bo and any(_bo.get(k) is not None for k in ("backlog_yi", "new_orders_yi")):
+            for k, v in _bo.items():
+                if backlog_anchor.get(k) in (None, "") and v not in (None, ""):
+                    backlog_anchor[k] = v
+        _cm = rt.get("capacity_monthly") if isinstance(rt.get("capacity_monthly"), dict) else {}
+        if _cm and (any(_cm.get(k) is not None for k in ("design_capacity", "capacity_utilization_pct", "under_construction_capacity")) or _cm.get("monthly_brief")):
+            for k, v in _cm.items():
+                if k == "monthly_brief":
+                    if not capm_anchor.get("monthly_brief") and isinstance(v, dict) and v:
+                        capm_anchor["monthly_brief"] = dict(v)
+                elif capm_anchor.get(k) in (None, "") and v not in (None, "", {}):
+                    capm_anchor[k] = v
+    _fm_mda = ""
+    for a in (raw_data.get("announcements") or []):
+        if isinstance(a, dict) and isinstance(a.get("report_tables"), dict) and a["report_tables"].get("_full_mda_text"):
+            _fm_mda = str(a["report_tables"].get("_full_mda_text") or "")
+            break
     return {
+        "_full_mda_text": _fm_mda,
         "volume_price": vp_all[:10], "inventory_pileup_items": pileup_items,
         "inventory_pileup_flag": bool(pileup_items),
         "subsidiaries": subs_all[:10], "loss_drag_parent_yi": round(loss_drag_all, 3),
         "subsidiary_bridge_items": bridge_extra,
         "restricted_cash_yi": max(rc_vals) if rc_vals else None,
+        "customer_supplier": cust_anchor,
+        "backlog_orders": backlog_anchor,
+        "capacity_monthly": capm_anchor,
     }
 
 
@@ -2049,10 +2107,11 @@ def _post_prose_consistency_gate(data: dict, raw_data: dict, forensics: dict, re
         if (peer_pe and peer_roe_med is not None and own_roe is not None and rev_yoy is not None
                 and own_roe < peer_roe_med * 0.85 and rev_yoy < 0
                 and implied_pe is not None and implied_pe > peer_pe * 1.35 and implied_pe > 15.0):
-            warn = (f"横截面比价警示：公司 ROE {own_roe:.1f}% 低于同业中位 {peer_roe_med:.1f}% 的85%，营收同比 {rev_yoy:.1f}% 为负，"
-                    f"模型隐含中性 PE {implied_pe:.1f}x 高于同业中位 {peer_pe:.1f}x 的1.35倍，需空头红队重点复核倍数合理性")
+            warn = (f"横截面比价警示：公司 ROE {round(float(own_roe), 2)}% 低于同业中位 {round(float(peer_roe_med), 2)}% 的85%，"
+                    f"营收同比 {round(float(rev_yoy), 2)}% 为负，模型隐含中性 PE {round(float(implied_pe), 2)}x 高于同业中位 "
+                    f"{round(float(peer_pe), 2)}x 的1.35倍，倍数合理性已交独立红队重点核验")
             gaps = data.get("gaps") if isinstance(data.get("gaps"), list) else []
-            gaps.insert(0, {"item": "横截面比价离群警示", "impact": warn[:110], "verify": "红队复核同业比价、盈利质量与 PE 假设"})
+            gaps.insert(0, {"item": "横截面比价离群警示", "impact": warn[:110], "verify": "独立红队复核同业比价、盈利质量与 PE 假设"})
             data["gaps"] = gaps[:8]
             data["needsRedTeam"] = True
             try:
@@ -2104,3 +2163,629 @@ def _redflag_label(code: str, metric: str = "") -> str:
     if "roe" in m or "roic" in m:
         return "排雷：高回报靠杠杆放大"
     return "排雷：财务指标异常"
+
+
+def _v41_trigger_topic(t: str) -> str:
+    x = str(t or "")
+    x = re.sub(r"（[^）]*当前基准[^）]*）", "", x)
+    if "·" in x:
+        x = x.split("·")[-1]
+    x = re.sub(r"[\s（）()·：:，,。；;]", "", x)
+    return x
+
+
+def _v41_merge_triggers(atr: list, writer_tr: list) -> list:
+    """Stage4 前两条定量触发器优先；Writer 触发器与核心主题词重叠则过滤。"""
+    out = [dict(x) for x in atr[:2]] if isinstance(atr, list) else []
+    core_topics = [_v41_trigger_topic(x.get("t") or "") for x in out if isinstance(x, dict)]
+    seen = {str(x.get("t") or "") for x in out if isinstance(x, dict)}
+    for x in (writer_tr or []):
+        if not isinstance(x, dict) or not all(x.get(k) for k in ("t", "confirm", "falsify", "action")):
+            continue
+        t = str(x.get("t") or "")
+        if t in seen:
+            continue
+        tp = _v41_trigger_topic(t)
+        dup = False
+        if tp:
+            for c in core_topics:
+                if not c:
+                    continue
+                # 核心词重叠（去掉“归母/利润/净利/资产/收入/率/同比”等噪声后仍重叠即过滤）
+                if c == tp or (c and tp and (c in tp or tp in c)):
+                    dup = True
+                    break
+                c2 = re.sub(r"(归母|净利润|净利|利润|资产|收入|同比|增速|率|与|及)", "", c)
+                t2 = re.sub(r"(归母|净利润|净利|利润|资产|收入|同比|增速|率|与|及)", "", tp)
+                if c2 and t2 and (c2[:4] in t2 or t2[:4] in c2 or tp[:4] in c or c[:4] in tp):
+                    dup = True
+                    break
+        if dup:
+            continue
+        out.append(dict(x))
+        seen.add(t)
+        if tp:
+            core_topics.append(tp)
+    return out[:8]
+
+
+def _v41_sentence_prefix(text: str, limit: int) -> str:
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    if len(s) <= limit:
+        return s
+    parts = re.findall(r"[^。；;！？]+[。；;！？]?", s)
+    out = ""
+    for p in parts:
+        if len(out) + len(p) <= limit:
+            out += p
+        else:
+            break
+    return out.strip()
+
+
+def _v41_clip_sentence_tail(text: str, limit: int) -> str:
+    s = str(text or "").strip()
+    if not s or len(s) <= limit:
+        return s
+    cut = s[:limit]
+    idx = max(cut.rfind("。"), cut.rfind("；"), cut.rfind("！"), cut.rfind("？"))
+    if idx >= max(20, limit // 3):
+        return cut[:idx + 1]
+    idx2 = max(cut.rfind("，"), cut.rfind(","))
+    if idx2 >= max(20, limit // 2):
+        return cut[:idx2] + "。"
+    return cut.rstrip("，、；;：:") + "。"
+
+
+def _run_feature_first_pipeline(engine, code: str, raw_data: dict, data_context: str,
+                                peer_data: list, peers_context: str,
+                                auto_fix: bool = True, prep: Optional[dict] = None,
+                                stage4_only: bool = False) -> tuple[bool, dict, list[str]]:
+    """V4 feature_first 四步无硬编码管线：Stage0 全景底座 → Stage1 侦查规划（LLM1 medium）
+    → Stage2 多源取证+原句核验 → Stage3 定制模型（LLM2 medium）→ Stage4 六律审计 → Stage5 六节成文。"""
+    from .assumption_auditor import audit_bespoke_model
+    from .case_retriever import format_case_mind_cards, retrieve_case_minds
+    from .dynamic_evidence import collect_verified_evidence
+    from .feature_investigator import investigate_company, plan_brief
+    from .model_synthesizer import synthesize_bespoke_model
+    from .prompts import build_driver_system_prompt, build_feature_writer_user_prompt
+    from .raw_dossier import build_full_spectrum_dossier
+    from .thesis_tracker import record_and_review
+    from .batch_runner import apply_peer_fields
+    import dataclasses as _dc
+    import uuid as _uuid
+
+    t_start = time.time()
+    code = str(code).zfill(6)
+    errors: list[str] = []
+    cfg = engine.config
+
+    # ---- 画像 + 财务体检 + Stage0 本地三表直抽/全景原始底座 ----
+    from .data_profile import build_profile
+    try:
+        profile = build_profile(raw_data, peer_data=peer_data)
+    except Exception as e:  # noqa: BLE001
+        profile = None
+        logger.warning(f"[{code}] 画像构建异常: {type(e).__name__}")
+    raw_data["_report_tables"] = _collect_report_tables_local(raw_data)
+    forensics = compute_forensics(raw_data, profile)
+
+    if bool(getattr(cfg, "layer0_clear_enabled", False)):
+        from .deterministic_report import should_layer0_clear, build_deterministic_report
+        _l0_info = should_layer0_clear(raw_data, forensics, profile)
+        if _l0_info is not None:
+            _l0_t0 = time.time()
+            _l0_data = build_deterministic_report(code, raw_data, forensics, profile, peer_data, _l0_info)
+            try:
+                apply_peer_fields(_l0_data, peer_data or [], raw_data)
+            except Exception:
+                pass
+            _l0_validator = Validator(method_class=None)
+
+            class _L0Rec:
+                scenario_caps = None
+                status = "insufficient_anchor"
+                actionable_buy = False
+                safety_discount = 0.7
+                playbook_id = "DETERMINISTIC_L0"
+                evidence_used = []
+
+            _l0_res = _l0_validator.validate_json(_l0_data, code, raw_data=raw_data, recipe=_L0Rec(), profile=profile)
+            if _l0_res.ok:
+                try:
+                    _l0_tr = record_and_review(cfg.resolve_output_dir(), code, {}, round(float(_l0_data["midPoint"]), 2), "insufficient_anchor")
+                    if _l0_tr:
+                        _l0_data["thesisReview"] = sanitize_tree(_l0_tr)
+                except Exception:
+                    pass
+                _l0_data = enforce_banned_clean(_l0_data)
+                engine.output.write_data_js(code, _l0_data)
+                engine.output.update_manifest(code, name=_l0_data.get("name", ""), market=_l0_data.get("market", "sz"))
+                if not getattr(cfg, "defer_scan_index", False):
+                    engine.output.generate_scan_index()
+                logger.info(f"[{code}] Layer 0 0-LLM 秒级出清落盘 ✓（{time.time()-_l0_t0:.2f}s）")
+                if prep is not None:
+                    prep["raw_data"] = raw_data
+                return True, _l0_data, []
+            else:
+                logger.info(f"[{code}] Layer 0 报告校验未过，回退 V4 标准流程：{_l0_res.errors[:2]}")
+
+    raw_data["_report_tables"] = _collect_report_tables_local(raw_data)
+    t_dossier = time.time()
+    dossier = build_full_spectrum_dossier(raw_data, profile, forensics, peer_data=peer_data, max_chars=4200)
+    logger.info(f"[{code}] V4 Stage0 全景底座构建完成（{len(dossier)} 字，{time.time()-t_dossier:.2f}s）")
+
+    # ---- 同构案例思维卡（9 维财务特征向量检索，无行业名） ----
+    mind_cases = retrieve_case_minds(raw_data, forensics, top_k=3)
+    mind_cards = format_case_mind_cards(mind_cases, max_chars=1600)
+    logger.info(f"[{code}] V4 同构案例思维卡: {[c.id for c in mind_cases]}")
+
+    # ---- Stage1：企业特征挖掘与开放式取证规划（LLM Call 1, medium） ----
+    try:
+        inv_cfg = _dc.replace(cfg.llm, reasoning_effort="low", max_tokens=1800,
+                              timeout=min(65, int(getattr(cfg.llm, "timeout", 65) or 65)))
+    except Exception:
+        inv_cfg = cfg.llm
+    from .llm_client import LLMClient
+    t_s1 = time.time()
+    plan, inv_meta = investigate_company(dossier, mind_cards, LLMClient(inv_cfg), cfg=cfg,
+                                         raw_data=raw_data, forensics=forensics)
+    logger.info(f"[{code}] V4 Stage1 侦查规划（{time.time()-t_s1:.1f}s，calls={inv_meta.get('llm_calls')}，fallback={inv_meta.get('fallback')}）：{plan_brief(plan, 900)}")
+
+    # ---- Stage2：多源取证 + 原句核验（本地直提优先，剩余合并一次联网 research） ----
+    search_enabled = bool(getattr(cfg, "search_supplement", False))
+    t_s2 = time.time()
+    ev_pack, ev_meta = collect_verified_evidence(cfg, raw_data, plan, llm=None,
+                                                 search_enabled=search_enabled, dossier_ctx=dossier,
+                                                 forensics=forensics)
+    logger.info(f"[{code}] V4 Stage2 取证（{time.time()-t_s2:.1f}s，local={ev_meta.get('local_hits')}，"
+                f"verified={ev_meta.get('verified_count')}，structural={ev_meta.get('structural_count')}，"
+                f"web={ev_meta.get('web_used')}，calls={ev_meta.get('llm_calls')}）")
+
+    # ---- Stage3：基于已核验实证定制算术模型（LLM Call 2, medium） ----
+    try:
+        syn_cfg = _dc.replace(cfg.llm, reasoning_effort="medium", max_tokens=4200,
+                              timeout=min(95, int(getattr(cfg.llm, "timeout", 95) or 95)))
+    except Exception:
+        syn_cfg = cfg.llm
+    t_s3 = time.time()
+    model, syn_meta = synthesize_bespoke_model(dossier, plan, ev_pack, mind_cards, LLMClient(syn_cfg),
+                                               raw_data=raw_data, forensics=forensics)
+    logger.info(f"[{code}] V4 Stage3 定制模型（{time.time()-t_s3:.1f}s，calls={syn_meta.get('llm_calls')}，"
+                f"fallback={syn_meta.get('fallback')}）：mode={model.get('valuation_mode')} "
+                f"units={[(u.get('name'), u.get('topology'), u.get('profit_mode')) for u in (model.get('business_units') or [])]}")
+
+    # ---- Stage4：六条跨行业普适守恒律审计 ----
+    t_s4 = time.time()
+    audit = audit_bespoke_model(model, plan, ev_pack, forensics, profile=profile, raw_data=raw_data)
+    resolved_bp = audit.get("blueprint") or model
+    logger.info(f"[{code}] V4 Stage4 审计（{time.time()-t_s4:.2f}s）：status={audit.get('status')}，"
+                f"discount={audit.get('safety_discount')}，rules={[r.get('code') for r in (audit.get('rules') or [])]}")
+
+    # ---- Python 算术树求值 ----
+    try:
+        eval_out = fe.evaluate_blueprint(resolved_bp, profile=profile, raw_data=raw_data,
+                                         forensics=forensics, audit=audit)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[{code}] V4 算术树求值异常: {type(e).__name__}: {e}")
+        eval_out = {"caps": None, "steps": [f"算术树无法形成有效利润（{type(e).__name__}）"],
+                    "units": resolved_bp.get("business_units") or [], "scenario_details": {}, "sensitivity": []}
+        audit["status"] = "insufficient_anchor"
+        audit["actionable_buy"] = False
+        audit.setdefault("gaps", []).append(f"量价算术未能得出正市值结果（{str(e)[:80]}），不硬拍区间")
+    if not eval_out.get("caps"):
+        audit["status"] = "insufficient_anchor"
+        audit["actionable_buy"] = False
+        eval_out["caps"] = None
+
+    # 表达式引用变量完整性自检（防任何未来边界把缺失变量写进公式）
+    _missing_ref_in_expr = []
+    for _u in (resolved_bp.get("business_units") or []):
+        try:
+            _sp_u = fe.build_unit_expression(_u, str(resolved_bp.get("valuation_mode") or ""))
+        except Exception:
+            continue
+        _expr_u = _sp_u.get("profit_expr") or _sp_u.get("mcap_expr") or _sp_u.get("equity_expr") or ""
+        _names_u = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]{0,30}", _expr_u))
+        for _v in (_u.get("variables") or []):
+            if _v["id"] in _names_u:
+                if _v.get("source_type") in ("not_found", "unverified_text") or _v.get("base") is None:
+                    _missing_ref_in_expr.append(f"{_u.get('name')}.{_v.get('label')}")
+    if _missing_ref_in_expr:
+        logger.error(f"[{code}] V4 自检拦截：公式引用了缺失变量 {_missing_ref_in_expr}，强制信息不足")
+        eval_out["caps"] = None
+        audit["status"] = "insufficient_anchor"
+        audit["actionable_buy"] = False
+        audit.setdefault("gaps", []).append("算术表达式存在未获取数值的引用变量，系统自检拦截，不发布含猜测输入的估值区间")
+
+    recipe = fe.to_recipe(eval_out, audit, forensics, resolved_bp, profile, raw_data)
+
+    # 把 V4 审计/模型摘要挂到 driverTree（API 向后兼容新增字段）
+    try:
+        if recipe.driver_tree is not None:
+            recipe.driver_tree["stressTests"] = sanitize_tree(audit.get("stress_tests") or [])
+            recipe.driver_tree["quantitativeTriggers"] = sanitize_tree(audit.get("triggers") or [])
+            recipe.driver_tree["bullCapSellLine"] = sanitize_tree(audit.get("bullCapSellLine"))
+            recipe.driver_tree["auditRules"] = sanitize_tree([
+                {"origin": r.get("origin"), "code": r.get("code"), "detail": r.get("detail"), "effect": r.get("effect")}
+                for r in (audit.get("rules") or [])[:12]])
+            recipe.driver_tree["modelRationale"] = resolved_bp.get("model_rationale") or ""
+            recipe.driver_tree["analogCaseNote"] = resolved_bp.get("analog_case_note") or ""
+            recipe.driver_tree["fallbackGeneric"] = bool(resolved_bp.get("_fallback_generic"))
+            recipe.driver_tree["investigationPlanSummary"] = plan_brief(plan, 1200)
+            recipe.driver_tree["engine_schema"] = "v4"
+        recipe.kpis["stressTests"] = audit.get("stress_tests") or []
+    except Exception:
+        pass
+
+    if recipe.scenario_caps:
+        from .recipes import _clamp_width, _sanity_caps
+        max_w = 3.0 if recipe.status == "reliable" else 4.5
+        recipe.scenario_caps = _clamp_width(recipe.scenario_caps, max_w, recipe.gaps)
+        _gaps_before_sc = len(recipe.gaps)
+        kept = _sanity_caps(recipe.scenario_caps, profile, recipe.gaps)
+        _sc_extreme_premium = any("极高景气周期或远期预期溢价" in str(g) for g in recipe.gaps[_gaps_before_sc:])
+        if kept is None:
+            recipe.scenario_caps = None
+            recipe.status = "insufficient_anchor"
+            recipe.actionable_buy = False
+            recipe.primary_lens.caps = None
+            recipe.primary_lens.status = "insufficient_anchor"
+        elif _sc_extreme_premium:
+            recipe.status = "reference_only"
+            recipe.actionable_buy = False
+            recipe.scenario_caps["actionable_buy"] = False
+        elif recipe.status == "reliable" and recipe.scenario_caps["bullCap"] / max(recipe.scenario_caps["bearCap"], 0.01) > 3.05:
+            recipe.status = "reference_only"
+            recipe.actionable_buy = False
+            recipe.scenario_caps["actionable_buy"] = False
+            recipe.gaps.append("区间宽度超过 3x 约束，降为 reference_only")
+    if recipe.scenario_caps and recipe.status in ("reliable", "reference_only"):
+        recipe.scenario_caps["buyCap"] = round(recipe.scenario_caps["bearCap"] * float(recipe.safety_discount or 0.7), 2)
+        recipe.safety_discount = float(recipe.safety_discount or 0.7)
+        recipe.scenario_caps["actionable_buy"] = bool(recipe.actionable_buy)
+    elif recipe.scenario_caps:
+        recipe.scenario_caps.pop("buyCap", None)
+        recipe.scenario_caps["actionable_buy"] = False
+    recipe.primary_lens.caps = recipe.scenario_caps
+    recipe.primary_lens.status = recipe.status
+
+    # ---- 跨期假设对照（语义复合键 + 跨财报季实绩对账） ----
+    cur_vars_for_prev = {}
+    for _u_cv in (resolved_bp.get("business_units") or []):
+        _un_cv = str(_u_cv.get("name") or "")[:8]
+        for _v_cv in (_u_cv.get("variables") or []):
+            _vv_cv = dict(_v_cv)
+            _vv_cv["_unit_name"] = _un_cv
+            cur_vars_for_prev[_v_cv["id"]] = _vv_cv
+    shares = _f(forensics.get("shares")) or _f(raw_data.get("quote", {}).get("total_shares")) or 1.0
+    cur_mid_est = round(recipe.scenario_caps["baseCap"] / shares, 2) if recipe.scenario_caps else None
+    try:
+        _base_det_cv = ((eval_out.get("scenario_details") or {}).get("base") or {})
+        assumed_np_fwd = _f(_base_det_cv.get("parent_profit"))
+        if assumed_np_fwd is None or assumed_np_fwd <= 0:
+            assumed_np_fwd = _f(_base_det_cv.get("core_profit"))
+        if assumed_np_fwd is None or assumed_np_fwd <= 0:
+            assumed_np_fwd = (_f(forensics.get("normalProfitRef")) or _f(forensics.get("sustainableProfit"))
+                              or _f(forensics.get("ttmNetProfit")))
+    except Exception:
+        assumed_np_fwd = None
+    _fin_period = ""
+    try:
+        _inc_rows_cv = ((raw_data.get("finance") or {}).get("income") or [])
+        if _inc_rows_cv and isinstance(_inc_rows_cv[0], dict):
+            _fin_period = str(_inc_rows_cv[0].get("period") or "")
+        if not _fin_period:
+            _fin_period = str(((raw_data.get("finance") or {}).get("ttm") or {}).get("period") or "")
+    except Exception:
+        _fin_period = ""
+    _latest_qtr_gm = _f(forensics.get("latestQuarterGrossMargin"))
+    _latest_qtr_ded = _f(forensics.get("latestQuarterDeductYoy"))
+    _pp_cur = str(resolved_bp.get("pricing_power") or ((resolved_bp.get("business_units") or [{}])[0] or {}).get("pricing_power") or "")
+    thesis_review = None
+    try:
+        out_dir = cfg.resolve_output_dir()
+        _u_names_cur = [u.get("name") for u in (resolved_bp.get("business_units") or [])]
+        _u_sig_cur = sorted((str(u.get("name") or "")[:6], str(u.get("topology") or "")) for u in (resolved_bp.get("business_units") or []))
+        thesis_review = record_and_review(
+            out_dir, code, cur_vars_for_prev, cur_mid_est, recipe.status,
+            cur_val_mode=resolved_bp.get("valuation_mode"),
+            cur_topology_sig=_u_sig_cur, cur_unit_names=_u_names_cur,
+            fin_period=_fin_period, assumed_forward_np=assumed_np_fwd,
+            ttm_np=_f(forensics.get("ttmNetProfit")),
+            latest_qtr_deduct_yoy=_latest_qtr_ded, pricing_power=_pp_cur,
+            latest_qtr_gm=_latest_qtr_gm,
+            has_high_business_change=bool(forensics.get("hasHighBusinessChange")),
+            archive=not stage4_only)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[{code}] thesis_review 失败: {type(e).__name__}")
+    _biz_reasons = []
+    for _bf in (forensics.get("businessChangeFlags") or []):
+        if isinstance(_bf, dict) and _bf.get("severity") == "high":
+            _biz_reasons.append(str(_bf.get("note") or "业务结构剧变信号"))
+    if thesis_review and thesis_review.get("verdict") in ("falsified", "structure_shifted"):
+        _biz_reasons.append(str(thesis_review.get("summary") or "上期核心投资假设已发生明显恶化/结构迁移"))
+    if _biz_reasons and recipe.status == "reliable":
+        recipe.status = "reference_only"
+        recipe.actionable_buy = False
+        if recipe.scenario_caps:
+            recipe.scenario_caps["buyCap"] = round(recipe.scenario_caps["bearCap"] * float(recipe.safety_discount or 0.7), 2)
+            recipe.scenario_caps["actionable_buy"] = False
+        recipe.primary_lens.status = "reference_only"
+        recipe.primary_lens.caps = recipe.scenario_caps
+        for _br in _biz_reasons[:3]:
+            recipe.gaps.append(f"[业务变动护栏] {_br}：估值区间降为 reference_only，保留参考买价并按参考区间跟踪，待新主业财报验证")
+    if not recipe.actionable_buy and recipe.scenario_caps:
+        if recipe.status == "reference_only" and recipe.scenario_caps.get("bearCap"):
+            recipe.scenario_caps["buyCap"] = round(recipe.scenario_caps["bearCap"] * float(recipe.safety_discount or 0.7), 2)
+        else:
+            recipe.scenario_caps.pop("buyCap", None)
+        recipe.scenario_caps["actionable_buy"] = False
+
+    # ---- V4.2 --stage4-only：跳过 Stage5 主写手，输出隔离诊断快照 ----
+    if stage4_only:
+        _diag_dir = cfg.resolve_output_dir() / "diagnostics" / "stage4_bench"
+        _diag_dir.mkdir(parents=True, exist_ok=True)
+        _caps_d = dict(recipe.scenario_caps or {})
+        _base_det_d = ((eval_out.get("scenario_details") or {}).get("base") or {})
+        _sh_d = float(forensics.get("shares") or shares or 1.0)
+        def _px(v):
+            try:
+                return round(float(v) / _sh_d, 2) if (v is not None and _sh_d > 0) else None
+            except Exception:
+                return None
+        _price_now = _f((raw_data.get("quote") or {}).get("price"))
+        _mcap_now = _f((raw_data.get("quote") or {}).get("market_cap"))
+        _snap = {
+            "code": code, "name": raw_data.get("name") or code, "stage": "stage4_only",
+            "engine_schema": "v4.2",
+            "price": _price_now, "marketCap": _mcap_now, "shares": _sh_d,
+            "ttmNetProfit": _f(forensics.get("ttmNetProfit")),
+            "ocfTTM": _f(forensics.get("ocfTTM")),
+            "dividendYieldClean": _f(forensics.get("dividendYieldClean")),
+            "dividendSuspended": forensics.get("dividendSuspended"),
+            "top5CustomerPct": _f(forensics.get("top5CustomerPct")),
+            "profitPurity": sanitize_tree(forensics.get("profitPurity") or {}),
+            "dividendQuality": sanitize_tree(forensics.get("dividendQuality") or {}),
+            "reverseValuationTension": sanitize_tree(forensics.get("reverseValuationTension") or {}),
+            "dynamicBookEquity": sanitize_tree(forensics.get("dynamicBookEquity") or {}),
+            "status": recipe.status, "actionableBuy": bool(recipe.actionable_buy),
+            "safetyDiscount": float(recipe.safety_discount or 0.7),
+            "caps": {k: _f(_caps_d.get(k)) for k in ("bearCap", "baseCap", "bullCap")} if _caps_d else None,
+            "buyCap": _f(_caps_d.get("buyCap")),
+            "buyPrice": _px(_caps_d.get("buyCap")),
+            "fairLowPrice": _px(_caps_d.get("bearCap")),
+            "midPrice": _px(_caps_d.get("baseCap")),
+            "fairHighPrice": _px(_caps_d.get("bullCap")),
+            "baseParentProfit": _f(_base_det_d.get("parent_profit")),
+            "valuationMode": resolved_bp.get("valuation_mode"),
+            "topology": ((recipe.driver_tree or {}).get("topology") if isinstance(recipe.driver_tree, dict) else None),
+            "title": resolved_bp.get("title"),
+            "modelRationale": resolved_bp.get("model_rationale") or "",
+            "analogCaseNote": resolved_bp.get("analog_case_note") or "",
+            "businessUnits": sanitize_tree([{
+                "id": u.get("id"), "name": u.get("name"), "role": u.get("role"),
+                "topology": u.get("topology"), "profit_mode": u.get("profit_mode"),
+                "profit_basis": u.get("profit_basis"), "pe": u.get("pe"),
+                "expression": u.get("expression"),
+                "variables": [{
+                    "id": v.get("id"), "label": v.get("label"), "unit": v.get("unit"),
+                    "low": v.get("low"), "base": v.get("base"), "high": v.get("high"),
+                    "var_role": v.get("var_role"), "anchor_basis": v.get("anchor_basis"),
+                    "source_type": v.get("source_type"), "source_quote": v.get("source_quote"),
+                } for v in (u.get("variables") or [])],
+            } for u in (resolved_bp.get("business_units") or [])]),
+            "formulaSteps": sanitize_tree(recipe.formula_steps[:14]),
+            "auditRules": sanitize_tree(audit.get("rules") or []),
+            "gaps": sanitize_tree(recipe.gaps[:16]),
+            "quantitativeTriggers": sanitize_tree(audit.get("triggers") or []),
+            "stressTests": sanitize_tree(audit.get("stress_tests") or []),
+            "dimensionErrors": sanitize_tree(audit.get("dimension_errors") or []),
+            "mindCaseIds": [getattr(c, "id", "") for c in mind_cases],
+            "evidenceUsed": sanitize_tree([{
+                "key": e.get("q_id"), "value": e.get("numeric_value"), "unit": e.get("unit"),
+                "quality": e.get("source_type"), "quote_verified": e.get("quote_verified"),
+                "quote": str(e.get("verbatim_quote") or "")[:120],
+                "structural_fact": str(e.get("structural_fact") or "")[:120],
+            } for e in (ev_pack.get("entries") or [])[:12]]),
+            "thesisReview": sanitize_tree(thesis_review) if thesis_review else None,
+            "elapsedS": round(time.time() - t_start, 1),
+            "writerSkipped": True,
+        }
+        try:
+            (_diag_dir / f"{code}.json").write_text(
+                json.dumps(_snap, ensure_ascii=False, indent=2), encoding="utf-8")
+            logger.info(f"[{code}] V4 Stage4-only 快测完成（跳过写手，{_snap['elapsedS']}s，状态 {recipe.status}，"
+                        f"caps={_snap['caps']}，buyPrice={_snap['buyPrice']}）：output/diagnostics/stage4_bench/{code}.json")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[{code}] Stage4-only 诊断写入失败: {type(e).__name__}")
+        if prep is not None:
+            prep["raw_data"] = raw_data
+        return True, _snap, []
+
+    # ---- Stage5：主文 writer（六节契约，LLM Call 3） ----
+    sys_prompt = build_driver_system_prompt()
+    user_prompt = build_feature_writer_user_prompt(
+        code, data_context, peers_context, recipe, mind_cards, ev_pack, plan, model, audit, thesis_review)
+
+    valuation_data = None
+    last_errs = []
+    res = None
+    max_attempts = 1 + (1 if (auto_fix and bool(getattr(cfg, "writer_allow_retry", False))) else 0)
+    for attempt in range(1, max_attempts + 1):
+        prompt_use = user_prompt if attempt == 1 else (
+            user_prompt + "\n\n## 上次输出结构校验未通过，请只修正下列 JSON 结构问题（不要改任何估值结论数字）：\n"
+            + "\n".join(f"- {e}" for e in last_errs[:6])
+            + f"\n[请求标识 {_uuid.uuid4().hex[:8]}]"
+        )
+        try:
+            candidate = _call_main_writer_llm(engine, sys_prompt, prompt_use, reasoning_effort="low")
+        except Exception as e:  # noqa: BLE001
+            last_errs = [f"LLM 调用失败: {type(e).__name__}: {str(e)[:120]}"]
+            errors.extend(last_errs)
+            break
+        if not isinstance(candidate, dict):
+            last_errs = ["LLM 返回非 JSON 对象"]
+            continue
+        candidate = enforce_banned_clean(candidate)
+        candidate.setdefault("peers", {})
+        try:
+            apply_peer_fields(candidate, peer_data, raw_data)
+        except Exception:
+            pass
+        _expand_compact_writer_output(candidate, raw_data, recipe, audit)
+        _program_fill_driver(candidate, code, raw_data, forensics, recipe, audit, eval_out,
+                             resolved_bp, thesis_review, profile)
+        try:
+            apply_peer_fields(candidate, peer_data, raw_data)
+        except Exception:
+            pass
+        if recipe.scenario_caps and recipe.status != "insufficient_anchor":
+            apply_caps_to_data(candidate, dict(recipe.scenario_caps), buy_discount=recipe.safety_discount or 0.7)
+            candidate["scenarios"]["main"] = _build_driver_main_rows(recipe, resolved_bp, eval_out, float(forensics.get("shares") or data_shares(candidate, raw_data)))
+            for _k in ("bearCap", "baseCap", "bullCap"):
+                candidate["scenarios"][_k] = round(recipe.scenario_caps[_k], 2)
+            candidate["valuationStatus"] = recipe.status
+            candidate["actionableBuy"] = bool(recipe.actionable_buy)
+            if not recipe.actionable_buy:
+                _lv = candidate.get("levels") or {}
+                _lv["actionable"] = False
+                candidate["levels"] = _lv
+                _bl = candidate.get("buyLine") or {}
+                _bl["actionable"] = False
+                candidate["buyLine"] = _bl
+        _fix_driver_levels(candidate)
+        # 第六节 triggers 前两条强制采用 Stage4 由叶变量三档反算的定量触发器
+        _atr = [x for x in (audit.get("triggers") or []) if isinstance(x, dict) and all(x.get(k) for k in ("t", "confirm", "falsify", "action"))]
+        _cur_tr = [x for x in (candidate.get("triggers") or []) if isinstance(x, dict) and all(x.get(k) for k in ("t", "confirm", "falsify", "action"))]
+        _merged_tr = _v41_merge_triggers(_atr, _cur_tr)
+        if _merged_tr:
+            candidate["triggers"] = _merged_tr[:8]
+        _enrich_six_sections(candidate, raw_data, forensics, recipe, audit, eval_out, resolved_bp, thesis_review)
+        _post_prose_consistency_gate(candidate, raw_data, forensics, recipe, resolved_bp)
+        candidate["valuationRecipe"] = recipe.summary()
+        candidate["actionableBuy"] = bool(recipe.actionable_buy)
+
+        validator = Validator(method_class=None)
+        res = validator.validate_json(candidate, code, raw_data=raw_data, recipe=recipe, profile=profile)
+        if not res.ok:
+            if attempt >= max_attempts:
+                from .fix_consistency import fix as _fixc
+                cand_fix = enforce_banned_clean(candidate)
+                _fixc(cand_fix, None)
+                _expand_compact_writer_output(cand_fix, raw_data, recipe, audit)
+                _program_fill_driver(cand_fix, code, raw_data, forensics, recipe, audit, eval_out,
+                                     resolved_bp, thesis_review, profile)
+                _fix_driver_levels(cand_fix)
+                if recipe.scenario_caps and recipe.status != "insufficient_anchor":
+                    apply_caps_to_data(cand_fix, dict(recipe.scenario_caps), buy_discount=recipe.safety_discount or 0.7)
+                    cand_fix["scenarios"]["main"] = _build_driver_main_rows(recipe, resolved_bp, eval_out, float(forensics.get("shares") or data_shares(cand_fix, raw_data)))
+                    for _k in ("bearCap", "baseCap", "bullCap"):
+                        cand_fix["scenarios"][_k] = round(recipe.scenario_caps[_k], 2)
+                    cand_fix["valuationStatus"] = recipe.status
+                    cand_fix["actionableBuy"] = bool(recipe.actionable_buy)
+                    if not recipe.actionable_buy:
+                        cand_fix["levels"]["actionable"] = False
+                        cand_fix["buyLine"]["actionable"] = False
+                try:
+                    apply_peer_fields(cand_fix, peer_data, raw_data)
+                except Exception:
+                    pass
+                if _merged_tr:
+                    cand_fix["triggers"] = _merged_tr[:8]
+                _enrich_six_sections(cand_fix, raw_data, forensics, recipe, audit, eval_out, resolved_bp, thesis_review)
+                _post_prose_consistency_gate(cand_fix, raw_data, forensics, recipe, resolved_bp)
+                cand_fix["valuationRecipe"] = recipe.summary()
+                res2 = validator.validate_json(cand_fix, code, raw_data=raw_data, recipe=recipe, profile=profile)
+                if res2.ok:
+                    candidate, res = cand_fix, res2
+                else:
+                    candidate = cand_fix
+                    res = res2
+            else:
+                last_errs = list(res.errors or [])
+                valuation_data = candidate
+                logger.warning(f"[{code}] V4 第 {attempt} 次校验未过（{len(res.errors)} 错），修复重试: {res.errors[:3]}")
+                continue
+
+        valuation_data = candidate
+        if not res.ok:
+            last_errs = list(res.errors or [])
+            break
+        logger.info(f"[{code}] V4 校验通过 ✓（耗时 {time.time()-t_start:.1f}s，状态 {recipe.status}）")
+        break
+
+    if valuation_data is None or not (res is not None and res.ok):
+        errs_out = last_errs or errors or ["V4 校验未通过"]
+        logger.error(f"[{code}] V4 失败: {errs_out[:3]}")
+        return False, valuation_data or {}, errs_out
+
+    # ---- 清理内部标记 + 持久化兼容字段 ----
+    for k in ("_driver_tree_mode",):
+        valuation_data.pop(k, None)
+    valuation_data["companyClass"] = "DRIVER_TREE"
+    valuation_data["engine_schema"] = "v4"
+    valuation_data["playbook"] = recipe.playbook_id
+    valuation_data["methodFamily"] = str(recipe.driver_tree.get("pricingPower") or "DRIVER") if recipe.driver_tree else "DRIVER"
+    valuation_data["valuationStatus"] = recipe.status
+    valuation_data["actionableBuy"] = bool(recipe.actionable_buy)
+    valuation_data["valuationRecipe"] = recipe.summary()
+    valuation_data["dataGaps"] = recipe.gaps[:16]
+    valuation_data["forensics"] = sanitize_tree(forensics)
+    valuation_data["downsideFloor"] = sanitize_tree(recipe.downside_floor)
+    valuation_data["oddsProfile"] = sanitize_tree(recipe.odds_profile)
+    if recipe.driver_tree:
+        valuation_data["driverTree"] = sanitize_tree(recipe.driver_tree)
+        try:
+            if isinstance(valuation_data["driverTree"], dict):
+                valuation_data["driverTree"]["finPeriod"] = _fin_period
+                valuation_data["driverTree"]["assumedForwardNp"] = round(float(assumed_np_fwd), 2) if isinstance(assumed_np_fwd, (int, float)) else None
+                valuation_data["driverTree"]["ttmNetProfit"] = round(float(forensics.get("ttmNetProfit")), 2) if isinstance(forensics.get("ttmNetProfit"), (int, float)) else None
+                valuation_data["driverTree"]["latestQtrGm"] = round(float(_latest_qtr_gm), 2) if isinstance(_latest_qtr_gm, (int, float)) else None
+        except Exception:
+            pass
+    if thesis_review:
+        valuation_data["thesisReview"] = sanitize_tree(thesis_review)
+    ev_used = []
+    for e in (ev_pack.get("entries") or []):
+        if not isinstance(e, dict):
+            continue
+        if e.get("numeric_value") is None and not e.get("is_structural"):
+            continue
+        ev_used.append({
+            "key": e.get("q_id"), "value": e.get("numeric_value"), "unit": e.get("unit"), "period": e.get("period"),
+            "origin": "evidence", "quality": e.get("source_type"),
+            "source": sanitize_public_text(e.get("source_label") or e.get("origin_tier") or "取证", 60),
+            "quote": sanitize_public_text(e.get("verbatim_quote") or e.get("structural_fact") or "", 120),
+        })
+    valuation_data["evidenceUsed"] = ev_used[:20]
+    try:
+        from .fingerprint import compute_data_fingerprint
+        fp = compute_data_fingerprint(raw_data)
+        if fp:
+            valuation_data["dataFingerprint"] = fp
+    except Exception:
+        pass
+    try:
+        from .anchors import compute_market_implied
+        if not valuation_data.get("marketImplied"):
+            mi = compute_market_implied(raw_data)
+            if mi:
+                valuation_data["marketImplied"] = mi
+    except Exception:
+        pass
+
+    valuation_data = enforce_banned_clean(valuation_data)
+    engine.output.write_data_js(code, valuation_data)
+    engine.output.update_manifest(code, name=valuation_data.get("name", ""), market=valuation_data.get("market", "sz"))
+    if not getattr(cfg, "defer_scan_index", False):
+        engine.output.generate_scan_index()
+    if prep is not None:
+        prep["raw_data"] = raw_data
+    logger.info(f"[{code}] V4 feature_first 落盘成功：playbook={recipe.playbook_id} status={recipe.status} "
+                f"caps={(recipe.scenario_caps or {}).get('bearCap')}/{(recipe.scenario_caps or {}).get('baseCap')}/{(recipe.scenario_caps or {}).get('bullCap')} "
+                f"buy={(valuation_data.get('levels') or {}).get('buyZone')} mid={valuation_data.get('midPoint')} "
+                f"耗时={time.time()-t_start:.1f}s")
+    return True, valuation_data, []

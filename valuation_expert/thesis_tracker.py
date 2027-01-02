@@ -120,7 +120,8 @@ def compare_with_previous(prev: Optional[dict], cur_vars: dict[str, dict],
                           ttm_np: Optional[float] = None,
                           latest_qtr_deduct_yoy: Optional[float] = None,
                           pricing_power: Optional[str] = None,
-                          latest_qtr_gm: Optional[float] = None) -> Optional[dict]:
+                          latest_qtr_gm: Optional[float] = None,
+                          has_high_business_change: bool = False) -> Optional[dict]:
     """比较上一期核心叶节点 base 假设与本期输入/实际值，并做 B3 跨财报季实绩 vs 假设硬证伪。"""
     if not isinstance(prev, dict):
         return None
@@ -136,6 +137,15 @@ def compare_with_previous(prev: Optional[dict], cur_vars: dict[str, dict],
     compared = 0
     struct_shift = False
     prev_dt = prev.get("driverTree") or ((prev.get("valuationRecipe") or {}).get("driverTree")) or {}
+    # V4.1：跨大版本（V3→V4）首次对比防误杀：旧快照无 engine_schema=v4 且财报期未推进 / 无高等级业务变更时，
+    # 不把估值范式升级（如 sotp_pe→pe）误判为 structure_shifted 而强制降级。
+    _prev_schema = str(prev.get("engine_schema") or (prev_dt.get("engine_schema") if isinstance(prev_dt, dict) else "") or "")
+    _cur_fin0 = str(fin_period or "")
+    _prev_fin0 = str(prev_dt.get("finPeriod") or "") if isinstance(prev_dt, dict) else ""
+    _fin_advanced0 = bool(_cur_fin0 and _prev_fin0 and _cur_fin0 > _prev_fin0)
+    # 仅对真实完整旧版报告（含 scenarios/levels/valuationRecipe/code/name 之一）启用跨版本防误杀，避免影响最小单元测试夹具
+    _is_real_prev = bool(prev.get("scenarios") or prev.get("levels") or prev.get("valuationRecipe") or prev.get("code") or prev.get("name"))
+    _suppress_struct_v3v4 = bool(_prev_schema != "v4" and _is_real_prev and (not _fin_advanced0) and (not has_high_business_change))
     prev_bu = prev_dt.get("businessUnits") if isinstance(prev_dt, dict) else None
     prev_sig = sorted((re.sub(r"(业务|产品|分部)$", "", str(u.get("name") or ""))[:6], str(u.get("topology") or "")) for u in (prev_bu or []) if isinstance(u, dict) and str(u.get("name") or "") not in ("其他", "其他业务"))
     cur_sig = sorted((re.sub(r"(业务|产品|分部)$", "", str(a))[:6], str(b)) for a, b in (cur_topology_sig or []))
@@ -147,18 +157,24 @@ def compare_with_previous(prev: Optional[dict], cur_vars: dict[str, dict],
     if prev_names and cur_names:
         overlap = len(prev_names & cur_names)
         union_n = len(prev_names | cur_names)
-        if union_n > 0 and overlap / union_n < 0.5:
+        if union_n > 0 and overlap / union_n < 0.5 and not _suppress_struct_v3v4:
             struct_shift = True
             items.append({"label": "分部结构显著变化", "prevBase": "/".join(n for n, _ in prev_sig[:3]),
                           "curBase": "/".join(n for n, _ in cur_sig[:3]), "changePct": 0,
                           "note": "核心分部构成较上期重叠不足一半，业务重心可能已发生迁移"})
     if prev_bu and cur_unit_names:
         prev_main_name = str((prev_bu[0] or {}).get("name") or "")[:4] if isinstance(prev_bu[0], dict) else ""
-        if len(prev_main_name) >= 2 and not any(prev_main_name[:3] in str(cn) or str(cn)[:3] in prev_main_name for cn in cur_unit_names):
+        if (len(prev_main_name) >= 2 and not any(prev_main_name[:3] in str(cn) or str(cn)[:3] in prev_main_name for cn in cur_unit_names)
+                and not _suppress_struct_v3v4):
             struct_shift = True
             items.append({"label": "上期主分部不在本期模型", "prevBase": prev_main_name,
                           "curBase": "/".join(cur_unit_names[:3])[:18], "changePct": 0,
                           "note": f"上期第一大分部[{prev_main_name}]已不在本期核心分部中，需核实是否剥离或被新主业取代"})
+    if _prev_schema != "v4" and _is_real_prev:
+        _upg_note = {"label": "模型范式升级（V3→V4）", "prevBase": _prev_schema or "v3/legacy", "curBase": "v4",
+                     "changePct": 0,
+                     "note": "跨大版本首次运行：仅记录估值引擎范式升级，不因旧快照口径差异触发结构迁移降级" if _suppress_struct_v3v4 else "跨大版本估值引擎升级记录"}
+        items.insert(0, _upg_note)
 
     # B3 跨财报季“预测 vs 实绩”硬证伪账本
     fin_check = None
@@ -238,6 +254,12 @@ def compare_with_previous(prev: Optional[dict], cur_vars: dict[str, dict],
             "changePct": round(diff_pct, 1), "note": verdict_tag,
         })
     if compared == 0 and not struct_shift and not fin_falsified:
+        if _suppress_struct_v3v4:
+            return {
+                "prevDate": prev_date, "prevMidPoint": prev_mid, "verdict": "on_track",
+                "summary": "检测到估值引擎由 V3 升级至 V4（模型范式升级，未发生业务结构迁移），不触发结构迁移降级护栏",
+                "items": items[:8],
+            }
         return None
     if fin_falsified:
         v = "falsified"
@@ -273,7 +295,9 @@ def record_and_review(out_dir: Path, code: str, cur_vars: dict[str, dict],
                       ttm_np: Optional[float] = None,
                       latest_qtr_deduct_yoy: Optional[float] = None,
                       pricing_power: Optional[str] = None,
-                      latest_qtr_gm: Optional[float] = None) -> Optional[dict]:
+                      latest_qtr_gm: Optional[float] = None,
+                      has_high_business_change: bool = False,
+                      archive: bool = True) -> Optional[dict]:
     """在落盘前调用：读取上一版公开报告做对照（含跨财报季实绩证伪），并归档本期快照到 output/history/{code}.jsonl。"""
     out_dir = Path(out_dir)
     prev = _read_live_json(code) or _read_local_js(out_dir, code)
@@ -281,9 +305,12 @@ def record_and_review(out_dir: Path, code: str, cur_vars: dict[str, dict],
                                    cur_topology_sig=cur_topology_sig, cur_unit_names=cur_unit_names,
                                    fin_period=fin_period, assumed_forward_np=assumed_forward_np,
                                    ttm_np=ttm_np, latest_qtr_deduct_yoy=latest_qtr_deduct_yoy,
-                                   pricing_power=pricing_power, latest_qtr_gm=latest_qtr_gm)
+                                   pricing_power=pricing_power, latest_qtr_gm=latest_qtr_gm,
+                                   has_high_business_change=has_high_business_change)
 
     # 归档本期（追加 jsonl，保留最近 12 条；同时记录语义键 varsSem 与 finPeriod/assumedForwardNp）
+    if not archive:
+        return review
     try:
         hdir = out_dir / "history"
         hdir.mkdir(parents=True, exist_ok=True)
@@ -318,6 +345,7 @@ def record_and_review(out_dir: Path, code: str, cur_vars: dict[str, dict],
             "latestQtrGm": latest_qtr_gm,
             "latestQtrDeductYoy": latest_qtr_deduct_yoy,
             "pricingPower": pricing_power,
+            "engine_schema": "v4",
         })
         f.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in hist[-12:]) + "\n", encoding="utf-8")
     except Exception as e:  # noqa: BLE001

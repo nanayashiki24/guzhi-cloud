@@ -63,6 +63,10 @@ def test_new_engine_modules_have_no_hardcoded_external_urls():
         "valuation_expert/formula_engine.py", "valuation_expert/assumption_auditor.py",
         "valuation_expert/dynamic_evidence.py", "valuation_expert/driver_pipeline.py",
         "valuation_expert/thesis_tracker.py", "valuation_expert/text_sanitize.py",
+        "valuation_expert/raw_dossier.py", "valuation_expert/verified_evidence.py",
+        "valuation_expert/feature_investigator.py", "valuation_expert/model_synthesizer.py",
+        "valuation_expert/case_retriever.py", "valuation_expert/case_library.py",
+        "valuation_expert/data_sources/announcements.py", "valuation_expert/report_tables.py",
     ):
         s = (ROOT / rel).read_text(encoding="utf-8")
         m = re.findall(r"https?://[a-zA-Z0-9.]+", s)

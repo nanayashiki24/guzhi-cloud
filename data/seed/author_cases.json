@@ -1,5 +1,5 @@
 {
-  "version": "author-cases.v3-2027-01-01",
+  "version": "author-cases.v4-2027-01-02",
   "description": "作者实际案例的可执行规格 v3（只含结构化公式/公开数字/行号索引，不含笔名与语料原文）。作者案例做法优先于语录；原文与机械算式冲突时两者并列记录于 discrepancy_notes。",
   "cases": [
     {
@@ -63,7 +63,22 @@
       "expected_status": "reference_only",
       "expected_actionable_buy": false,
       "expected_safety_discount": 0.9,
-      "source_ref": "语料 L1080-1090"
+      "source_ref": "语料 L1080-1090",
+      "anomaly_trigger": "猪价跌破行业成本线、周期底部亏损，但公司完全成本领先行业",
+      "evidence_hunted": "查近4~5年历史实现均价与公司完全成本，而非拿当期现货价外推",
+      "assumption_rule": "出栏×(周期均衡均价−完全成本)×归母折算×周期10PE；保守下沿×0.9折扣",
+      "veto_or_exit": "若成本优势失效或行业长期产能不过剩出清，则放弃周期底买入",
+      "feature_vector": [
+        0.6,
+        0.1,
+        0.0,
+        0.02,
+        0.0,
+        0.08,
+        0.0,
+        0.55,
+        0.2
+      ]
     },
     {
       "id": "xinwufeng_2023",
@@ -128,7 +143,22 @@
       "pricing_power": "commodity_cyclical",
       "expected_status": "reference_only",
       "expected_actionable_buy": false,
-      "source_ref": "语料 L1212-1219"
+      "source_ref": "语料 L1212-1219",
+      "anomaly_trigger": "单季出栏仅60万头，但市场按远期规划产能定价、估值一度偏高",
+      "evidence_hunted": "查单季实际出栏年化与计划产能兑现进度，区分规划与已投产",
+      "assumption_rule": "保守档锁最新单季×4年化，乐观档仅认年内已投产实单；未兑现前 reference_only",
+      "veto_or_exit": "规划产能连续两季未兑现即退出",
+      "feature_vector": [
+        1.0,
+        0.05,
+        -0.2,
+        -0.5,
+        0.0,
+        0.05,
+        0.0,
+        0.75,
+        -0.2
+      ]
     },
     {
       "id": "yili_2023",
@@ -185,7 +215,22 @@
       "expected_status": "reliable",
       "expected_actionable_buy": true,
       "expected_safety_discount": 0.9,
-      "source_ref": "语料 L1114-1117, L7535"
+      "source_ref": "语料 L1114-1117, L7535",
+      "anomaly_trigger": "高股息成熟乳业现金牛，利润低速但自由现金流稳定覆盖分红",
+      "evidence_hunted": "查年度分红总额、近3年自由现金流与正常净利×60%的孰低值、长期国债收益率",
+      "assumption_rule": "可持续分红÷长期要求回报率（类债），保守下沿×0.9折扣",
+      "veto_or_exit": "若分红被削减或FCF不能覆盖分红，则不再按类债定价",
+      "feature_vector": [
+        0.0,
+        0.34,
+        0.05,
+        0.03,
+        0.0,
+        0.1,
+        0.0,
+        0.5,
+        1.1
+      ]
     },
     {
       "id": "cosco_2021",
@@ -236,7 +281,22 @@
       "topology": "CYCLE_PB",
       "pricing_power": "commodity_cyclical",
       "expected_status": "reference_only",
-      "expected_actionable_buy": false
+      "expected_actionable_buy": false,
+      "anomaly_trigger": "运价暴涨导致表面PE仅2~4倍，但运价处于不可持续的景气高点",
+      "evidence_hunted": "查历史运价中位与重置船价、当年确定利润，不把峰值利润线性外推",
+      "assumption_rule": "(上年末净资产+当年确定利润)×历史中枢PB封顶，强制reference_only",
+      "veto_or_exit": "若运价跌破高成本船队现金成本且行业运力不出清，则不抄底",
+      "feature_vector": [
+        0.0,
+        0.35,
+        0.2,
+        0.8,
+        0.0,
+        0.1,
+        0.0,
+        0.3,
+        0.9
+      ]
     },
     {
       "id": "cambricon_2025",
@@ -294,7 +354,22 @@
       "topology": "T4",
       "pricing_power": "scarce_frontier",
       "expected_status": "reference_only",
-      "expected_actionable_buy": false
+      "expected_actionable_buy": false,
+      "anomaly_trigger": "一季度利润年化仅支撑很小市值，但股价隐含数十亿利润预期",
+      "evidence_hunted": "查外部供给缺口金额、可获份额与下游承受阈值，区分已获订单与远景规划",
+      "assumption_rule": "缺口×份额×净利率仅作情景参考，常态PE不适用；标reference_only",
+      "veto_or_exit": "若国产替代订单不能逐季兑现，则不给成长倍数",
+      "feature_vector": [
+        1.0,
+        0.55,
+        0.05,
+        0.5,
+        0.0,
+        0.08,
+        0.0,
+        0.2,
+        -0.2
+      ]
     },
     {
       "id": "litong_2026",
@@ -356,7 +431,22 @@
       "topology": "T1",
       "pricing_power": "differentiated_leader",
       "expected_status": "reference_only",
-      "expected_actionable_buy": false
+      "expected_actionable_buy": false,
+      "anomaly_trigger": "传统金属件主业低增，跨界算力租赁但已上线P数有限",
+      "evidence_hunted": "查已投产机柜/GPU卡数、单P年化净利与已签实单（剔除框架协议）",
+      "assumption_rule": "保守档仅按已投产P数×单P净利，乐观档只认可年内落地产能；未兑现规划不入base",
+      "veto_or_exit": "若上架率与租金不及预期，则回到传统制造低PE",
+      "feature_vector": [
+        0.0,
+        0.18,
+        0.02,
+        0.4,
+        0.0,
+        0.1,
+        0.0,
+        0.55,
+        0.6
+      ]
     },
     {
       "id": "catl_2021",
@@ -413,7 +503,22 @@
       "topology": "T1",
       "pricing_power": "differentiated_leader",
       "expected_status": "reference_only",
-      "expected_actionable_buy": false
+      "expected_actionable_buy": false,
+      "anomaly_trigger": "动力电池龙头高增长但市场按高成长给过高远期份额",
+      "evidence_hunted": "查产能利用率、单Wh净利与客户结构，不把远期扩产当当期销量",
+      "assumption_rule": "量×单位净利×合理成长PE，扩产进度门禁约束乐观档",
+      "veto_or_exit": "价格战导致单Wh净利持续下滑则下调",
+      "feature_vector": [
+        0.0,
+        0.25,
+        0.05,
+        0.5,
+        0.0,
+        0.08,
+        0.2,
+        0.55,
+        0.7
+      ]
     },
     {
       "id": "vanke_2024",
@@ -482,7 +587,22 @@
       "pricing_power": "toll_spread_processor",
       "expected_status": "reference_only",
       "expected_actionable_buy": false,
-      "source_ref": "语料 L419-423, L436"
+      "source_ref": "语料 L419-423, L436",
+      "anomaly_trigger": "表面PB很低但存货占净资产极高、净有息债庞大、亏损侵蚀净资产",
+      "evidence_hunted": "查归母净资产−应收−存货是否为正、扣除合同负债真实负债率、近3年FCF",
+      "assumption_rule": "盈利锚失效，仅按资产参考底/0.1PB危机底给参考买价，绝不用现价兜底",
+      "veto_or_exit": "若净资产扣应收存货仍为负，则只给0.01占位不参与",
+      "feature_vector": [
+        1.0,
+        0.06,
+        -0.25,
+        -0.35,
+        0.05,
+        0.08,
+        0.0,
+        0.85,
+        -0.4
+      ]
     },
     {
       "id": "gree",
@@ -537,7 +657,22 @@
       "pricing_power": "monopoly_brand",
       "expected_status": "reference_only",
       "expected_actionable_buy": false,
-      "source_ref": "语料 L9217"
+      "source_ref": "语料 L9217",
+      "anomaly_trigger": "成熟白电品牌现金流强，但营收与扣非下滑、ROE高主要靠杠杆",
+      "evidence_hunted": "查ROE vs ROIC、扣非同比、外销与毛利率趋势、净现金/分红",
+      "assumption_rule": "成熟衰退期PE上限10~15x（ROIC<8再压至14x），禁止以18PE硬下限抬估值",
+      "veto_or_exit": "若利润继续下滑或分红下降，则下调存量倍数",
+      "feature_vector": [
+        0.0,
+        0.29,
+        0.04,
+        -0.1,
+        0.0,
+        0.08,
+        0.05,
+        0.55,
+        1.0
+      ]
     },
     {
       "id": "seres_2023",
@@ -607,7 +742,22 @@
           }
         }
       ],
-      "source_ref": "语料 L9301-9304, 同业反推段"
+      "source_ref": "语料 L9301-9304, 同业反推段",
+      "anomaly_trigger": "关注赛力斯的报表与市值反常张力（利润趋势、负债结构、毛利率与估值背离）",
+      "evidence_hunted": "核对造成上述反常的具体产品量价、成本、占收比与外部证据，而非照搬行业均值",
+      "assumption_rule": "reverse PE 一般 reference_only；买点仅参考案例条件",
+      "veto_or_exit": "关键假设被证伪、现金流恶化或负债/质押风险触发时一票否决",
+      "feature_vector": [
+        0.0,
+        0.2,
+        0.1,
+        0.6,
+        0.0,
+        0.1,
+        0.0,
+        0.3,
+        0.5
+      ]
     },
     {
       "id": "luxshare_2021",
@@ -655,7 +805,22 @@
       "topology": "T1",
       "pricing_power": "oem_contract_mfg",
       "expected_status": "reliable",
-      "expected_actionable_buy": true
+      "expected_actionable_buy": true,
+      "anomaly_trigger": "大客户消费电子代工，毛利率低、客户集中但规模交付与工艺壁垒真实",
+      "evidence_hunted": "查几大分部收入/毛利率、客户集中度与组装代工净利率",
+      "assumption_rule": "分部正常化利润×代工10~15PE，不按品牌消费品或软件估值",
+      "veto_or_exit": "若毛利率持续下滑或客户砍单，则降倍数",
+      "feature_vector": [
+        0.0,
+        0.12,
+        -0.01,
+        0.15,
+        0.08,
+        0.06,
+        0.1,
+        0.55,
+        0.8
+      ]
     },
     {
       "id": "baic_2024",
@@ -719,7 +884,22 @@
       "pricing_power": "differentiated_leader",
       "expected_status": "reference_only",
       "expected_actionable_buy": false,
-      "source_ref": "语料 L7380-7385, L7391"
+      "source_ref": "语料 L7380-7385, L7391",
+      "anomaly_trigger": "关注北汽蓝谷的报表与市值反常张力（利润趋势、负债结构、毛利率与估值背离）",
+      "evidence_hunted": "核对造成上述反常的具体产品量价、成本、占收比与外部证据，而非照搬行业均值",
+      "assumption_rule": "事件/新品预期情景；复盘案例明确给出保守下沿500亿×0.7=350亿买点（6.27元，低于区间下沿8.96元本身）",
+      "veto_or_exit": "关键假设被证伪、现金流恶化或负债/质押风险触发时一票否决",
+      "feature_vector": [
+        1.0,
+        0.1,
+        -0.1,
+        0.3,
+        0.0,
+        0.05,
+        0.0,
+        0.45,
+        -0.3
+      ]
     },
     {
       "id": "tianqi_2022",
@@ -763,7 +943,22 @@
       "topology": "T1",
       "pricing_power": "commodity_cyclical",
       "expected_status": "reliable",
-      "expected_actionable_buy": true
+      "expected_actionable_buy": true,
+      "anomaly_trigger": "锂价高峰时利润暴增但锂价不可持续，市场用低PE误判便宜",
+      "evidence_hunted": "查全球高成本边际矿现金成本与下游电池厂毛利承受阈值，锁锂价上限",
+      "assumption_rule": "周期均衡价×固定周期PE，暴利年份只进乐观档并强制reference_only",
+      "veto_or_exit": "若锂价跌破边际成本且需求不见底，则等待出清",
+      "feature_vector": [
+        0.0,
+        0.5,
+        0.1,
+        0.5,
+        0.05,
+        0.15,
+        0.0,
+        0.2,
+        0.6
+      ]
     },
     {
       "id": "nanji_2022",
@@ -823,7 +1018,22 @@
       "topology": "BRIDGE",
       "pricing_power": "toll_spread_processor",
       "expected_status": "reference_only",
-      "expected_actionable_buy": false
+      "expected_actionable_buy": false,
+      "anomaly_trigger": "关注南极电商的报表与市值反常张力（利润趋势、负债结构、毛利率与估值背离）",
+      "evidence_hunted": "核对造成上述反常的具体产品量价、成本、占收比与外部证据，而非照搬行业均值",
+      "assumption_rule": "有分部经济数据才SOTP；否则 insufficient",
+      "veto_or_exit": "关键假设被证伪、现金流恶化或负债/质押风险触发时一票否决",
+      "feature_vector": [
+        0.0,
+        0.35,
+        -0.15,
+        -0.3,
+        0.0,
+        0.1,
+        0.0,
+        0.45,
+        0.8
+      ]
     },
     {
       "id": "penghui_2025",
@@ -907,7 +1117,22 @@
       "topology": "T1",
       "pricing_power": "differentiated_leader",
       "expected_status": "reference_only",
-      "expected_actionable_buy": false
+      "expected_actionable_buy": false,
+      "anomaly_trigger": "储能电池扩产弹性大但单位净利与产能利用率尚未兑现",
+      "evidence_hunted": "查已投产产能、利用率与单Wh净利",
+      "assumption_rule": "量×单位净利，产能爬坡按未兑现门禁处理，标reference_only",
+      "veto_or_exit": "若利用率不升则降估值",
+      "feature_vector": [
+        0.0,
+        0.18,
+        -0.02,
+        0.4,
+        0.0,
+        0.1,
+        0.1,
+        0.5,
+        0.4
+      ]
     },
     {
       "id": "shenghong_2025",
@@ -953,7 +1178,22 @@
       "topology": "T1",
       "pricing_power": "differentiated_leader",
       "expected_status": "reliable",
-      "expected_actionable_buy": true
+      "expected_actionable_buy": true,
+      "anomaly_trigger": "业绩预告暴增靠高端AI板结构升级，非传统板全行业爆发",
+      "evidence_hunted": "查现成月产能×开工率×高端板单价×占比×净利率反验单季预告；海外远期扩产剔除",
+      "assumption_rule": "仅算已投产现成产能的全年利润；高毛利新品占比跨过临界点后才给结构性重估，对标同业高端PCB龙头",
+      "veto_or_exit": "若高端板占比回落或价格战扩散，则回到传统板低估值",
+      "feature_vector": [
+        0.0,
+        0.18,
+        0.06,
+        0.45,
+        0.0,
+        0.08,
+        0.2,
+        0.45,
+        0.8
+      ]
     },
     {
       "id": "cosco_special_2024",
@@ -1002,7 +1242,22 @@
       "topology": "T1",
       "pricing_power": "toll_spread_processor",
       "expected_status": "reference_only",
-      "expected_actionable_buy": false
+      "expected_actionable_buy": false,
+      "anomaly_trigger": "关注中远海特的报表与市值反常张力（利润趋势、负债结构、毛利率与估值背离）",
+      "evidence_hunted": "核对造成上述反常的具体产品量价、成本、占收比与外部证据，而非照搬行业均值",
+      "assumption_rule": "周期正常化利润×周期PE；现价已反映则仅在gap",
+      "veto_or_exit": "关键假设被证伪、现金流恶化或负债/质押风险触发时一票否决",
+      "feature_vector": [
+        0.0,
+        0.25,
+        0.1,
+        0.3,
+        0.0,
+        0.1,
+        0.2,
+        0.3,
+        0.7
+      ]
     },
     {
       "id": "will_2021",
@@ -1047,7 +1302,22 @@
       "topology": "T5",
       "pricing_power": "differentiated_leader",
       "expected_status": "reference_only",
-      "expected_actionable_buy": false
+      "expected_actionable_buy": false,
+      "anomaly_trigger": "半导体设计公司周期波动大，市场常用高PE外推",
+      "evidence_hunted": "查库存周期、下游需求与历史估值分位",
+      "assumption_rule": "仅作现价隐含利润反推与参考区间，不把高PE当目标价",
+      "veto_or_exit": "若库存高企且需求下行则回避",
+      "feature_vector": [
+        0.0,
+        0.3,
+        -0.1,
+        -0.2,
+        0.15,
+        0.15,
+        0.1,
+        0.3,
+        0.5
+      ]
     },
     {
       "id": "csh_2021",
@@ -1092,7 +1362,22 @@
       "topology": "T5",
       "pricing_power": "differentiated_leader",
       "expected_status": "reference_only",
-      "expected_actionable_buy": false
+      "expected_actionable_buy": false,
+      "anomaly_trigger": "单一爆品高毛利时代结束，集采/竞争使价格大幅下台阶，表面PE低",
+      "evidence_hunted": "查核心产品终端价、集采/竞品与新品放量节奏，不锚定历史峰值利润",
+      "assumption_rule": "只按下滑后的可持续利润×成熟/衰退PE，历史峰值利润不可外推",
+      "veto_or_exit": "若单品价格继续下探且新品未接棒，则不抄底",
+      "feature_vector": [
+        0.0,
+        0.75,
+        -0.3,
+        -0.5,
+        0.0,
+        0.1,
+        0.0,
+        0.2,
+        0.9
+      ]
     },
     {
       "id": "shuangxing_2024",
@@ -1141,7 +1426,22 @@
       "pricing_power": "commodity_cyclical",
       "expected_status": "insufficient_anchor",
       "expected_actionable_buy": false,
-      "source_ref": "语料 L5753-5763"
+      "source_ref": "语料 L5753-5763",
+      "anomaly_trigger": "利润转亏、重存货重应收，账面净资产难以按面值变现",
+      "evidence_hunted": "查归母净资产−存货（或扣应收存货）、受限资金与减值风险",
+      "assumption_rule": "盈利锚失效，只给扣除项后的资产参考底，不给盈利市值",
+      "veto_or_exit": "若扣减后资产底≤0，则只留危机底/0.01占位",
+      "feature_vector": [
+        1.0,
+        0.05,
+        -0.2,
+        -0.4,
+        0.0,
+        0.05,
+        0.0,
+        0.45,
+        -0.3
+      ]
     },
     {
       "id": "sse_2024_07",
@@ -1191,7 +1491,22 @@
       "pricing_power": "toll_spread_processor",
       "expected_status": "reference_only",
       "expected_actionable_buy": false,
-      "source_ref": "语料 L9280-9294"
+      "source_ref": "语料 L9280-9294",
+      "anomaly_trigger": "关注上证指数（2024年7月估算）的报表与市值反常张力（利润趋势、负债结构、毛利率与估值背离）",
+      "evidence_hunted": "核对造成上述反常的具体产品量价、成本、占收比与外部证据，而非照搬行业均值",
+      "assumption_rule": "宏观/指数情景推演（reference_only），非个股买点",
+      "veto_or_exit": "关键假设被证伪、现金流恶化或负债/质押风险触发时一票否决",
+      "feature_vector": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
     },
     {
       "id": "sse_2024_11",
@@ -1258,7 +1573,22 @@
       "pricing_power": "toll_spread_processor",
       "expected_status": "reference_only",
       "expected_actionable_buy": false,
-      "source_ref": "语料 L9273-9277"
+      "source_ref": "语料 L9273-9277",
+      "anomaly_trigger": "关注上证指数（2024年11月估算）的报表与市值反常张力（利润趋势、负债结构、毛利率与估值背离）",
+      "evidence_hunted": "核对造成上述反常的具体产品量价、成本、占收比与外部证据，而非照搬行业均值",
+      "assumption_rule": "宏观/指数情景推演（reference_only）",
+      "veto_or_exit": "关键假设被证伪、现金流恶化或负债/质押风险触发时一票否决",
+      "feature_vector": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
     },
     {
       "id": "changan_2024",
@@ -1332,7 +1662,22 @@
       "pricing_power": "oem_contract_mfg",
       "expected_status": "reference_only",
       "expected_actionable_buy": false,
-      "source_ref": "语料 L7548-7571, L2285-2286"
+      "source_ref": "语料 L7548-7571, L2285-2286",
+      "anomaly_trigger": "总销量增长但单车均价下降，燃油车利润补贴阿维塔/深蓝亏损",
+      "evidence_hunted": "查销量×均价、投资收益、亏损子公司权益拖累与少数股东",
+      "assumption_rule": "主业正常化利润×制造PE + 参股权益 − 亏损新业务拖累桥",
+      "veto_or_exit": "若新业务亏损扩大且主业均价继续降，则下调",
+      "feature_vector": [
+        0.0,
+        0.18,
+        -0.03,
+        0.1,
+        0.05,
+        0.12,
+        0.1,
+        0.5,
+        0.7
+      ]
     },
     {
       "id": "sensetime_2024",
@@ -1395,7 +1740,22 @@
       "pricing_power": "scarce_frontier",
       "expected_status": "insufficient_anchor",
       "expected_actionable_buy": false,
-      "source_ref": "语料 L8895-8900"
+      "source_ref": "语料 L8895-8900",
+      "anomaly_trigger": "持续亏损但账面仍有净现金/净资产，未来盈利前景不明朗",
+      "evidence_hunted": "查归母净资产−应收−存货、现金消耗速度与业务进展",
+      "assumption_rule": "放弃预测未来市值，仅用清算参考底（净资产扣应收存货）作为参考买入价",
+      "veto_or_exit": "若现金耗尽或净资产转负，则不再给资产底参考",
+      "feature_vector": [
+        1.0,
+        0.55,
+        0.0,
+        0.2,
+        0.0,
+        0.08,
+        0.0,
+        0.25,
+        -0.1
+      ]
     },
     {
       "id": "guosheng_2024",
@@ -1440,7 +1800,22 @@
       "pricing_power": "commodity_cyclical",
       "expected_status": "insufficient_anchor",
       "expected_actionable_buy": false,
-      "source_ref": "语料 L9318-9464"
+      "source_ref": "语料 L9318-9464",
+      "anomaly_trigger": "高调宣传GW级产能与百亿订单，但实际投产极小、订单多为框架",
+      "evidence_hunted": "查已投产产能 vs 规划产能、实单占比、净资产与质押",
+      "assumption_rule": "仅按已投产与可验证实单建模，未兑现规划全部剔除；信息不足标insufficient",
+      "veto_or_exit": "若规划持续不落地，则直接不参与",
+      "feature_vector": [
+        1.0,
+        0.08,
+        -0.1,
+        0.4,
+        0.0,
+        0.05,
+        0.0,
+        0.8,
+        -0.4
+      ]
     }
   ],
   "supplementary_cases": [
@@ -1478,6 +1853,21 @@
             "sotp_market_cap_yi": 560.0
           }
         }
+      ],
+      "anomaly_trigger": "关注济川药业的报表与市值反常张力（利润趋势、负债结构、毛利率与估值背离）",
+      "evidence_hunted": "核对造成上述反常的具体产品量价、成本、占收比与外部证据，而非照搬行业均值",
+      "assumption_rule": "16×10+20×20=560亿；长春利润减半→250亿",
+      "veto_or_exit": "关键假设被证伪、现金流恶化或负债/质押风险触发时一票否决",
+      "feature_vector": [
+        0.0,
+        0.8,
+        -0.1,
+        0.05,
+        0.0,
+        0.05,
+        0.0,
+        0.35,
+        1.0
       ]
     },
     {
@@ -1492,7 +1882,22 @@
         "抵销"
       ],
       "author_case": "1.8%毛利→0.5PB；抵销-1175.86亿",
-      "discrepancy_notes": []
+      "discrepancy_notes": [],
+      "anomaly_trigger": "关注中铝营销的报表与市值反常张力（利润趋势、负债结构、毛利率与估值背离）",
+      "evidence_hunted": "核对造成上述反常的具体产品量价、成本、占收比与外部证据，而非照搬行业均值",
+      "assumption_rule": "1.8%毛利→0.5PB；抵销-1175.86亿",
+      "veto_or_exit": "关键假设被证伪、现金流恶化或负债/质押风险触发时一票否决",
+      "feature_vector": [
+        0.0,
+        0.08,
+        -0.02,
+        0.05,
+        0.0,
+        0.15,
+        0.0,
+        0.4,
+        0.5
+      ]
     },
     {
       "id": "topway",
@@ -1507,7 +1912,22 @@
         "三档"
       ],
       "author_case": "三档300-480/400-700/180-240亿",
-      "discrepancy_notes": []
+      "discrepancy_notes": [],
+      "anomaly_trigger": "关注拓维信息的报表与市值反常张力（利润趋势、负债结构、毛利率与估值背离）",
+      "evidence_hunted": "核对造成上述反常的具体产品量价、成本、占收比与外部证据，而非照搬行业均值",
+      "assumption_rule": "三档300-480/400-700/180-240亿",
+      "veto_or_exit": "关键假设被证伪、现金流恶化或负债/质押风险触发时一票否决",
+      "feature_vector": [
+        0.0,
+        0.3,
+        -0.15,
+        -0.2,
+        0.1,
+        0.1,
+        0.0,
+        0.1,
+        0.5
+      ]
     },
     {
       "id": "bank_case",
@@ -1522,7 +1942,365 @@
         "拨备"
       ],
       "author_case": "PB×普通股权益；bear 0.3–0.5PB，极端0.1PB；资产质量+分红/国债辅助",
-      "discrepancy_notes": []
+      "discrepancy_notes": [],
+      "anomaly_trigger": "关注银行教学案例的报表与市值反常张力（利润趋势、负债结构、毛利率与估值背离）",
+      "evidence_hunted": "核对造成上述反常的具体产品量价、成本、占收比与外部证据，而非照搬行业均值",
+      "assumption_rule": "PB×普通股权益；bear 0.3–0.5PB，极端0.1PB；资产质量+分红/国债辅助",
+      "veto_or_exit": "关键假设被证伪、现金流恶化或负债/质押风险触发时一票否决",
+      "feature_vector": [
+        0.0,
+        0.4,
+        0.0,
+        0.05,
+        0.0,
+        0.0,
+        0.0,
+        0.85,
+        0.3
+      ]
+    },
+    {
+      "id": "xinyisheng_2025",
+      "name": "新易盛",
+      "code": "300502",
+      "year": 2025,
+      "target_type": "stock",
+      "topology": "T1",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "method_families": [
+        "GROWTH_VOLUME"
+      ],
+      "formula_keywords": [
+        "光模块",
+        "海外客户",
+        "单季环比",
+        "同行市值对标",
+        "高速率占比"
+      ],
+      "author_case": "光模块高毛利产品放量，利润接近同业龙头但市值明显更低；需直接与龙头做市值—利润—结构对表。",
+      "author_stated_result": "高毛利占比提升+海外收入高增支撑增长，但需用同业龙头市值与单季环比验证估值差。",
+      "status_rule": "高速率新产品占比与环比兑现为假设时给参考区间，不直接给可靠买点。",
+      "anomaly_trigger": "单季利润接近行业龙头但总市值显著偏低，且海外收入与高毛利占比快速上升。",
+      "evidence_hunted": "查高速率光模块占比、海外大客户收入、单季环比与同业龙头市值/PE/毛利率。",
+      "assumption_rule": "用高毛利产品收入占比×净利率与基础业务合计，乐观只认年内已交付订单；与同业龙头市值对标校验。",
+      "veto_or_exit": "若海外大客户砍单或高速率占比回落、单季环比转负则退出。",
+      "feature_vector": [
+        0.0,
+        0.3,
+        0.15,
+        0.8,
+        0.0,
+        0.15,
+        0.3,
+        0.4,
+        0.5
+      ],
+      "golden": [],
+      "discrepancy_notes": [],
+      "expected_playbooks": [],
+      "required_inputs": []
+    },
+    {
+      "id": "zoomlion_2025",
+      "name": "中联重科",
+      "code": "000157",
+      "year": 2025,
+      "target_type": "stock",
+      "topology": "T1",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "method_families": [
+        "BRIDGE"
+      ],
+      "formula_keywords": [
+        "境内下滑",
+        "海外高增",
+        "毛利率差",
+        "分部结构"
+      ],
+      "author_case": "合并业绩下滑掩盖海外高毛利收入爆发，必须拆分境内外分部看结构分化。",
+      "author_stated_result": "海外收入占比与毛利率明显高于境内，结构升级可对冲部分国内周期下行。",
+      "status_rule": "分部结构改善但国内仍拖累时给参考区间，需等国内企稳。",
+      "anomaly_trigger": "合并营收/利润下滑，但海外收入与毛利率逆势大增。",
+      "evidence_hunted": "查境内外分部收入占比、同比增速、毛利率差与主要产品出口订单。",
+      "assumption_rule": "境内外分开预测：海外按已实现增速与毛利率、国内按保守收入×周期利润率，再合并。",
+      "veto_or_exit": "若海外增速回落或国内继续恶化且应收/库存上升则退出。",
+      "feature_vector": [
+        0.0,
+        0.25,
+        -0.05,
+        -0.05,
+        0.0,
+        0.15,
+        0.5,
+        0.6,
+        0.6
+      ],
+      "golden": [],
+      "discrepancy_notes": [],
+      "expected_playbooks": [],
+      "required_inputs": []
+    },
+    {
+      "id": "byd_2025",
+      "name": "比亚迪",
+      "code": "002594",
+      "year": 2025,
+      "target_type": "stock",
+      "topology": "T1",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "method_families": [
+        "CYCLE_UNIT"
+      ],
+      "formula_keywords": [
+        "单车均价",
+        "降价",
+        "刚性成本",
+        "价格战",
+        "销量×单价"
+      ],
+      "author_case": "整车销量增长但连续降价：以价换量会压缩单车利润，需按刚性成本测算利润弹性。",
+      "author_stated_result": "降价潮下增收不增利，估值需用单车净利与刚性成本压力测试。",
+      "status_rule": "价格战周期内参数含假设，给参考区间。",
+      "anomaly_trigger": "销量增长但单车均价下降，净利润增速显著低于收入增速。",
+      "evidence_hunted": "查销量、单车均价、单位刚性成本与毛利率环比。",
+      "assumption_rule": "销量×（单车均价−单车刚性成本），单车均价下降5%/10%做利润蒸发压力测试。",
+      "veto_or_exit": "若单车利润连续两季下滑且库存上升则退出。",
+      "feature_vector": [
+        0.0,
+        0.18,
+        0.02,
+        0.1,
+        0.0,
+        0.1,
+        0.1,
+        0.65,
+        0.8
+      ],
+      "golden": [],
+      "discrepancy_notes": [],
+      "expected_playbooks": [],
+      "required_inputs": []
+    },
+    {
+      "id": "kedao_2025",
+      "name": "科达制造",
+      "code": "600499",
+      "year": 2025,
+      "target_type": "stock",
+      "topology": "BRIDGE",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "method_families": [
+        "SOTP"
+      ],
+      "formula_keywords": [
+        "参股",
+        "权益法",
+        "蓝科锂业",
+        "本部机械",
+        "投资收益拆桥"
+      ],
+      "author_case": "近半利润来自参股盐湖锂业权益，不能把含投资收益的合并利润直接乘主业PE。",
+      "author_stated_result": "本部建材机械按制造PE + 参股锂业按持股比例×权益利润独立估值再合并。",
+      "status_rule": "参股权益与锂价假设并存，给参考区间。",
+      "anomaly_trigger": "投资收益/联营收益占归母利润比例高（>25%），利润来源与主业结构不匹配。",
+      "evidence_hunted": "查参股公司名称、持股比例、核心产品产量/价格与权益法投资收益。",
+      "assumption_rule": "本部利润×主业PE + 联营经常性收益×保守8~10PE，一次性处置收益按0PE剔除。",
+      "veto_or_exit": "若参股公司盈利大幅下滑或持股被稀释则重估。",
+      "feature_vector": [
+        0.0,
+        0.28,
+        0.04,
+        0.1,
+        0.6,
+        0.2,
+        0.2,
+        0.5,
+        0.8
+      ],
+      "golden": [],
+      "discrepancy_notes": [],
+      "expected_playbooks": [],
+      "required_inputs": []
+    },
+    {
+      "id": "csc_ec_2025",
+      "name": "中国建筑",
+      "code": "601668",
+      "year": 2025,
+      "target_type": "stock",
+      "topology": "BRIDGE",
+      "pricing_power": "toll_spread_processor",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "method_families": [
+        "HIGH_DEBT_EV"
+      ],
+      "formula_keywords": [
+        "扣合同负债负债率",
+        "垫资",
+        "负自由现金流",
+        "应收账款",
+        "低PE陷阱"
+      ],
+      "author_case": "表面4倍PE，但扣合同负债真实负债率高、连续多年自由现金流为负、应收与借款同步增加，属于垫资失血型，低PE也不碰。",
+      "author_stated_result": "扣合同负债全口径清偿压力大且现金流长期为负，原则上不碰。",
+      "status_rule": "触发全口径负债与负FCF否决，强制reference_only不给买点。",
+      "anomaly_trigger": "低PE但经营现金流与净利润长期背离、应收账款与有息负债同步上升。",
+      "evidence_hunted": "查总负债−合同负债、真实负债率、近3年累计FCF与应收增速。",
+      "assumption_rule": "全口径负债清偿优先：扣合同负债负债率高+ROE<20%+3年累计FCF<0则一票否决。",
+      "veto_or_exit": "自由现金流转正且应收下降前不参与。",
+      "feature_vector": [
+        0.0,
+        0.1,
+        -0.03,
+        0.05,
+        0.0,
+        0.05,
+        0.0,
+        0.95,
+        -0.2
+      ],
+      "golden": [],
+      "discrepancy_notes": [],
+      "expected_playbooks": [],
+      "required_inputs": []
+    },
+    {
+      "id": "pv_4kill_2025",
+      "name": "光伏过剩四杀原型",
+      "code": "",
+      "year": 2025,
+      "target_type": "stock",
+      "topology": "T1",
+      "pricing_power": "commodity_cyclical",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "method_families": [
+        "CYCLE_PROFIT"
+      ],
+      "formula_keywords": [
+        "产能过剩",
+        "价格战",
+        "减值未出清",
+        "现金成本",
+        "产能利用率"
+      ],
+      "author_case": "光伏产能过剩期价格跌破现金成本、行业尚未计提足够资产减值，属于“前两杀”阶段，低PE是陷阱。",
+      "author_stated_result": "产能过剩叠加减值未出清，不抄底，等待出清与减值落地。",
+      "status_rule": "行业出清前只给参考区间或不足锚，不给可执行买点。",
+      "anomaly_trigger": "行业价格跌破二线现金成本、在建工程与固定资产高企但减值占比低。",
+      "evidence_hunted": "查各环节产能过剩幅度、现金成本曲线、在建工程与减值计提比例。",
+      "assumption_rule": "按现金成本与出清后正常利润率重算，未计提减值作为额外下行压力，不给0.9折扣。",
+      "veto_or_exit": "行业产能出清与减值充分计提前不参与。",
+      "feature_vector": [
+        1.0,
+        0.08,
+        -0.2,
+        -0.5,
+        0.0,
+        0.1,
+        0.1,
+        0.7,
+        -0.3
+      ],
+      "golden": [],
+      "discrepancy_notes": [],
+      "expected_playbooks": [],
+      "required_inputs": []
+    },
+    {
+      "id": "wantai_2025",
+      "name": "万泰生物",
+      "code": "603392",
+      "year": 2025,
+      "target_type": "stock",
+      "topology": "T5",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "method_families": [
+        "REVERSE_PE"
+      ],
+      "formula_keywords": [
+        "单品集采",
+        "竞争降价",
+        "垄断退化",
+        "峰值利润不可锚定",
+        "新品放量"
+      ],
+      "author_case": "单一爆品从垄断高毛利退化为普通竞争品，价格大幅下台阶，历史峰值利润不能作为估值锚。",
+      "author_stated_result": "用峰值利润算低PE是陷阱，需等新品接棒并给出可验证利润base。",
+      "status_rule": "核心单品价格与竞争格局未稳定前，只给参考区间。",
+      "anomaly_trigger": "毛利率连续下滑、核心产品终端价大幅下台阶、表观PE低但利润下修。",
+      "evidence_hunted": "查核心产品中标价/终端价、竞品数量、新品收入占比与研发管线。",
+      "assumption_rule": "只按降价后的可持续利润×成熟药企PE，历史峰值利润不可外推。",
+      "veto_or_exit": "若新品放量不能补上老品下滑则退出。",
+      "feature_vector": [
+        0.0,
+        0.75,
+        -0.3,
+        -0.5,
+        0.0,
+        0.1,
+        0.0,
+        0.3,
+        0.9
+      ],
+      "golden": [],
+      "discrepancy_notes": [],
+      "expected_playbooks": [],
+      "required_inputs": []
+    },
+    {
+      "id": "sanqi_2025",
+      "name": "三七互娱",
+      "code": "002555",
+      "year": 2025,
+      "target_type": "stock",
+      "topology": "T5",
+      "pricing_power": "differentiated_leader",
+      "expected_status": "reference_only",
+      "expected_actionable_buy": false,
+      "method_families": [
+        "REVERSE_PE"
+      ],
+      "formula_keywords": [
+        "买量",
+        "销售费用率",
+        "老产品生命周期",
+        "流水下滑",
+        "增收不增利"
+      ],
+      "author_case": "游戏老产品生命周期衰减，靠流量平台买量冲收入，销售费用率飙升侵蚀净利率，不能按稳态消费给高PE。",
+      "author_stated_result": "买量税与产品周期决定利润不可线性外推，估值需看自由现金流与新品流水。",
+      "status_rule": "老产品流水下行+买量费用高企阶段给参考区间。",
+      "anomaly_trigger": "营收增长但销售费用率大幅上升、净利率下降，老游戏流水环比衰减。",
+      "evidence_hunted": "查老产品流水/生命周期、销售费用率、新游流水与买量ROI。",
+      "assumption_rule": "收入按老品衰减+新品流水，销售费用率按刚性买量成本，净利率不得假设回升。",
+      "veto_or_exit": "若销售费用率不降且老品流水继续下滑则退出。",
+      "feature_vector": [
+        0.0,
+        0.8,
+        -0.1,
+        -0.1,
+        0.1,
+        0.1,
+        0.0,
+        0.35,
+        0.9
+      ],
+      "golden": [],
+      "discrepancy_notes": [],
+      "expected_playbooks": [],
+      "required_inputs": []
     }
   ]
 }

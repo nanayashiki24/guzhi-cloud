@@ -74,7 +74,7 @@ class BatchConfig:
 
 @dataclass
 class PipelineConfig:
-    mode: str = "driver_tree"          # driver_tree（通用解构+算术树主路径）/ legacy（原有 Playbook Recipe 路径）
+    mode: str = "driver_tree"          # driver_tree（V3 兼容对照）/ feature_first（V4 四步侦查式无硬编码主路径，验收后切默认）/ legacy（旧 Playbook Recipe）
     red_team_enabled: bool = False     # 默认关闭：不自动为前 15% 标的加跑红队 LLM
     announcements_enabled: bool = True # 近 180 天公告直连（未配置端点时自动降级）
 
@@ -182,8 +182,8 @@ def load_config(project_root: Optional[Path] = None) -> AppConfig:
         config.search_model = env_sm
 
     env_pm = os.environ.get("GUZHI_PIPELINE_MODE", "").strip()
-    if env_pm in ("driver_tree", "legacy"):
-        config.pipeline.mode = env_pm
+    if env_pm in ("driver_tree", "legacy", "feature_first", "v4"):
+        config.pipeline.mode = "feature_first" if env_pm == "v4" else env_pm
 
     return config
 
