@@ -500,6 +500,14 @@ def _local_extract_item(item: dict, source_texts: list[dict], company_name: str 
                 # 若期望 %（占比/集中度），只接受 % 单位候选，避免把万元金额当成百分比
                 if hint_u == "%" and "%" not in u:
                     continue
+                # 成本/售价语义防串台：元/公斤、元/吨同单位下，不能把“销售均价8.93元/公斤”当“完全成本”
+                _pre_ctx = seg[max(0, mm.start() - 16):mm.start()]
+                if any(w in target + " " + str(item.get("search_query") or "") for w in ("完全成本", "单位成本", "养殖成本", "成本多少", "成本水平", "每公斤成本", "吨成本")):
+                    if "成本" not in _pre_ctx or "均价" in _pre_ctx[-10:] and "成本" not in _pre_ctx[-6:]:
+                        continue
+                if any(w in target + " " + str(item.get("search_query") or "") for w in ("销售均价", "售价", "猪价", "吨价", "单价")) and "成本" not in target:
+                    if "成本" in _pre_ctx[-6:] and not any(pw in _pre_ctx for pw in ("均价", "售价", "价格", "猪价", "单价")):
+                        continue
                 for _kp, _klen in _kw_positions:
                     dist = abs(mm.start() - _kp)
                     after_kw = mm.start() >= _kp

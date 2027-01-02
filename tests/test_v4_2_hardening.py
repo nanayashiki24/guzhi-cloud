@@ -541,3 +541,32 @@ def test_v43_no_manual_check_phrase_in_production_code():
                 "valuation_expert/data_profile.py", "valuation_expert/assumption_auditor.py"):
         txt = (root / rel).read_text(encoding="utf-8")
         assert "需人工核对" not in txt and "疑似单位" not in txt
+
+def test_muyuan_price_not_misclassified_as_cost_and_t1_qid_formats():
+    from valuation_expert.model_synthesizer import _v41_pack_verified_volume_cost, _v41_model_uses_verified_t1
+    q1 = {"q_id": "q1", "quote_verified": True, "source_type": "exchange_filing", "numeric_value": 598.9, "unit": "万头",
+          "target_fact": "生猪出栏量", "fact_summary": "销量598.9万头", "verbatim_quote": "2026年11月份，公司销售商品猪598.9万头"}
+    q_price = {"q_id": "q3", "quote_verified": True, "source_type": "exchange_filing", "numeric_value": 8.93, "unit": "元/公斤",
+               "target_fact": "核实单位完全养殖成本", "fact_summary": "成本8.93元/公斤",
+               "verbatim_quote": "销量 598.9万头，销售均价 8.93元/公斤"}
+    vq, cq = _v41_pack_verified_volume_cost({"by_qid": {"q1": q1, "q3": q_price}})
+    assert vq == ["q1"] and cq == []
+
+    q_cost = {"q_id": "q2", "quote_verified": True, "source_type": "company_ir", "numeric_value": 12.3, "unit": "元/公斤",
+              "target_fact": "生猪完全成本", "fact_summary": "完全成本12.3元/公斤",
+              "verbatim_quote": "公司生猪养殖完全成本约为12.3元/公斤"}
+    vq2, cq2 = _v41_pack_verified_volume_cost({"by_qid": {"q1": q1, "q2": q_cost}})
+    assert vq2 == ["q1"] and cq2 == ["q2"]
+    model = {"business_units": [{"topology": "T1", "variables": [
+        {"id": "vol", "label": "生猪出栏销量", "var_role": "qty", "unit": "万头", "base": 6000, "q_id": "q1"},
+        {"id": "cost", "label": "单位完全成本", "var_role": "cost", "unit": "元/公斤", "base": 12.3, "anchor_basis": "q2"},
+    ]}]}
+    assert _v41_model_uses_verified_t1(model, {"by_qid": {"q1": q1, "q2": q_cost}}) is True
+
+
+def test_local_extract_cost_target_rejects_sales_price_sentence():
+    from valuation_expert.verified_evidence import _local_extract_item
+    srcs = [{"source_type": "exchange_filing", "date": "2026-12", "title": "11月生猪销售简报",
+             "text": "2026年11月份，公司销售商品猪598.9万头，商品猪销售均价8.93元/公斤。"}]
+    r = _local_extract_item({"q_id": "q3", "target_fact": "商品猪单位完全养殖成本", "expected_unit_hint": "元/公斤"}, srcs, "牧原股份")
+    assert r is None

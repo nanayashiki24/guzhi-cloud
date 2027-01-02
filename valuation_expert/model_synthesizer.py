@@ -439,14 +439,24 @@ def _v41_pack_entries(pack: dict) -> list[dict]:
     return [x for x in (pack.get("entries") or []) if isinstance(x, dict)]
 
 
+def _f_local(x):
+    try:
+        if x is None or isinstance(x, bool):
+            return None
+        f = float(x)
+        return f if (f == f and abs(f) != float("inf")) else None
+    except Exception:
+        return None
+
+
 def _v41_pack_verified_volume_cost(pack: dict) -> tuple[list[str], list[str]]:
     """识别可支撑强制 T1 物理单位经济模型的“真实物理销量 + 单位成本/完全成本”证据对。
 
     防误判纪律：
-    - 销量必须是本公司物理产销量/出栏/交付（排除全国/全省/全社会用电量、装机容量等非销量宏观数；
-      排除 unit 为 元/千瓦时、元/吨 等单价单位）；
-    - 单位成本必须是完全成本/单位成本/度电成本/养殖成本/单位燃料成本等，普通“营业成本总额/燃料成本总额”或“上网电价/售价”不算；
-    - 同一个 q_id 不得同时充当销量和成本两个独立物理锚。
+    - 销量必须是本公司物理产销量/出栏/交付（排除全国/全社会用电量与单价单位）；
+    - 单位成本必须是完全成本/单位成本/度电成本/养殖成本，且原句 verbatim_quote 里数字紧邻“成本”二字
+      （防止 target_fact 写成本、原句却是“销售均价 8.93元/公斤”的串台假成本）；
+    - 同一个 q_id 不得同时充当销量与成本。
     """
     vol_qids, cost_qids = [], []
     for e in _v41_pack_entries(pack):
@@ -462,42 +472,63 @@ def _v41_pack_verified_volume_cost(pack: dict) -> tuple[list[str], list[str]]:
         vq = str(e.get("verbatim_quote") or "")
         txt = f"{tf} {fs} {vq}"
         unit = str(e.get("unit") or "")
-        # 单价单位不是物理销量单位
         unit_is_price = ("/" in unit) or unit in ("元", "万元", "亿元", "%", "倍")
-        macro_only = any(w in vq for w in ("全国全社会", "全社会用电量", "全国全口径", "全社会用电", "装机容量")) and not any(
-            w in vq[:40] for w in ("本公司", "公司实现", "公司完成", "控股运营", "本集团"))
-        # 公司电量/销量指标：target_fact 明确写公司销量/发电量/上网电量/出栏/销量，且原句非宏观全国数据
+        macro_only = any(w in vq for w in ("全国全社会", "全社会用电量", "全国全口径", "全社会用电")) and not any(
+            w in vq[:40] for w in ("本公司", "公司实现", "公司完成", "本集团"))
         is_vol = (not unit_is_price) and (not macro_only) and (
-            any(w in tf for w in ("销量", "销售量", "产量", "生产量", "出栏", "出货量", "上网电量", "发电量", "销量"))
-            or any(u in unit for u in ("万头", "万吨", "万辆", "万台", "万片", "万套", "万条", "万千瓦时", "亿千瓦时", "千瓦时", "GWh", "MWh", "TEU"))
+            any(w in tf for w in ("销量", "销售量", "产量", "生产量", "出栏", "出货量", "上网电量", "发电量"))
+            or any(u in unit for u in ("万头", "万吨", "万辆", "万台", "万片", "万套", "万条", "万千瓦时", "亿千瓦时", "GWh", "MWh", "TEU"))
         )
         if is_vol:
             vol_qids.append(qid)
 
-        # 单位成本严格识别（排除电价/售价/总额成本）
         has_unit_cost_word = any(w in txt for w in (
             "完全成本", "单位成本", "单位利润", "度电成本", "度电完全成本", "度电净利", "养殖成本",
-            "每公斤成本", "单头成本", "吨成本", "单位燃料成本", "单位营业成本", "度电毛利"))
+            "每公斤成本", "单头成本", "吨成本", "单位燃料成本", "单位营业成本"))
         has_price_word_only = any(w in txt for w in ("电价", "上网电价", "销售均价", "售价", "单价", "煤价", "收购价")) and not has_unit_cost_word
-        is_cost = has_unit_cost_word and not has_price_word_only
+        _vq_has_cost_near_num = bool(re.search(r"成本[^。；\n]{0,12}\d+(?:\.\d+)?\s*(?:元|万)", vq)) or bool(
+            re.search(r"\d+(?:\.\d+)?\s*(?:元/公斤|元/吨|元/kg|元/头)[^。；]{0,10}成本", vq))
+        is_cost = has_unit_cost_word and not has_price_word_only and _vq_has_cost_near_num
         if is_cost:
             cost_qids.append(qid)
 
-    # 去重保序，且互斥（同一 q_id 不能同时充当销量与成本）
     vol_qids = list(dict.fromkeys(vol_qids))
     cost_qids = [q for q in dict.fromkeys(cost_qids) if q not in vol_qids]
     return vol_qids, cost_qids
 
 
 def _v41_var_verified_in_pack(v: dict, pack: dict) -> bool:
+    """变量是否引用了证据包中已原句核验的条目（兼容 verified_evidence:q1、q1、q_id 字段等写法）。"""
     ev_by = pack.get("by_qid") if isinstance(pack, dict) and isinstance(pack.get("by_qid"), dict) else {}
-    ab = str(v.get("anchor_basis") or "")
+    ab = str(v.get("anchor_basis") or "").strip()
+    qid_cands: list[str] = []
     if ab.startswith("verified_evidence:"):
-        qid = ab.split(":", 1)[1].strip()
+        part = ab.split(":", 1)[1].strip()
+        m_q = re.search(r"(q\d+)", part, flags=re.I)
+        qid_cands.append(m_q.group(1) if m_q else part)
+    if v.get("q_id"):
+        qid_cands.append(str(v.get("q_id")).strip())
+    for m in re.finditer(r"\bq(\d+)\b", ab, flags=re.I):
+        if ab and ("evidence" in ab.lower() or len(ab.strip()) <= 14):
+            qid_cands.append("q" + m.group(1))
+    for qid in dict.fromkeys(q for q in qid_cands if q):
         ev = ev_by.get(qid)
         if isinstance(ev, dict) and ev.get("quote_verified") is True and ev.get("source_type") not in ("unverified_text", "not_found"):
             return ev.get("numeric_value") is not None or bool(ev.get("fact_summary"))
-    return bool(v.get("quote_verified") is True)
+    if v.get("quote_verified") is True:
+        return True
+    vq_txt = str(v.get("source_quote") or "")
+    v_base = _f_local(v.get("base"))
+    if vq_txt and v_base is not None:
+        for ev in ev_by.values():
+            if not isinstance(ev, dict) or ev.get("quote_verified") is not True:
+                continue
+            ev_q = str(ev.get("verbatim_quote") or "")
+            ev_v = _f_local(ev.get("numeric_value"))
+            if (ev_v is not None and abs(ev_v - v_base) <= max(1e-4, abs(ev_v) * 0.01)
+                    and len(vq_txt[:25].strip()) >= 6 and vq_txt[:25].strip() in ev_q):
+                return True
+    return False
 
 
 def _v41_model_uses_verified_t1(model: dict, pack: dict) -> bool:
@@ -510,9 +541,14 @@ def _v41_model_uses_verified_t1(model: dict, pack: dict) -> bool:
                 continue
             role = str(v.get("var_role") or "").lower()
             lbl = str(v.get("label") or "") + str(v.get("id") or "")
-            if qv is None and (role in ("qty", "volume", "capacity") or any(w in lbl for w in ("销量", "出栏", "产量", "产能", "出货"))):
+            unit = str(v.get("unit") or "")
+            if qv is None and (role in ("qty", "volume", "capacity")
+                               or any(w in lbl for w in ("销量", "出栏", "产量", "产能", "出货", "交付量"))
+                               or any(k in unit for k in ("万头", "万吨", "万只", "万辆", "万台"))):
                 qv = v
-            if cv is None and (role in ("cost", "unit_cost", "full_cost") or any(w in lbl for w in ("完全成本", "单位成本", "单位利润"))):
+            if cv is None and (role in ("cost", "unit_cost", "full_cost")
+                               or any(w in lbl for w in ("完全成本", "单位成本", "单位利润", "养殖成本", "吨成本", "度电成本"))
+                               or ("成本" in lbl and "元/" in unit)):
                 cv = v
         if qv is not None and cv is not None and _v41_var_verified_in_pack(qv, pack) and _v41_var_verified_in_pack(cv, pack):
             return True
