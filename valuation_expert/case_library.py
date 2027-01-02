@@ -45,6 +45,13 @@ class AuthorCase:
     expected_safety_discount: Optional[float] = None
     source_ref: str = ""
     target_type: str = "stock"
+    # V4 逆向假设思维链（教“怎么找锚/怎么去水分/何时否决”，不是死模板）
+    anomaly_trigger: str = ""
+    evidence_hunted: str = ""
+    assumption_rule: str = ""
+    veto_or_exit: str = ""
+    feature_vector: tuple = ()
+    feature_tags: tuple = ()
 
 
 def _load_doc() -> dict:
@@ -82,6 +89,12 @@ def _to_case(raw: dict) -> AuthorCase:
         expected_safety_discount=raw.get("expected_safety_discount"),
         source_ref=str(raw.get("source_ref") or ""),
         target_type=str(raw.get("target_type") or "stock"),
+        anomaly_trigger=str(raw.get("anomaly_trigger") or ""),
+        evidence_hunted=str(raw.get("evidence_hunted") or ""),
+        assumption_rule=str(raw.get("assumption_rule") or ""),
+        veto_or_exit=str(raw.get("veto_or_exit") or ""),
+        feature_vector=tuple(float(x) for x in (raw.get("feature_vector") or []) if isinstance(x, (int, float))) if isinstance(raw.get("feature_vector"), list) else (),
+        feature_tags=tuple(str(x) for x in (raw.get("feature_tags") or [])),
     )
 
 

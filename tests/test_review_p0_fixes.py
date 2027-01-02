@@ -302,6 +302,7 @@ def test_dropped_secondary_unit_degrades_to_t5(monkeypatch, tmp_path):
 
     engine = type("_Engine", (), {})()
     engine.config = type("_Cfg", (), {
+        "pipeline": type("_P", (), {"mode": "driver_tree"})(),
         "llm": type("_L", (), {"reasoning_effort": "medium", "max_tokens": 4096, "timeout": 120, "model": "fake", "base_url": "http://127.0.0.1"})(),
         "search_supplement": False,
         "defer_scan_index": True,

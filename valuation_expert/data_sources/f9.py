@@ -213,11 +213,12 @@ def fetch_segment_detail(code: str, years_back: int = 4, max_items: int = 15) ->
     code = str(code or "").strip()
     # 确保原 fetch_segments 触发过缓存（如未触发则直接拉一次并缓存）
     _ = fetch_segments(code, years_back=5)
-    rows = None
-    for k, v in _SEG_ROWS_CACHE.items():
-        if k.startswith(f"{code}:"):
-            rows = v
-            break
+    rows = _SEG_ROWS_CACHE.get(f"{code}:5")
+    if not rows:
+        for k, v in _SEG_ROWS_CACHE.items():
+            if k.startswith(f"{code}:"):
+                rows = v
+                break
     if not rows:
         return {"segment_history": [], "region_segments": []}
 
@@ -324,9 +325,10 @@ def fetch_segment_detail(code: str, years_back: int = 4, max_items: int = 15) ->
         if lst:
             hist.append({"period": _fmt_period(p), "kind": SEG_KIND.get(chosen_kind or 2, "产品"), "items": lst})
 
-    # 地区维度 kind==3（独立保留，不被主维度覆盖）
+    # 地区维度 kind==3（V4：近 3 年年报+最新期 + 同比/毛利率变动 + 境内/境外聚合）
     region_ps = [p for p in periods if _parse_period_rows([r for r in rows if str(r.get("N001") or "").strip() == p]).get(3)]
-    reg_out: list[dict] = []
+    region_annual = [p for p in region_ps if p.endswith("1231") or p.endswith("12-31")][:3]
+    region_target_ps = list(dict.fromkeys(([region_ps[0]] if region_ps else []) + region_annual))
     reg_by_p = {}
     for p in region_ps:
         prs = _parse_period_rows([r for r in rows if str(r.get("N001") or "").strip() == p]).get(3) or []
@@ -337,26 +339,83 @@ def fetch_segment_detail(code: str, years_back: int = 4, max_items: int = 15) ->
             rev = _num(r.get("N003"))
             if not name or rev is None:
                 continue
+            gm = _num(r.get("N009"))
+            gp = _yi(r.get("N007"))
+            if gp is None and gm is not None:
+                gp = round(rev / 1e8 * gm / 100.0, 4)
             lst.append({"item": name, "revenue": round(rev / 1e8, 4),
                         "revenue_pct": round(rev / rev_tot * 100.0, 2) if rev_tot else None,
-                        "gross_margin": _num(r.get("N009"))})
+                        "gross_margin": gm, "gross_profit": gp})
+
         reg_by_p[p] = lst
-    if region_ps:
-        p0 = region_ps[0]
-        for it in (reg_by_p.get(p0) or [])[:8]:
+
+    def _reg_base(p, item_name):
+        s_p = _fmt_period(p)
+        for pp, items in reg_by_p.items():
+            ps = _fmt_period(pp)
+            if ps[:4] == str(int(s_p[:4]) - 1) and ps[4:7] == s_p[4:7]:
+                for x in items:
+                    if x["item"] == item_name:
+                        return x
+        return None
+
+    reg_out: list[dict] = []
+    region_history: list[dict] = []
+    for p in region_target_ps:
+        items_out = []
+        for it in (reg_by_p.get(p) or [])[:12]:
             it2 = dict(it)
-            it2["period"] = _fmt_period(p0)
-            # 同比找上年同期
-            s = _fmt_period(p0)
-            base_it = None
-            for pp, items in reg_by_p.items():
-                ps = _fmt_period(pp)
-                if ps[:4] == str(int(s[:4]) - 1) and ps[4:7] == s[4:7]:
-                    for x in items:
-                        if x["item"] == it["item"]:
-                            base_it = x
+            it2["period"] = _fmt_period(p)
+            base_it = _reg_base(p, it["item"])
             it2["revenue_yoy"] = (round((it["revenue"] / base_it["revenue"] - 1.0) * 100.0, 2)
-                                  if base_it and base_it.get("revenue") and it.get("revenue") is not None
-                                  else None)
-            reg_out.append(it2)
-    return {"segment_history": hist, "region_segments": reg_out}
+                                  if base_it and base_it.get("revenue") and it.get("revenue") is not None else None)
+            it2["gm_yoy_pp"] = (round(it["gross_margin"] - base_it["gross_margin"], 2)
+                                if base_it and it.get("gross_margin") is not None and base_it.get("gross_margin") is not None else None)
+            items_out.append(it2)
+        if items_out:
+            region_history.append({"period": _fmt_period(p), "items": items_out})
+            if p == (region_ps[0] if region_ps else None):
+                reg_out = items_out[:8]
+
+    def _split_dom_oversea(items):
+        dom_kw = ("境内", "国内", "内销", "大陆", "中国", "华东", "华南", "华北", "华中", "西南", "西北", "东北")
+        ovs_kw = ("境外", "海外", "国外", "外销", "国际", "出口", "亚洲", "欧洲", "美洲", "非洲", "大洋洲", "东南亚", "欧美")
+        dom = [x for x in items if any(k in x["item"] for k in dom_kw) and not any(k in x["item"] for k in ovs_kw)]
+        ovs = [x for x in items if any(k in x["item"] for k in ovs_kw)]
+        def _agg(arr):
+            revs = [x.get("revenue") for x in arr if isinstance(x.get("revenue"), (int, float))]
+            if not revs:
+                return None
+            tot = sum(revs)
+            gps = [x.get("gross_profit") for x in arr if isinstance(x.get("gross_profit"), (int, float))]
+            gm = (sum(gps) / tot * 100.0) if gps and tot else None
+            yoy_v = [x.get("revenue_yoy") for x in arr if isinstance(x.get("revenue_yoy"), (int, float))]
+            w = [x.get("revenue") for x in arr if isinstance(x.get("revenue"), (int, float)) and isinstance(x.get("revenue_yoy"), (int, float))]
+            yoy = None
+            if w:
+                yv = [x.get("revenue_yoy") for x in arr if isinstance(x.get("revenue"), (int, float)) and isinstance(x.get("revenue_yoy"), (int, float))]
+                yoy = round(sum(a * b for a, b in zip(w, yv)) / sum(w), 2) if sum(w) else None
+            return {"revenue": round(tot, 4), "gross_margin": round(gm, 2) if gm is not None else None, "revenue_yoy": yoy}
+        return dom, ovs, _agg(dom), _agg(ovs)
+
+    latest_reg_items = reg_by_p.get(region_ps[0]) if region_ps else []
+    # 用最新期带 yoy/gm 的 items 更完整
+    latest_items_full = []
+    if region_history:
+        latest_items_full = region_history[0].get("items") or []
+    dom, ovs, dom_agg, ovs_agg = _split_dom_oversea(latest_items_full or latest_reg_items or [])
+    region_split = None
+    if (dom_agg or ovs_agg) and latest_items_full:
+        tot_rev = sum((x.get("revenue") or 0) for x in latest_items_full) or 0
+        region_split = {
+            "period": region_history[0]["period"] if region_history else _fmt_period(region_ps[0]),
+            "domestic": dom_agg, "overseas": ovs_agg,
+            "domestic_pct": round((dom_agg or {}).get("revenue", 0) / tot_rev * 100.0, 2) if tot_rev and dom_agg else None,
+            "overseas_pct": round((ovs_agg or {}).get("revenue", 0) / tot_rev * 100.0, 2) if tot_rev and ovs_agg else None,
+            "gm_gap_pp": (round((ovs_agg or {}).get("gross_margin") - (dom_agg or {}).get("gross_margin"), 2)
+                          if (dom_agg and ovs_agg and dom_agg.get("gross_margin") is not None and ovs_agg.get("gross_margin") is not None) else None),
+            "overseas_yoy_minus_domestic_yoy": (round((ovs_agg or {}).get("revenue_yoy") - (dom_agg or {}).get("revenue_yoy"), 2)
+                                                if (dom_agg and ovs_agg and dom_agg.get("revenue_yoy") is not None and ovs_agg.get("revenue_yoy") is not None) else None),
+        }
+    return {"segment_history": hist, "region_segments": reg_out,
+            "region_history": region_history, "region_split": region_split}

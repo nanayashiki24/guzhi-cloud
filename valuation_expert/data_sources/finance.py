@@ -448,12 +448,14 @@ def fetch_finance(code: str, market: str, num_periods: int = 10,
         ttm["eps"] = latest.get("eps")  # 年报口径正确；季报随后用 TTM 净利/股本重算
         ttm["net_profit"] = latest.get("net_profit")
         ttm["revenue"] = latest.get("revenue")
+        ttm["deduct_profit"] = latest.get("deduct_profit")
         y, md = lp[:4], lp[5:]
         prev_year_annual = f"{int(y)-1}-12-31"
         prev_same = f"{int(y)-1}{lp[4:]}"
         if md == "12-31":
             ttm["net_profit"] = latest.get("net_profit")
             ttm["revenue"] = latest.get("revenue")
+            ttm["deduct_profit"] = latest.get("deduct_profit")
             ttm["ocf"] = cashflow[0].get("ocf")
         else:
             a = by_period.get(prev_year_annual) or all_cum.get(prev_year_annual)
@@ -462,6 +464,9 @@ def fetch_finance(code: str, market: str, num_periods: int = 10,
                 ttm["net_profit"] = round(latest["net_profit"] + a["net_profit"] - b["net_profit"], 4)
             if a and b and None not in (latest.get("revenue"), a.get("revenue"), b.get("revenue")):
                 ttm["revenue"] = round(latest["revenue"] + a["revenue"] - b["revenue"], 4)
+            # V4.2：补四季度滚动税后归母扣非净利（KCFJCXSYJLR），供利润纯度严格恒等式勾稽
+            if a and b and None not in (latest.get("deduct_profit"), a.get("deduct_profit"), b.get("deduct_profit")):
+                ttm["deduct_profit"] = round(latest["deduct_profit"] + a["deduct_profit"] - b["deduct_profit"], 4)
             # OCF TTM
             cf_by_p = {c["period"]: c for c in cashflow}
             ca = cf_by_p.get(prev_year_annual)
@@ -482,45 +487,70 @@ def fetch_finance(code: str, market: str, num_periods: int = 10,
             "annual": annual, "quarterly": quarterly, "profit_extra": profit_extra}
 
 
+_INCOME_EXTRA_OLD_COLS = "SECUCODE,REPORT_DATE,INVEST_INCOME,INVEST_JOINT_INCOME,MINORITY_INTEREST"
+_INCOME_EXTRA_V4_COLS = (
+    "SECUCODE,REPORT_DATE,INVEST_INCOME,INVEST_JOINT_INCOME,MINORITY_INTEREST,"
+    "OPERATE_PROFIT,SALE_EXPENSE,MANAGE_EXPENSE,RESEARCH_EXPENSE,FINANCE_EXPENSE,"
+    "ASSET_IMPAIRMENT_LOSS,CREDIT_IMPAIRMENT_LOSS,FAIRVALUE_CHANGE_INCOME,"
+    "ASSET_DISPOSAL_INCOME,OTHER_INCOME"
+)
+
+
 def fetch_income_extra(code: str, market: str, num_periods: int = 8, session=None) -> list[dict]:
-    """利润表补充：投资收益(对联营合营)与少数股东损益（亿元，累计口径）。"""
+    """利润表补充（V4 Stage0 同表零新增 HTTP 扩列）：
+    - 原有：投资收益(对联营合营)与少数股东损益（亿元，累计口径）
+    - V4 新增：营业利润、销售/管理/研发/财务四费、资产减值/信用减值、公允价值变动、资产处置收益、其他收益。
+    """
     s = session or make_session()
-    reports = (
-        ("RPT_F10_FINANCE_GINCOME", "SECUCODE,REPORT_DATE,INVEST_INCOME,INVEST_JOINT_INCOME,MINORITY_INTEREST"),
-        ("RPT_F10_FINANCE_GINCOMEQC", "SECUCODE,REPORT_DATE,INVEST_INCOME,INVEST_JOINT_INCOME,MINORITY_INTEREST"),
-    )
-    for rep_name, cols in reports:
-        try:
-            d = get_json(s, require("finance_api_url"), params={
-                "reportName": rep_name, "columns": cols,
-                "filter": f'(SECUCODE="{secucode(code, market)}")',
-                "pageSize": max(num_periods * 4, 40), "pageNumber": 1,
-                "sortColumns": "REPORT_DATE", "sortTypes": "-1",
-            })
-            rows = ((d or {}).get("result") or {}).get("data") or []
-        except Exception as e:  # noqa: BLE001
-            logger.debug(f"{rep_name} 请求异常 {code}: {type(e).__name__}")
-            rows = []
-        out: list[dict] = []
-        seen = set()
-        for r in rows:
-            p = str(r.get("REPORT_DATE") or "")[:10]
-            if not p or p in seen:
+    reports = (("RPT_F10_FINANCE_GINCOME",), ("RPT_F10_FINANCE_GINCOMEQC",))
+    for (rep_name,) in reports:
+        cols_variants = (_INCOME_EXTRA_V4_COLS, _INCOME_EXTRA_OLD_COLS)
+        for cols in cols_variants:
+            try:
+                d = get_json(s, require("finance_api_url"), params={
+                    "reportName": rep_name, "columns": cols,
+                    "filter": f'(SECUCODE="{secucode(code, market)}")',
+                    "pageSize": max(num_periods * 4, 40), "pageNumber": 1,
+                    "sortColumns": "REPORT_DATE", "sortTypes": "-1",
+                })
+                rows = ((d or {}).get("result") or {}).get("data") or []
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"{rep_name} 请求异常 {code}: {type(e).__name__}")
+                rows = []
+            if not rows:
                 continue
-            seen.add(p)
-            inv = safe_float(r.get("INVEST_INCOME"))
-            jinv = safe_float(r.get("INVEST_JOINT_INCOME"))
-            mi = safe_float(r.get("MINORITY_INTEREST"))
-            out.append({
-                "period": p,
-                "invest_income": round(inv / 1e8, 4) if inv is not None else None,
-                "invest_joint_income": round(jinv / 1e8, 4) if jinv is not None else None,
-                "minority_profit": round(mi / 1e8, 4) if mi is not None else None,
-            })
-            if len(out) >= num_periods:
-                break
-        if out:
-            return out
+            out: list[dict] = []
+            seen = set()
+            for r in rows:
+                p = str(r.get("REPORT_DATE") or "")[:10]
+                if not p or p in seen:
+                    continue
+                seen.add(p)
+
+                def _cv(k: str):
+                    v = safe_float(r.get(k))
+                    return round(v / 1e8, 4) if v is not None else None
+
+                out.append({
+                    "period": p,
+                    "invest_income": _cv("INVEST_INCOME"),
+                    "invest_joint_income": _cv("INVEST_JOINT_INCOME"),
+                    "minority_profit": _cv("MINORITY_INTEREST"),
+                    "operate_profit": _cv("OPERATE_PROFIT"),
+                    "sale_expense": _cv("SALE_EXPENSE"),
+                    "manage_expense": _cv("MANAGE_EXPENSE"),
+                    "research_expense": _cv("RESEARCH_EXPENSE"),
+                    "finance_expense": _cv("FINANCE_EXPENSE"),
+                    "asset_impairment_loss": _cv("ASSET_IMPAIRMENT_LOSS"),
+                    "credit_impairment_loss": _cv("CREDIT_IMPAIRMENT_LOSS"),
+                    "fairvalue_change_income": _cv("FAIRVALUE_CHANGE_INCOME"),
+                    "asset_disposal_income": _cv("ASSET_DISPOSAL_INCOME"),
+                    "other_income": _cv("OTHER_INCOME"),
+                })
+                if len(out) >= num_periods:
+                    break
+            if out:
+                return out
     return []
 
 

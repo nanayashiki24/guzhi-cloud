@@ -74,7 +74,7 @@ def coarse_group_of(unit: str) -> str:
     if any(u == k or u.startswith(k) for k in ("亿元", "万元", "元")) and "/" not in u:
         return "money"
     # 含“万”或“亿”+物理量 或 纯物理量 → volume（但排除纯“万/亿”无物理后缀）
-    if any(ch in u for ch in ("吨", "公斤", "kg", "头", "辆", "台", "套", "TEU", "箱", "P", "GW", "Wh", "颗", "件", "只", "条", "瓶",
+    if any(ch in u for ch in ("吨", "公斤", "kg", "头", "辆", "台", "套", "TEU", "箱", "P", "GW", "Wh", "千瓦时", "度电", "颗", "件", "只", "条", "瓶",
                                "间夜", "人", "户", "桶", "吨公里", "万千米", "公里", "平方米", "平米", "亩")):
         return "volume"
     if u.endswith("万") or u.endswith("亿"):
@@ -99,7 +99,7 @@ _DYN_UNIT_RE = re.compile(
     r"([-+]?\d[\d,]*(?:\.\d+)?)\s*(?:(?:~|～|—|至到|-)\s*([-+]?\d[\d,]*(?:\.\d+)?))?\s*"
     r"(万元/P/年|万元/P|元/P/年|元/P|元/公斤|元/kg|元/头|元/吨|元/Wh|元/kWh|元/辆|万元/辆|万元/头|元/台|万元/台|"
     r"元/套|万元/套|元/箱|元/TEU|元/间夜|元/店|万元/店|元/平方米|"
-    r"万平方米|万TEU|万辆|万台|万套|万吨|万头|万P|千P|万间|万店|万颗|万条|万箱|亿件|亿只|亿颗|"
+    r"万亿千瓦时|亿千瓦时|万千瓦时|万千瓦|亿千瓦|千千瓦时|千瓦时|千瓦|万平方米|万TEU|万辆|万台|万套|万吨|万头|万P|千P|万间|万店|万颗|万条|万箱|亿件|亿只|亿颗|"
     r"GWh|MWh|GW|亿元|万元|亿|万|P|辆|台|套|箱|吨|倍|元|%|间夜|间|店|家|颗|个)"
 )
 
@@ -209,21 +209,30 @@ def _quote_has_number(quote: str, value: Any, value_high: Any = None) -> bool:
             fv = float(v)
         except Exception:  # noqa: BLE001
             return False
-        # 在引文中找所有数字 token（带或不带千分位），与 fv 比较
+        # 在引文中找所有数字 token（带或不带千分位），与 fv 比较；
+        # 兼容原文以“元”列示而模型换算为“亿元/万元”的万亿/千分位容差。
         for m in re.finditer(r"[-+]?\d[\d,]*(?:\.\d+)?", q):
             tok = m.group(0)
             fv2 = _num(tok)
             if fv2 is None:
                 continue
+            end = q[m.end():m.end() + 1]
+            # 防止把日期 2026 或周边编号当值
+            if 1990 <= fv2 <= 2035 and float(fv2).is_integer() and "," not in tok and "." not in tok and end in ("年", "月", "日"):
+                continue
             if abs(fv2 - fv) <= max(1e-6, abs(fv) * 1e-4):
-                # 防止把日期 2026 或周边编号当值：token 长度≥3 且非紧邻“年/月/日”
-                end = q[m.end():m.end() + 1]
                 if end in ("年", "月", "日") and abs(fv) >= 100:
                     continue
                 return True
-        # 宽松兜底：字符串直接出现（如 .5 或百分数去小数写法）
+            # 原文大额“元”数字 → 模型按“亿元”列示（或反之）的量级容差
+            if abs(fv2) >= 10000:
+                tol = max(0.01, abs(fv) * 1e-4)
+                for scale in (1e-4, 1e-8):
+                    if abs(fv2 * scale - fv) <= tol:
+                        return True
+        # 兜底：仅接受独立数字 token（防止 "20" 命中 "2026" 这类子串误判）
         s_plain = f"{fv:g}"
-        return s_plain in q
+        return re.search(r"(?<![\d.])" + re.escape(s_plain) + r"(?!\d)", q) is not None
 
     if not _one(value):
         return False
@@ -842,3 +851,13 @@ def collect_dynamic_evidence(config, raw_data: dict, blueprint: dict, llm=None,
             pass
     meta["elapsed_s"] = round(time.time() - t_start, 1)
     return evidence_map, meta
+
+
+def collect_verified_evidence(config, raw_data: dict, plan: dict, llm=None,
+                              search_enabled: bool = True,
+                              dossier_ctx: str = "",
+                              forensics: Optional[dict] = None) -> tuple[dict, dict]:
+    """V4 Stage 2：按 InvestigationPlan 做多源取证 + 原句硬核验（实现位于 verified_evidence.py）。"""
+    from .verified_evidence import collect_verified_evidence as _impl
+    return _impl(config, raw_data, plan, llm=llm, search_enabled=search_enabled,
+                 dossier_ctx=dossier_ctx, forensics=forensics)

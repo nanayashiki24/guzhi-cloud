@@ -129,39 +129,13 @@ def _has_event_hint(raw_data: dict) -> bool:
 
 
 def _dividend_yield(raw_data: dict, price: float | None) -> float | None:
-    """估算近 12 个月股息率：优先 quote.dividend_yield，其次按分红除息日汇总。"""
-    q = _dict(raw_data.get("quote"))
-    y = _safe(q.get("dividend_yield"))
-    if y is not None:
-        return y
-    if not price or price <= 0:
+    """V4.2：复用统一清洗逻辑，消灭陈旧分红/停分红造成的幽灵高股息率。"""
+    try:
+        from .data_profile import compute_clean_dividend
+        dq = compute_clean_dividend(raw_data, price=price)
+        return _safe(dq.get("dividend_yield"))
+    except Exception:  # noqa: BLE001
         return None
-    divs = _list(raw_data.get("dividend"))
-    if not divs:
-        return None
-    today = date.today()
-    cutoff = today - timedelta(days=370)
-    total_cash = 0.0
-    used_any = False
-    for d in divs:
-        if not isinstance(d, dict):
-            continue
-        cash = _safe(d.get("cash_div_per_10"))
-        if not cash or cash <= 0:
-            continue
-        ex = str(d.get("ex_date") or "")[:10]
-        ok = False
-        if ex:
-            try:
-                ok = date.fromisoformat(ex) >= cutoff
-            except ValueError:
-                ok = False
-        if ok:
-            total_cash += cash / 10.0
-            used_any = True
-    if not used_any:
-        return None
-    return total_cash / price * 100.0
 
 
 def _annual_incomes(income: list[dict]) -> list[dict]:

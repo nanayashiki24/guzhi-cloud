@@ -64,7 +64,13 @@ def _norm_source_type(raw: str) -> str:
 
 
 def _fmt_t(x: float) -> str:
-    return str(int(x)) if float(x).is_integer() else f"{x:.1f}"
+    x = float(x)
+    if abs(x - round(x)) < 1e-9:
+        return str(int(round(x)))
+    ax = abs(x)
+    if ax >= 1.0:
+        return f"{x:.2f}".rstrip("0").rstrip(".")
+    return f"{x:.4g}"
 
 
 def _pe_tiers_audit(pe_in: dict, abs_min: float, abs_max: float, notes, label: str, origin: str) -> dict:
@@ -733,3 +739,1179 @@ def _min_status(a: str, b: str) -> str:
 def _eq_price_global_ready(raw_data, ann_revs_all, u, pr_v) -> bool:
     """判断历史营收序列是否足以支撑统一外部均衡价锚（只要拿得到历史营收中位数，周期品就统一走外部均衡价，保证跨公司成本无关）。"""
     return bool(ann_revs_all)
+
+
+# ===========================================================================
+# V4：定制模型六条跨行业普适守恒律（0 行业关键词 / 0 股票代码特判）
+# ===========================================================================
+
+def _v4_fin_metric(forensics: dict, raw_data: dict) -> dict:
+    """提取六律所需的客观财务序列指标（全部来自底座/forensics，无行业判断）。"""
+    fx = forensics or {}
+    raw = raw_data or {}
+    fin = raw.get("finance") if isinstance(raw.get("finance"), dict) else {}
+    annual = [a for a in (fin.get("annual") or []) if isinstance(a, dict)]
+    inc = [x for x in (fin.get("income") or []) if isinstance(x, dict)]
+    ttm = fin.get("ttm") if isinstance(fin.get("ttm"), dict) else {}
+    eq = _f(fx.get("parentEquity"))
+    ord_eq = _f(fx.get("ordinaryParentEquity"))
+    np_ttm = _f(fx.get("ttmNetProfit"))
+    if np_ttm is None:
+        np_ttm = _f(ttm.get("net_profit"))
+    roe = (np_ttm / eq * 100.0) if (np_ttm is not None and eq and eq > 0) else None
+    # 营收与利润同比 / 3 年营收 CAGR
+    rev_yoy = None
+    np_yoy = None
+    if len(annual) >= 2:
+        r0, r1 = _f(annual[0].get("revenue")), _f(annual[1].get("revenue"))
+        if r0 is not None and r1 and r1 > 0:
+            rev_yoy = (r0 / r1 - 1.0) * 100.0
+        n0, n1 = _f(annual[0].get("net_profit")), _f(annual[1].get("net_profit"))
+        if n0 is not None and n1 and n1 > 0:
+            np_yoy = (n0 / n1 - 1.0) * 100.0
+    if rev_yoy is None:
+        rev_yoy = _f(fx.get("latestQuarterRevenueYoy"))
+    if rev_yoy is None and inc:
+        rev_yoy = _f(inc[0].get("revenue_yoy"))
+    deduct_yoy = _f(fx.get("latestQuarterDeductYoy"))
+    if deduct_yoy is None:
+        qs = fin.get("quarterly") or []
+        if qs and isinstance(qs[0], dict):
+            deduct_yoy = _f(qs[0].get("deduct_yoy_q"))
+    if deduct_yoy is None and inc:
+        deduct_yoy = _f(inc[0].get("deduct_profit_yoy")) or _f(inc[0].get("net_profit_yoy"))
+    if deduct_yoy is None:
+        deduct_yoy = np_yoy
+    rev_cagr3 = None
+    revs = [_f(a.get("revenue")) for a in annual[:4]]
+    revs = [x for x in revs if x is not None and x > 0]
+    if len(revs) >= 4 and revs[-1] > 0 and revs[0] > 0:
+        rev_cagr3 = ((revs[0] / revs[-1]) ** (1.0 / 3.0) - 1.0) * 100.0
+    # 合并净利率
+    net_profit_for_margin = np_ttm
+    revenue_for_margin = _f(ttm.get("revenue"))
+    if revenue_for_margin is None and annual:
+        revenue_for_margin = _f(annual[0].get("revenue"))
+    if revenue_for_margin is None and inc:
+        revenue_for_margin = _f(inc[0].get("revenue"))
+        net_profit_for_margin = _f(inc[0].get("net_profit")) if net_profit_for_margin is None else net_profit_for_margin
+    if net_profit_for_margin is None and inc:
+        net_profit_for_margin = _f(inc[0].get("net_profit"))
+    net_margin = ((net_profit_for_margin / revenue_for_margin) * 100.0
+                  if (net_profit_for_margin is not None and revenue_for_margin and revenue_for_margin > 0) else None)
+    # 历史毛利率序列
+    gms = [_f(a.get("gross_margin")) for a in annual[:5]]
+    gms = [x for x in gms if x is not None]
+    gm_med = _f(fx.get("annualGrossMarginMedian5"))
+    if gm_med is None and gms:
+        s_g = sorted(gms)
+        gm_med = s_g[len(s_g) // 2]
+    gm_range = (max(gms) - min(gms)) if len(gms) >= 2 else None
+    gm_now = _f(fx.get("currentGrossMarginYtd")) or _f(fx.get("latestQuarterGrossMargin"))
+    if gm_now is None and gms:
+        gm_now = gms[0]
+    roic = _f(fx.get("roicTTM")) or _f(fx.get("roic"))
+    ocf_ttm = _f(fx.get("ocfTTM"))
+    if ocf_ttm is None:
+        ocf_ttm = _f(ttm.get("ocf"))
+    if ocf_ttm is None:
+        cfs = fin.get("cashflow") if isinstance(fin.get("cashflow"), list) else []
+        if cfs and isinstance(cfs[0], dict):
+            ocf_ttm = _f(cfs[0].get("ocf"))
+    _nms = []
+    for a in annual[:4]:
+        if not isinstance(a, dict):
+            continue
+        _r, _p = _f(a.get("revenue")), _f(a.get("net_profit"))
+        if _r and _r > 0 and _p is not None:
+            _nms.append(_p / _r * 100.0)
+    net_margin_range_pp = (round(max(_nms) - min(_nms), 2) if len(_nms) >= 2 else None)
+    return {
+        "annual": annual, "inc": inc, "ttm": ttm, "equity": eq, "ordinaryEquity": ord_eq,
+        "np_ttm": np_ttm, "roe": roe, "rev_yoy": rev_yoy, "np_yoy": np_yoy,
+        "deduct_yoy": deduct_yoy, "rev_cagr3": rev_cagr3, "net_margin": net_margin,
+        "revenue_for_margin": revenue_for_margin, "gm_now": gm_now, "gm_med": gm_med,
+        "gm_range": gm_range, "gms": gms, "roic": roic, "ocf_ttm": ocf_ttm,
+        "net_margin_range_pp": net_margin_range_pp,
+    }
+
+
+def _v4_is_deposit_structure(raw_data: dict, forensics: dict, model: dict) -> bool:
+    """按会计结构（而非行业名）识别存款类资产负债表：含存款/同业/利息收入字段，或纯普通股权益×PB 且无毛利率序列。"""
+    raw = raw_data or {}
+    fin = raw.get("finance") if isinstance(raw.get("finance"), dict) else {}
+    blob = str(fin) + str(raw.get("profile") or "")
+    for k in ("deposit", "customer_deposit", "interbank", "net_interest_income", "interest_income", "loan_loss_provision"):
+        if k in blob.lower():
+            return True
+    units = (model or {}).get("business_units") or []
+    pb_only = bool(units) and all((u.get("profit_mode") == "pb_equity") for u in units if u.get("topology") != "T6")
+    fx = forensics or {}
+    no_gm = fx.get("currentGrossMarginYtd") is None and fx.get("annualGrossMarginMedian5") is None
+    tl = None
+    b0 = (fin.get("balance") or [{}])[0] if isinstance(fin.get("balance"), list) and fin.get("balance") else {}
+    if isinstance(b0, dict):
+        tl = _f(b0.get("total_liabilities"))
+    eq = _f(fx.get("parentEquity"))
+    return bool(pb_only and no_gm and tl is not None and eq and tl > 2.0 * eq)
+
+
+def _v4_evidence_map(pack: dict) -> dict:
+    if not isinstance(pack, dict):
+        return {}
+    if isinstance(pack.get("by_qid"), dict):
+        return pack["by_qid"]
+    return {e.get("q_id"): e for e in (pack.get("entries") or []) if isinstance(e, dict) and e.get("q_id")}
+
+
+def _v4_is_multiple_var(v: dict) -> bool:
+    """是否为估值倍数类变量（PE/PB/估值倍数）：属建模倍数选择，不算经营核心事实驱动变量。"""
+    vid = str(v.get("id") or "").lower()
+    lbl = (str(v.get("label") or "") + str(v.get("id") or "")).upper()
+    role = str(v.get("var_role") or "").lower()
+    if role in ("pe", "pb", "multiple", "valuation", "valuation_multiple"):
+        return True
+    if unit_group(str(v.get("unit") or "")) == "multiple":
+        return True
+    if any(k in lbl for k in ("市盈率", "市净率", "估值倍数", "目标PE", "合理PE", "PE倍数", "PB倍数")):
+        return True
+    if vid in ("pe", "pb", "pe_multiple", "pb_multiple", "target_pe", "target_pb"):
+        return True
+    return False
+
+
+def _v4_is_pe_multiple_var(v: dict) -> bool:
+    """是否以 PE（市盈率）口径列示的倍数变量（用于衰退 PE 上限 15x；PB 不适用）。"""
+    if not _v4_is_multiple_var(v):
+        return False
+    lbl = (str(v.get("label") or "") + str(v.get("id") or "")).upper()
+    if "PB" in lbl or "市净率" in lbl or str(v.get("var_role") or "").lower() == "pb":
+        return False
+    if "PE" in lbl or "市盈率" in lbl or "市盈率" in str(v.get("label") or ""):
+        return True
+    return str(v.get("var_role") or "").lower() == "pe" or "pe" in str(v.get("id") or "").lower()
+
+
+def _v4_is_conversion_var(v: dict) -> bool:
+    """单位换算/单重折算参数（非经营利润驱动变量，不参与核心驱动假设门禁）。"""
+    role = str(v.get("var_role") or "").lower()
+    lbl = str(v.get("label") or "") + str(v.get("id") or "")
+    unit = str(v.get("unit") or "")
+    if role in ("weight", "unit_weight", "conversion", "factor"):
+        return True
+    if any(w in lbl for w in ("单头重量", "单重", "折算系数", "单位换算")) and any(u in unit for u in ("公斤/头", "kg/头", "kg", "公斤")):
+        return True
+    return False
+
+
+def _v4_classify_var_provenance(v: dict, ev_by: dict) -> tuple[str, str]:
+    """返回 (prov_class: fact|proxy|assumption, detail)。
+
+    fact = fact_base 或 已核验证据(q_id quote_verified=True 且有数值/结构事实且非 unverified_text)
+    """
+    ab = str(v.get("anchor_basis") or "").strip()
+    st = _norm_source_type(v.get("source_type"))
+    if v.get("quote_verified") is False:
+        return "assumption", "quote_verified=False"
+    if ab.startswith("verified_evidence:"):
+        qid = ab.split(":", 1)[1].strip()
+        ev = ev_by.get(qid)
+        if isinstance(ev, dict) and ev.get("quote_verified") is True and ev.get("source_type") not in ("unverified_text", "not_found"):
+            if ev.get("numeric_value") is not None or ev.get("is_structural") or ev.get("structural_fact"):
+                return "fact", f"verified_evidence:{qid}"
+        return "assumption", f"证据 {qid} 未通过核验或缺失"
+    if ab == "fact_base" or (not ab and st == "fact_base"):
+        if st in ("industry_data", "competitor_proxy", "unverified_plan", "assumption", "unverified_text", "not_found"):
+            return ("proxy" if st in ("industry_data", "competitor_proxy") else "assumption"), f"来源类型 {st}"
+        return "fact", "fact_base"
+    if st in ("fact_base", "exchange_filing", "company_ir", "official_ir") and ab in ("", "fact"):
+        return "fact", st
+    if st in ("industry_data", "competitor_proxy"):
+        return "proxy", st
+    return "assumption", ab or st or "未标注"
+
+
+def _v4_actual_run_rate(v: dict, raw_data: dict, forensics: dict, model: dict) -> Optional[float]:
+    """获取变量对应的最新单季年化/已投产运行率（只认底座/单季数据/显式动力学提示）。"""
+    vid = str(v.get("id") or "")
+    for key in ("run_rate", "actual_run_rate", "current_run_rate", "latest_run_rate"):
+        x = _f(v.get(key))
+        if x is not None and x > 0:
+            return x
+    for container in ((model or {}).get("run_rate_hints"), (forensics or {}).get("runRateHints"),
+                      (forensics or {}).get("run_rate_hints"), (raw_data or {}).get("run_rate_hints"),
+                      (raw_data or {}).get("_run_rate_hints")):
+        if isinstance(container, dict):
+            x = _f(container.get(vid))
+            if x is not None and x > 0:
+                return x
+    fin = (raw_data or {}).get("finance") if isinstance((raw_data or {}).get("finance"), dict) else {}
+    qs = fin.get("quarterly") or []
+    if qs and isinstance(qs[0], dict):
+        q = qs[0]
+        for k in (vid, "sales_volume", "volume", "output", "capacity", "shipment", "qty", "sales_qty"):
+            x = _f(q.get(k))
+            if x is not None and x > 0:
+                # 单季数据年化（若行本身标年度口径则不再乘 4）
+                per = str(q.get("quarter") or q.get("period") or "")
+                is_annual = str(q.get("is_annual")).lower() == "true" or per.endswith("12-31")
+                return x if is_annual else x * 4.0
+    return None
+
+
+def _v4_scale_pe_dict(pe: Any, factor: float) -> Any:
+    if not isinstance(pe, dict):
+        return pe
+    out = dict(pe)
+    for k in ("low", "base", "high"):
+        if isinstance(out.get(k), (int, float)):
+            out[k] = round(max(0.01, float(out[k]) * factor), 2)
+    return out
+
+
+def _v4_cap_pe_upper(pe: Any, upper: float) -> Any:
+    if not isinstance(pe, dict):
+        return pe
+    vals = []
+    for k in ("low", "base", "high"):
+        if isinstance(pe.get(k), (int, float)):
+            vals.append(min(float(pe[k]), upper))
+    if not vals:
+        return pe
+    lo, ba, hi = sorted([min(_f(pe.get("low")) or vals[0], upper),
+                         min(_f(pe.get("base")) or vals[0], upper),
+                         min(_f(pe.get("high")) or vals[-1], upper)])
+    out = dict(pe)
+    out.update({"low": round(lo, 2), "base": round(ba, 2), "high": round(hi, 2)})
+    return out
+
+
+def _v4_safe_eval(model: dict, raw_data: dict, forensics: dict) -> Optional[dict]:
+    try:
+        return _v4_safe_eval.fe.evaluate_blueprint(
+            model, raw_data=raw_data or {}, forensics=forensics or {},
+            audit={"status": "reference_only", "actionable_buy": False, "safety_discount": 0.7, "gaps": [], "notes": []})
+    except Exception:  # noqa: BLE001
+        return None
+
+
+from . import formula_engine as _v4_fe_for_eval
+_v4_safe_eval.fe = _v4_fe_for_eval
+
+
+def _v4_top5_customer_pct(raw_data: dict, evidence_pack: dict, fx: dict) -> Optional[float]:
+    v = _f((fx or {}).get("top5CustomerPct"))
+    if v is not None:
+        return v
+    texts = []
+    for a in ((raw_data or {}).get("announcements") or []):
+        if isinstance(a, dict) and a.get("text"):
+            texts.append(str(a.get("text")))
+    for e in ((evidence_pack or {}).get("entries") or []):
+        if isinstance(e, dict):
+            texts.append(str(e.get("fact_summary") or "") + " " + str(e.get("verbatim_quote") or ""))
+    blob = " ".join(texts)
+    if not blob:
+        return None
+    m = re.search(r"前[五5]名客户[^。；\n]{0,180}?(?:占(?:年度)?销售总额|占比|比例)[^0-9]{0,16}(\d{1,3}(?:\.\d+)?)\s*%", blob)
+    if not m:
+        m = re.search(r"前[五5]名客户[^。；\n]{0,180}?(\d{1,3}(?:\.\d+)?)\s*%", blob)
+    try:
+        return float(m.group(1)) if m else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _v4_var_quote_verified(v: dict, ev_by: dict) -> bool:
+    ab = str(v.get("anchor_basis") or "")
+    if ab.startswith("verified_evidence:"):
+        qid = ab.split(":", 1)[1].strip()
+        ev = ev_by.get(qid)
+        if isinstance(ev, dict) and ev.get("quote_verified") is True and ev.get("source_type") not in ("unverified_text", "not_found"):
+            return ev.get("numeric_value") is not None or bool(ev.get("fact_summary") or ev.get("verbatim_quote"))
+    return bool(v.get("quote_verified") is True)
+
+
+def _v4_t1_cost_coverage(bp: dict, ev_by: dict) -> dict:
+    """检查主模型是否采用 T1 物理量价成本模型，且当期销量与当期单位成本均获原句核验。"""
+    out = {"is_t1": False, "qty_verified": False, "cost_verified": False,
+           "qty_label": "", "cost_label": "", "qty_var": None, "cost_var": None}
+    for u in (bp.get("business_units") or []):
+        if not isinstance(u, dict) or u.get("topology") == "T6" or u.get("profit_mode") == "pb_equity":
+            continue
+        if str(u.get("topology") or "").upper() != "T1":
+            continue
+        qty_v = cost_v = None
+        for v in (u.get("variables") or []):
+            if not isinstance(v, dict):
+                continue
+            role = str(v.get("var_role") or "").lower()
+            lbl = (str(v.get("label") or "") + str(v.get("id") or ""))
+            if role in ("qty", "volume", "capacity") or re.search(r"销量|出栏|产量|产能|出货|交付|用户数|门店数", lbl):
+                if qty_v is None:
+                    qty_v = v
+            if role in ("cost", "unit_cost", "full_cost") or re.search(r"完全成本|单位成本|单位利润", lbl):
+                if cost_v is None:
+                    cost_v = v
+        if qty_v is not None and cost_v is not None:
+            out["is_t1"] = True
+            out["qty_var"] = qty_v
+            out["cost_var"] = cost_v
+            out["qty_label"] = str(qty_v.get("label") or qty_v.get("id") or "")
+            out["cost_label"] = str(cost_v.get("label") or cost_v.get("id") or "")
+            out["qty_verified"] = _v4_var_quote_verified(qty_v, ev_by)
+            out["cost_verified"] = _v4_var_quote_verified(cost_v, ev_by)
+            return out
+    return out
+
+
+def _v4_t3_backlog_turnaround(bp: dict, ev_by: dict) -> bool:
+    """是否具备已原句核验的 T3 在手订单扭亏锚（用于连续亏损例外）。"""
+    ev_ok_ids = set()
+    for eid, ev in (ev_by or {}).items():
+        if not isinstance(ev, dict) or ev.get("quote_verified") is not True:
+            continue
+        txt = " ".join(str(ev.get(k) or "") for k in ("target_fact", "fact_summary", "verbatim_quote"))
+        if any(w in txt for w in ("在手订单", "新签订单", "新签合同", "重大合同", "中标", "订单金额")) and ev.get("numeric_value") is not None:
+            ev_ok_ids.add(str(eid))
+    for u in (bp.get("business_units") or []):
+        if not isinstance(u, dict) or str(u.get("topology") or "").upper() != "T3":
+            continue
+        for v in (u.get("variables") or []):
+            if not isinstance(v, dict) or _f(v.get("base")) is None:
+                continue
+            ab = str(v.get("anchor_basis") or "")
+            qid = ab.split(":", 1)[1].strip() if ab.startswith("verified_evidence:") else str(v.get("q_id") or "")
+            if (qid and qid in ev_ok_ids) or _v4_var_quote_verified(v, ev_by):
+                lbl = str(v.get("label") or "") + str(v.get("id") or "") + str(v.get("var_role") or "")
+                if any(w in lbl for w in ("订单", "合同", "backlog", "order")):
+                    return True
+    return False
+
+
+def _v4_is_pb_var(v: dict) -> bool:
+    role = str(v.get("var_role") or "").lower()
+    lbl = (str(v.get("label") or "") + str(v.get("id") or "")).upper()
+    if role in ("pb", "pb_multiple"):
+        return True
+    if unit_group(str(v.get("unit") or "")) == "multiple" and ("PB" in lbl or "市净率" in lbl or "pb" in str(v.get("id") or "").lower()):
+        return True
+    return False
+
+
+def _v4_asset_quality_unverified(plan: dict, ev_by: dict) -> list[str]:
+    """Stage 1 取证清单中涉及资产质量/减值/应收存货的关键项是否已获原句核验。"""
+    out = []
+    if not isinstance(plan, dict):
+        return out
+    kws = ("不良", "拨备", "资产质量", "信用风险", "资产减值", "存货跌价", "减值准备", "应收账款", "应收款项", "坏账", "受限资金", "质押")
+    for it in (plan.get("evidence_hunt_list") or []):
+        if not isinstance(it, dict):
+            continue
+        txt = " ".join(str(it.get(k) or "") for k in ("target_fact", "why_needed", "search_query"))
+        if not any(w in txt for w in kws):
+            continue
+        qid = str(it.get("q_id") or "")
+        ev = ev_by.get(qid)
+        if not (isinstance(ev, dict) and ev.get("quote_verified") is True and ev.get("source_type") not in ("unverified_text", "not_found")):
+            out.append(str(it.get("target_fact") or qid))
+    return out
+
+
+def _v4_trigger_topic(t: str) -> str:
+    s = str(t or "")
+    s = re.sub(r"（[^）]*当前基准[^）]*）", "", s)
+    if "·" in s:
+        s = s.split("·")[-1]
+    s = re.sub(r"[\s（）()·：:，,。；;]", "", s)
+    return s
+
+
+def _v4_trigger_dup(t_new: str, existing: list[dict]) -> bool:
+    a = _v4_trigger_topic(t_new)
+    if not a:
+        return False
+    for x in existing:
+        b = _v4_trigger_topic(x.get("t") or "")
+        if not b:
+            continue
+        if a == b or (len(a) >= 4 and (a[:4] in b or b[:4] in a)):
+            return True
+    return False
+
+
+def audit_bespoke_model(model: dict, plan: Optional[dict], evidence_pack: Optional[dict],
+                        forensics: dict, profile=None, raw_data: Optional[dict] = None) -> dict:
+    """V4 Stage 4：六条跨行业普适守恒律审计（0 行业关键词 / 0 股票代码特判）。
+
+    返回与 audit_blueprint 兼容的字典（blueprint/status/actionable_buy/safety_discount/rules/notes/gaps/
+    trigger_hints/minority_ratio/minority_ratio_override），并附加 stress_tests/triggers/bullCapSellLine/
+    dimension_errors/provenance/resilience。
+    """
+    bp = copy.deepcopy(model or {})
+    fx = forensics or {}
+    raw = raw_data or {}
+    fm = _v4_fin_metric(fx, raw)
+    ev_by = _v4_evidence_map(evidence_pack or {})
+    rules: list[dict] = []
+    gaps: list[str] = []
+    notes: list[str] = []
+    trigger_hints: list[str] = []
+    stress_tests: list[dict] = []
+    dim_errors: list[dict] = []
+    status_cap = "reliable"
+
+    def _rule(origin: str, code: str, detail: str, effect: str = ""):
+        rules.append({"origin": origin, "code": code, "detail": detail, "effect": effect})
+
+    def _cap_status(new_cap: str):
+        nonlocal status_cap
+        status_cap = _min_status(status_cap, new_cap)
+
+    units = bp.get("business_units") or []
+    forced = str(bp.get("_forced_status") or "")
+    if forced == "insufficient_anchor":
+        _cap_status("insufficient_anchor")
+    elif forced == "reference_only":
+        _cap_status("reference_only")
+
+    # 纯资产底（全部 T6）→ insufficient_anchor
+    if units and all(u.get("topology") == "T6" and not u.get("variables") and not u.get("expression") for u in units):
+        _rule("system", "T6_ASSET_ONLY", "全部单元为纯资产参考底：无可靠盈利锚，不发布盈利目标市值", "insufficient_anchor")
+        res = {
+            "blueprint": bp, "status": "insufficient_anchor", "actionable_buy": False,
+            "safety_discount": 0.7, "discount_origin": "system", "discount_reason": "无盈利锚，折扣固定0.7",
+            "minority_ratio": _f(fx.get("minorityRatioEst")) or 0.0, "minority_ratio_override": None,
+            "rules": rules, "notes": ["仅展示资产参考底，不构成目标价"], "gaps": ["无可靠盈利预测锚，仅展示资产参考底"],
+            "trigger_hints": [], "triggers": [], "bullCapSellLine": None,
+            "stress_tests": [], "dimension_errors": [], "provenance": {}, "resilience": {},
+        }
+        return res
+
+    # ---- 律 1：AST / 量纲守恒（量价隐含营收 vs 真实分部/合并营收 >3x 拦截） ----
+    try:
+        dim_errors = _v4_fe_for_eval.check_dimension_conservation(bp, raw, fx)
+    except Exception as e:  # noqa: BLE001
+        dim_errors = [{"message": f"量纲守恒检查异常: {type(e).__name__}: {str(e)[:100]}"}]
+    if dim_errors:
+        _cap_status("reference_only")
+        _rule("system", "DIMENSION_CONSERVATION",
+              f"量纲/量级守恒未通过（{len(dim_errors)} 项）：" + "；".join(str(d.get("message"))[:90] for d in dim_errors[:2]),
+              "reference_only")
+        for d in dim_errors[:2]:
+            gaps.append(str(d.get("message") or "量纲守恒未通过"))
+    else:
+        _rule("system", "DIMENSION_CONSERVATION", "量纲/量级守恒检查通过（量价隐含营收与真实营收偏离未超过 3x）")
+
+    # ---- 律 2：Provenance → Status ----
+    prov_counts = {"fact": 0, "proxy": 0, "assumption": 0}
+    non_fact_vars: list[str] = []
+    core_var_n = 0
+    for u in units:
+        if u.get("topology") == "T6" and not (u.get("variables") or u.get("expression")):
+            continue
+        if u.get("role") == "pass_through_trade":
+            continue
+        for v in (u.get("variables") or []):
+            if _v4_is_multiple_var(v):
+                v["_v4_provenance"] = "multiple"
+                continue
+            if _v4_is_conversion_var(v):
+                v["_v4_provenance"] = "conversion"
+                continue
+            prov, detail = _v4_classify_var_provenance(v, ev_by)
+            v["_v4_provenance"] = prov
+            v["anchor_basis"] = str(v.get("anchor_basis") or "")
+            if prov == "fact" and str(v.get("anchor_basis") or "").startswith("verified_evidence:"):
+                v["quote_verified"] = True
+            prov_counts[prov] = prov_counts.get(prov, 0) + 1
+            core_var_n += 1
+            if prov != "fact":
+                non_fact_vars.append(f"{u.get('name')}.{v.get('label') or v.get('id')}({detail})")
+    for b in (bp.get("bridge_items") or []):
+        if abs(_f(b.get("base")) or 0.0) <= 1e-9:
+            continue
+        prov, detail = _v4_classify_var_provenance(b, ev_by)
+        b["_v4_provenance"] = prov
+        prov_counts[prov] = prov_counts.get(prov, 0) + 1
+        core_var_n += 1
+        if prov != "fact":
+            non_fact_vars.append(f"桥调整.{b.get('label') or b.get('id')}({detail})")
+    if core_var_n == 0:
+        _cap_status("insufficient_anchor")
+        gaps.append("模型无非资产类核心驱动变量，盈利不可验证")
+    elif non_fact_vars:
+        _cap_status("reference_only")
+        _rule("system", "PROVENANCE_NOT_FULLY_FACT",
+              f"核心驱动变量中存在非事实/未核验来源 {len(non_fact_vars)} 个：{', '.join(non_fact_vars[:4])}",
+              "reference_only")
+        gaps.append("部分核心变量来自假设或未经原句核验的证据：" + "、".join(non_fact_vars[:3]))
+    else:
+        _rule("system", "PROVENANCE_FACT", f"全部 {core_var_n} 个核心驱动变量均为底座事实或已核验证据，可支撑 reliable")
+
+    # 盈利不可测 + 主模型仅用普通股权益 PB / 资产锚 → insufficient_anchor（仅展示资产参考底/危机底，绝不用现价兜底）
+    _asset_anchor_only = bool(units) and all(
+        (u.get("topology") == "T6") or (u.get("profit_mode") == "pb_equity") for u in units
+    ) and not any(
+        u.get("profit_mode") not in ("pb_equity",) and u.get("topology") != "T6" for u in units
+    )
+    if _asset_anchor_only and fm["np_ttm"] is not None and fm["np_ttm"] <= 0:
+        _cap_status("insufficient_anchor")
+        _rule("system", "UNMEASURABLE_PROFIT_ASSET_ONLY",
+              f"TTM 归母净利 {round(fm['np_ttm'],2)} 亿≤0，盈利锚不可测且主模型仅用普通股权益PB/资产底："
+              "按 insufficient_anchor 仅展示资产参考底/危机底参考买价", "insufficient_anchor")
+        gaps.append("盈利不可测（TTM 归母≤0）且模型仅采用资产/普通股权益锚：仅展示资产参考底/危机底，不发布盈利目标市值")
+
+    # 连续亏损不可测：TTM 与最近 2 个完整年度归母净利均 ≤0，且无已核验 T1 物理成本锚或 T3 在手订单扭亏锚 → 直接资产参考底
+    _ann_np_recent = [_f(a.get("net_profit")) for a in fm["annual"][:2] if isinstance(a, dict)]
+    _cov_loss = _v4_t1_cost_coverage(bp, ev_by)
+    _t1_turn_ok = bool(_cov_loss.get("is_t1") and _cov_loss.get("qty_verified") and _cov_loss.get("cost_verified"))
+    if (fm["np_ttm"] is not None and fm["np_ttm"] <= 0 and len(_ann_np_recent) >= 2
+            and all(x is not None and x <= 0 for x in _ann_np_recent)
+            and not _t1_turn_ok and not _v4_t3_backlog_turnaround(bp, ev_by)):
+        _cap_status("insufficient_anchor")
+        _rule("system", "CONSECUTIVE_LOSS_UNMEASURABLE",
+              f"连续亏损不可测：TTM 归母 {round(fm['np_ttm'], 2)} 亿、最近两年归母 "
+              f"{[round(x, 2) for x in _ann_np_recent]} 亿均≤0，且无已原句核验的物理销量+成本或 T3 在手订单扭亏锚："
+              "直接按 insufficient_anchor 展示资产参考底/危机底", "insufficient_anchor")
+        gaps.append(f"连续两年及 TTM 归母净利均亏损（TTM {round(fm['np_ttm'], 2)} 亿），且无已核验扭亏锚，盈利不可测，仅展示资产参考底")
+
+    # ---- 律 2B（V4.1）：纯财务稳态可预测性四门禁（历史事实数字 ≠ 前瞻稳态锚；零行业词） ----
+    ev_gate = _v4_safe_eval(bp, raw, fx)
+    _caps_g = (ev_gate or {}).get("caps") or {}
+    _base_det_g = ((ev_gate or {}).get("scenario_details") or {}).get("base") or {}
+    _base_cap_g = _f(_caps_g.get("baseCap"))
+    _base_profit_g = _f(_base_det_g.get("parent_profit"))
+    _bear_cap_g = _f(_caps_g.get("bearCap"))
+    _bull_cap_g = _f(_caps_g.get("bullCap"))
+    _base_pe_g = (_base_cap_g / _base_profit_g) if (_base_cap_g and _base_profit_g and _base_profit_g > 0) else None
+    _ocf_ttm_g = _f(fm.get("ocf_ttm"))
+    _div_g = None
+    _ard = fx.get("arInvVsRevDivergence") if isinstance(fx.get("arInvVsRevDivergence"), dict) else {}
+    if _ard.get("divergence_pp") is not None:
+        _div_g = _f(_ard.get("divergence_pp"))
+    _top5_g = _v4_top5_customer_pct(raw, evidence_pack or {}, fx)
+    _capex_ocf_g = _f(fx.get("capexToOcf5y"))
+    _capex_harvest_g = bool(fx.get("capexHarvestInflection"))
+    _downside_pos_g = ((fx.get("downsideFloor") or {}).get("positive") if isinstance(fx.get("downsideFloor"), dict) else None)
+    _fcf3_g = _f(fx.get("fcf3ySum"))
+
+    # 门禁 1：高倍数（隐含基准 PE >22）且现金流/营运资本/客户集中未闭环；或任意 PE 的营运资本膨胀+CapEx 未覆盖+负资产底
+    _cash_wc_hit = False
+    _cash_wc_reasons = []
+    if _base_pe_g is not None and _base_pe_g > 22.0:
+        if _ocf_ttm_g is not None and _ocf_ttm_g <= 0:
+            _cash_wc_hit = True
+            _cash_wc_reasons.append(f"PE={round(_base_pe_g,1)}x 且 OCF(TTM)={round(_ocf_ttm_g,2)}亿≤0")
+        if _fcf3_g is not None and _fcf3_g < 0 and not _capex_harvest_g:
+            _cash_wc_hit = True
+            _cash_wc_reasons.append(f"近3年累计FCF={round(_fcf3_g,2)}亿<0")
+        if _div_g is not None and _div_g > 25.0:
+            _cash_wc_hit = True
+            _cash_wc_reasons.append(f"应收+存货增速超营收 {round(_div_g,1)}pp>25pp")
+        if _top5_g is not None and _top5_g > 65.0:
+            _cash_wc_hit = True
+            _cash_wc_reasons.append(f"前五大客户占比 {round(_top5_g,1)}%>65%")
+    if (_div_g is not None and _div_g > 20.0 and _capex_ocf_g is not None and _capex_ocf_g > 1.0
+            and _downside_pos_g is False):
+        _cash_wc_hit = True
+        _cash_wc_reasons.append(f"营运资本背离 {round(_div_g,1)}pp>20pp 且 CapEx/OCF={round(_capex_ocf_g,2)}>1 且扣应收存货资产底为负")
+    # V4.2 签收微调 1：不限 PE 高低，近期失速/负经营现金流/超长静态还债一律 reference_only
+    _nonsteady_reasons = []
+    if _ocf_ttm_g is not None and _ocf_ttm_g <= 0 and not _capex_harvest_g:
+        _nonsteady_reasons.append(f"OCF(TTM)={round(_ocf_ttm_g, 2)}亿≤0 且无 CapEx 收获拐点")
+    _dbe_g = fx.get("dynamicBookEquity") if isinstance(fx.get("dynamicBookEquity"), dict) else {}
+    _latest2q_g = _f(_dbe_g.get("latest2qAnnualizedNp"))
+    if _latest2q_g is None:
+        _latest2q_g = _f(fx.get("latest2qAnnualizedNp"))
+    if _latest2q_g is not None and _latest2q_g < 0:
+        _nonsteady_reasons.append(f"近两季年化归母净利 {round(_latest2q_g, 2)} 亿<0（近两季已转亏）")
+    _ib_repay_g = _f(fx.get("ibRepayYears"))
+    if _ib_repay_g is not None and _ib_repay_g > 12.0:
+        _nonsteady_reasons.append(f"净有息债静态还债期 {round(_ib_repay_g, 1)} 年>12 年")
+    if _nonsteady_reasons:
+        _cash_wc_hit = True
+        _cash_wc_reasons.extend(_nonsteady_reasons)
+    if _cash_wc_hit:
+        _cap_status("reference_only")
+        _rule("system", "STABILITY_CASH_WC_GATE",
+              "经营稳态/现金流门禁触发：" + "；".join(_cash_wc_reasons[:3]), "reference_only")
+        gaps.append("账面利润的现金流/营运资本转化未闭环（" + "；".join(_cash_wc_reasons[:2]) + "），仅给参考区间不给可执行买点")
+
+    # 门禁 2：宽幅周期跨度（bull/bear > 2.35）或高毛利极差靠历史年度利润 T5 拍区间
+    _width_g = (_bull_cap_g / _bear_cap_g) if (_bull_cap_g and _bear_cap_g and _bear_cap_g > 0) else None
+    _gm_range_eff = fm.get("gm_range")
+    _gmt = fx.get("gm3yTrajectory") if isinstance(fx.get("gm3yTrajectory"), dict) else {}
+    if _gmt.get("range_pp") is not None:
+        _gr = _f(_gmt.get("range_pp"))
+        if _gr is not None:
+            _gm_range_eff = _gr if _gm_range_eff is None else max(float(_gm_range_eff), _gr)
+    _cov_g = _v4_t1_cost_coverage(bp, ev_by)
+    _physical_cost_verified = bool(_cov_g.get("is_t1") and _cov_g.get("qty_verified") and _cov_g.get("cost_verified"))
+    _cycle_width_hit = bool(_width_g is not None and _width_g > 2.35)
+    _cycle_gm_hit = bool(_gm_range_eff is not None and _gm_range_eff >= 18.0 and not _physical_cost_verified)
+    if _cycle_width_hit or _cycle_gm_hit:
+        _cap_status("reference_only")
+        _why = []
+        if _cycle_width_hit:
+            _why.append(f"bullCap/bearCap={round(_width_g,2)}x>2.35x")
+        if _cycle_gm_hit:
+            _why.append(f"毛利率极差 {round(_gm_range_eff,1)}pp≥18pp 且未采用已核验物理单位成本锚")
+        _rule("system", "STABILITY_CYCLE_WIDTH_GATE",
+              "周期跨度/稳态门禁触发：" + "；".join(_why), "reference_only")
+        gaps.append("周期波动跨度过宽或历史利润区间未锚定物理成本（" + "；".join(_why) + "），仅给参考区间不给可执行买点")
+
+    # 门禁 3：当期 TTM 亏损（历史盈利回退 T5 默认最高 reference_only；仅已核验物理销量+单位成本 T1 可例外）
+    if fm["np_ttm"] is not None and fm["np_ttm"] <= 0:
+        _ord_eq_g = fm["ordinaryEquity"] or fm["equity"]
+        _nibd_g = _f(fx.get("netIbDebt"))
+        _lev_ok_g = bool(_nibd_g is not None and _ord_eq_g and _ord_eq_g > 0 and (_nibd_g / _ord_eq_g) <= 0.75)
+        _fcf_ok_g = bool((_fcf3_g is not None and _fcf3_g > 0) or _capex_harvest_g)
+        _t1_loss_exception = bool(_physical_cost_verified and _fcf_ok_g and _lev_ok_g)
+        if not _t1_loss_exception:
+            _cap_status("reference_only")
+            _rule("system", "STABILITY_TTM_LOSS_GATE",
+                  f"当期 TTM 归母 {round(fm['np_ttm'],2)} 亿≤0，且未同时满足“已原句核验 T1 物理销量+单位成本、"
+                  f"近3年FCF为正或CapEx过峰、净有息债/普通股权益≤0.75”的周期成本龙头例外：最高 reference_only",
+                  "reference_only")
+            gaps.append("当期 TTM 亏损且缺少已核验物理销量+单位成本闭环，杜绝用历史盈利直通 reliable")
+        else:
+            _rule("system", "STABILITY_TTM_LOSS_EXCEPTION",
+                  "当期 TTM 亏损，但 T1 物理销量与单位成本均获原句核验、现金流与杠杆满足周期成本龙头例外，允许保留可靠状态")
+
+    # 门禁 4：pb_equity 权益倍数主锚默认 reference_only，仅高稳定 ROE + 低 bear_pb + 资产质量已核验才放行
+    _pb_units = []
+    for u in units:
+        if u.get("profit_mode") == "pb_equity" or any(_v4_is_pb_var(v) for v in (u.get("variables") or [])):
+            _pb_units.append(u)
+    if _pb_units:
+        _bear_pbs = []
+        for u in _pb_units:
+            _pbvs = [v for v in (u.get("variables") or []) if _v4_is_pb_var(v)]
+            if _pbvs:
+                _pv = _f(_pbvs[0].get("low"))
+                if _pv is not None:
+                    _bear_pbs.append(_pv)
+            if isinstance(u.get("pe"), dict) and _f(u["pe"].get("low")) is not None:
+                _bear_pbs.append(_f(u["pe"].get("low")))
+        if not _bear_pbs and isinstance(bp.get("pe"), dict) and _f(bp["pe"].get("low")) is not None:
+            _bear_pbs.append(_f(bp["pe"].get("low")))
+        _bear_pb = min(_bear_pbs) if _bear_pbs else None
+        _anc4 = fx.get("marketImpliedAnchors") if isinstance(fx.get("marketImpliedAnchors"), dict) else {}
+        _pbi4 = _anc4.get("pb") if isinstance(_anc4.get("pb"), dict) else {}
+        _pb_p10 = _f(_pbi4.get("p10"))
+        if _pb_p10 is None:
+            _vh4 = raw.get("valuation_history") if isinstance(raw.get("valuation_history"), dict) else {}
+            _pbh4 = _vh4.get("pb_mrq") if isinstance(_vh4.get("pb_mrq"), dict) else {}
+            _pb_p10 = _f(_pbh4.get("p10"))
+        _gm_r4 = _gm_range_eff
+        _nm_r4 = fm.get("net_margin_range_pp")
+        _stable_quality = bool(
+            fx.get("profitPositive3Years") is True
+            and fm["roe"] is not None and fm["roe"] >= 10.0
+            and ((_gm_r4 is not None and _gm_r4 < 10.0) or (_nm_r4 is not None and _nm_r4 < 5.0))
+        )
+        _low_bear_pb = bool(_bear_pb is not None and _pb_p10 is not None and _bear_pb <= min(0.85, _pb_p10))
+        _aq_unverified = _v4_asset_quality_unverified(plan or {}, ev_by)
+        if not (_stable_quality and _low_bear_pb and not _aq_unverified):
+            _cap_status("reference_only")
+            _why4 = []
+            if not _stable_quality:
+                _why4.append(f"三年盈利/ROE≥10%/利润率稳定未同时满足(ROE={fm['roe']})")
+            if not _low_bear_pb:
+                _why4.append(f"bear_pb={_bear_pb} 未≤min(0.85,pb_p10={_pb_p10})")
+            if _aq_unverified:
+                _why4.append("资产质量关键取证未获原句核验：" + "、".join(_aq_unverified[:2]))
+            _rule("system", "STABILITY_PB_EQUITY_GATE",
+                  "pb_equity 主锚默认最高 reference_only：" + "；".join(_why4), "reference_only")
+            gaps.append("普通股权益×PB 主锚未满足高稳定/低PB/资产质量核验门禁：" + "；".join(_why4[:2]))
+        else:
+            _rule("system", "STABILITY_PB_EQUITY_PASS",
+                  f"pb_equity 主锚通过稳态门禁（bear_pb={_bear_pb} ≤ min(0.85,p10={_pb_p10})、ROE={round(fm['roe'],1)}%、资产质量已核验）")
+
+    # 门禁 5（V4.2）：现价反推透支历史5年峰值倍数硬证伪
+    _rvt = fx.get("reverseValuationTension") if isinstance(fx.get("reverseValuationTension"), dict) else {}
+    _peak5 = _f(_rvt.get("histPeakProfit5y"))
+    if _peak5 is not None and _peak5 > 0 and _base_cap_g and _base_cap_g > 0:
+        _req15 = _base_cap_g / 15.0
+        if _req15 > 2.0 * _peak5:
+            _rev_support = False
+            for _ev in ev_by.values():
+                if not isinstance(_ev, dict) or _ev.get("quote_verified") is not True or _ev.get("numeric_value") is None:
+                    continue
+                _txt = " ".join(str(_ev.get(k) or "") for k in ("target_fact", "fact_summary", "verbatim_quote"))
+                if any(w in _txt for w in ("新增产能", "新产能", "在建产能", "投产", "扩产", "产能释放",
+                                           "在手订单", "新签订单", "新签合同", "订单金额", "重大合同", "中标")):
+                    _rev_support = True
+                    break
+            _dbe = fx.get("dynamicBookEquity") if isinstance(fx.get("dynamicBookEquity"), dict) else {}
+            _latest2q = _f(_dbe.get("latest2qAnnualizedNp")) or _f(fx.get("latest2qAnnualizedNp"))
+            if _latest2q is not None and _latest2q >= _req15:
+                _rev_support = True
+            if not _rev_support:
+                _cap_status("reference_only")
+                _ratio_pk = round(_req15 / _peak5, 2)
+                _rule("system", "REVERSE_PEAK_UNSUPPORTED",
+                      f"基准市值隐含 15x 等效利润 {round(_req15,2)} 亿，超过近5年历史峰值归母净利 {round(_peak5,2)} 亿的 {_ratio_pk} 倍(>2.0x)，"
+                      "且无已核验新增产能/在手订单/最新单季年化利润支撑：降为 reference_only", "reference_only")
+                gaps.append(f"中性估值要求盈利达到历史 5 年峰值（{round(_peak5,2)} 亿）的 {_ratio_pk} 倍以上，但尚无已核验产能或订单增量支撑，降为参考区间")
+
+    # 门禁 6（V4.2）：类债分红锚必须通过真自由现金流覆盖与真股息校验
+    _div_units = [u for u in units if isinstance(u, dict) and (
+        u.get("profit_mode") == "dividend_bond"
+        or any(str(v.get("var_role") or "").lower() in ("dividend", "div", "yield", "yield_pct")
+               or "分红" in str(v.get("label") or "") for v in (u.get("variables") or []))
+    )]
+    if _div_units:
+        _dq_g = fx.get("dividendQuality") if isinstance(fx.get("dividendQuality"), dict) else {}
+        if not _dq_g.get("trueDividendBondEligible"):
+            _cap_status("reference_only")
+            _rule("system", "DIVIDEND_QUALITY_GATE",
+                  "类债分红模型未通过真自由现金流覆盖/真股息资格校验（需股息率≥3%、非停分红、3年FCF>0 且覆盖分红≥0.8、扣合同负债负债率≤0.68）："
+                  "降为 reference_only 仅作参考", "reference_only")
+            gaps.append("自由现金流未覆盖分红或不满足真类债资格，不构成类债保护")
+
+    # ---- 律 3：未兑现扩张锁运行率 ----
+    for u in units:
+        if u.get("topology") == "T6" or u.get("role") == "pass_through_trade":
+            continue
+        for v in (u.get("variables") or []):
+            lbl = str(v.get("label") or "") + str(v.get("id") or "")
+            unit = str(v.get("unit") or "")
+            ug = unit_group(unit)
+            is_vol_like = (
+                v.get("var_role") in ("qty", "volume", "capacity")
+                or (ug == "volume" and any(tok in unit for tok in ("吨", "台", "辆", "套", "条", "颗", "件", "P", "GW", "GWh", "MWh", "TEU", "头", "只", "间", "户")))
+                or re.search(r"销量|产量|出货|交付|产能|用户数|门店数", lbl)
+            )
+            if not is_vol_like:
+                continue
+            base_v = _f(v.get("base"))
+            rr = _v4_actual_run_rate(v, raw, fx, bp)
+            if base_v is None or rr is None or rr <= 0:
+                continue
+            deliv_verified = bool(v.get("delivery_verified"))
+            ab = str(v.get("anchor_basis") or "")
+            if ab.startswith("verified_evidence:"):
+                ev = ev_by.get(ab.split(":", 1)[1])
+                if isinstance(ev, dict) and ev.get("quote_verified") is True:
+                    txt = str(ev.get("fact_summary") or "") + str(ev.get("verbatim_quote") or "")
+                    if not any(w in txt for w in ("规划", "预计", "拟", "目标", "计划", "可研")):
+                        deliv_verified = True
+            if base_v > rr * 1.15 and not deliv_verified:
+                old_t = (v.get("low"), v.get("base"), v.get("high"))
+                new_low = round(rr, 4)
+                v["low"] = new_low
+                if _f(v.get("base")) is None or float(v["base"]) < new_low:
+                    v["base"] = new_low
+                if _f(v.get("high")) is not None and float(v["high"]) < new_low:
+                    v["high"] = new_low
+                v["run_rate_locked"] = new_low
+                _cap_status("reference_only")
+                _rule("system", "UNREALIZED_EXPANSION_LOCK",
+                      f"{u.get('name')}.{v.get('label')} 基准 {base_v} 高于最新单季年化/现成运行率 {round(rr,2)} 超 15% 且无已验真实交付，"
+                      f"bear 锁当前运行率（原三档 {old_t} → low={new_low}）", "bear_lock_and_reference")
+                gaps.append(f"{u.get('name')}.{v.get('label')} 未兑现扩张已锁定当前运行率 {new_low}，状态降为 reference_only")
+
+    # ---- 律 4：跨周期暴利顶 / 衰退低 ROIC PE 封顶（仅公司自身财务序列） ----
+    roe = fm["roe"]
+    gm_now, gm_med = fm["gm_now"], fm["gm_med"]
+    capex_to_ocf = _f(fx.get("capexToOcf5y"))
+    fixed_asset_ratio = None
+    try:
+        b0 = ((raw.get("finance") or {}).get("balance") or [{}])[0]
+        if isinstance(b0, dict):
+            fa = (_f(b0.get("fixed_asset")) or 0.0) + (_f(b0.get("cip")) or 0.0)
+            ta = _f(b0.get("total_assets"))
+            if ta and ta > 0:
+                fixed_asset_ratio = fa / ta
+    except Exception:  # noqa: BLE001
+        fixed_asset_ratio = None
+    is_light_asset = bool((capex_to_ocf is not None and capex_to_ocf < 0.25) and (fixed_asset_ratio is None or fixed_asset_ratio < 0.2))
+    is_peak = (not is_light_asset) and (
+        (roe is not None and roe > 35.0)
+        or (gm_now is not None and gm_med is not None and gm_now > gm_med + 15.0)
+    )
+    if is_peak:
+        _cap_status("reference_only")
+        annual_revs = [_f(a.get("revenue")) for a in fm["annual"][:5]]
+        annual_revs = [x for x in annual_revs if x is not None and x > 0]
+        latest_rev = annual_revs[0] if annual_revs else None
+        med_rev = sorted(annual_revs)[len(annual_revs) // 2] if annual_revs else None
+        scale = 1.0
+        if latest_rev and med_rev and med_rev > 0 and latest_rev > 0 and med_rev < latest_rev:
+            scale = max(0.2, med_rev / latest_rev)
+            for u in units:
+                for v in (u.get("variables") or []):
+                    if (unit_group(str(v.get("unit") or "")) == "price" or v.get("var_role") in ("price", "asp")):
+                        ba = _f(v.get("base"))
+                        if ba is not None and ba > 0:
+                            nba = round(ba * scale, 4)
+                            lo = _f(v.get("low"))
+                            hi = _f(v.get("high"))
+                            v["base"] = nba
+                            if lo is not None and lo > nba:
+                                v["low"] = nba
+                            if hi is not None and hi < nba:
+                                v["high"] = nba
+            _rule("system", "PEAK_PRICE_NORMALIZED",
+                  f"暴利顶信号（ROE={round(roe,1) if roe is not None else '—'}%，毛利率={round(gm_now,1) if gm_now is not None else '—'}% vs 5年中位 {round(gm_med,1) if gm_med is not None else '—'}%）"
+                  f"：中性价格按近 4~5 年营收中位反推拉回 ×{round(scale,3)}", "reference_only")
+        # PB 交叉封顶：(上年末普通股净资产 + 当年预计利润) × 历史中枢 PB
+        ev_mid = _v4_safe_eval(bp, raw, fx)
+        base_profit = None
+        base_mcap = None
+        if ev_mid:
+            base_profit = _f(((ev_mid.get("scenario_details") or {}).get("base") or {}).get("parent_profit"))
+            base_mcap = _f((ev_mid.get("caps") or {}).get("baseCap"))
+        anc = fx.get("marketImpliedAnchors") if isinstance(fx.get("marketImpliedAnchors"), dict) else {}
+        pb_info = anc.get("pb") if isinstance(anc.get("pb"), dict) else {}
+        pb_med = _f(pb_info.get("median"))
+        if pb_med is None:
+            vh = raw.get("valuation_history") if isinstance(raw.get("valuation_history"), dict) else {}
+            pbh = vh.get("pb_mrq") if isinstance(vh.get("pb_mrq"), dict) else {}
+            pb_med = _f(pbh.get("median"))
+        ord_eq = fm["ordinaryEquity"] or fm["equity"]
+        if pb_med and ord_eq and ord_eq > 0 and base_profit is not None:
+            cap_mcap = round((ord_eq + max(0.0, base_profit)) * pb_med, 2)
+            if base_mcap and base_mcap > cap_mcap and cap_mcap > 0:
+                fac = cap_mcap / base_mcap
+                if isinstance(bp.get("pe"), dict):
+                    bp["pe"] = _v4_scale_pe_dict(bp["pe"], fac)
+                for u in units:
+                    if isinstance(u.get("pe"), dict) and u.get("profit_mode") != "pb_equity":
+                        u["pe"] = _v4_scale_pe_dict(u["pe"], fac)
+                bp["_pb_cross_cap"] = {"capMcapYi": cap_mcap, "pbMedian": pb_med, "baseEquityYi": ord_eq,
+                                       "baseProfitYi": round(base_profit, 2), "scaleFactor": round(fac, 4)}
+                _rule("system", "PEAK_PB_CROSS_CAP",
+                      f"暴利顶 PB 交叉封顶：({round(ord_eq,1)}+预计利润{round(base_profit,1)})×历史中枢PB {round(pb_med,2)} = {cap_mcap} 亿，"
+                      f"原中性市值 {round(base_mcap,1)} 亿 → 按 ×{round(fac,3)} 压缩 PE", "reference_only")
+                gaps.append(f"暴利顶阶段按 (普通股净资产+预计利润)×历史中枢PB 交叉封顶 {cap_mcap} 亿元，状态降为 reference_only")
+            elif base_mcap and cap_mcap > 0:
+                bp["_pb_cross_cap"] = {"capMcapYi": cap_mcap, "pbMedian": pb_med, "baseEquityYi": ord_eq,
+                                       "baseProfitYi": round(base_profit, 2), "scaleFactor": 1.0}
+        if "PEAK_PRICE_NORMALIZED" not in [r.get("code") for r in rules] and "PEAK_PB_CROSS_CAP" not in [r.get("code") for r in rules]:
+            _rule("system", "PEAK_CROSS_CAP",
+                  "暴利顶信号触发：无历史PB中枢/预计利润数据做交叉封顶，直接降为 reference_only", "reference_only")
+            gaps.append("暴利顶阶段缺少历史PB中枢交叉验证，状态降为 reference_only")
+
+    # 衰退低 ROIC PE 上限 14~15x（不抬下限；仅压缩上限）
+    rev_yoy, deduct_yoy = fm["rev_yoy"], fm["deduct_yoy"]
+    double_decline = (rev_yoy is not None and rev_yoy < 0 and deduct_yoy is not None and deduct_yoy < 0)
+    low_cagr = (fm["rev_cagr3"] is not None and fm["rev_cagr3"] < 3.0 and fm["roic"] is not None and fm["roic"] < 10.0)
+    if double_decline or low_cagr:
+        def _cap_unit_pe(pe_obj):
+            return _v4_cap_pe_upper(pe_obj, 15.0)
+        if isinstance(bp.get("pe"), dict):
+            bp["pe"] = _cap_unit_pe(bp["pe"])
+        for u in units:
+            if u.get("profit_mode") in ("pb_equity", "dividend_bond", "event_mcap") or u.get("topology") in ("T6",):
+                continue
+            if isinstance(u.get("pe"), dict):
+                u["pe"] = _cap_unit_pe(u["pe"])
+            for v in (u.get("variables") or []):
+                if _v4_is_pe_multiple_var(v):
+                    vals = sorted(min(float(v[k]), 15.0) for k in ("low", "base", "high") if _f(v.get(k)) is not None)
+                    if len(vals) == 3:
+                        v["low"], v["base"], v["high"] = [round(x, 4) for x in vals]
+                        _rule("system", "DECLINE_PE_VAR_CAP",
+                              f"衰退/低增长 PE 上限同步压缩变量[{v.get('label') or v.get('id')}]三档至 ≤15x")
+        _rule("system", "DECLINE_PE_CAP",
+              f"营收与扣非双降或 3 年营收 CAGR<3% 且 ROIC<10%（营收同比={rev_yoy if rev_yoy is None else round(rev_yoy,1)}%，"
+              f"扣非同比={deduct_yoy if deduct_yoy is None else round(deduct_yoy,1)}%，营收CAGR3={fm['rev_cagr3'] if fm['rev_cagr3'] is None else round(fm['rev_cagr3'],1)}%，"
+              f"ROIC={fm['roic']}）：权益 PE 上限压至 15x（不抬下限）")
+
+    # ---- 律 5：资产负债表清偿优先 + 刚性成本杠杆 ----
+    # 普通股净资产变量扣永续债/其他权益工具
+    ord_eq = fm["ordinaryEquity"] or fm["equity"]
+    if fm["ordinaryEquity"] is not None and fm["equity"] is not None and fm["ordinaryEquity"] < fm["equity"] - 1e-6:
+        for u in units:
+            for v in (u.get("variables") or []):
+                lbl = str(v.get("label") or "") + str(v.get("id") or "")
+                is_eq_var = (v.get("var_role") in ("equity", "book_equity") or u.get("profit_mode") == "pb_equity" and any(w in lbl for w in ("净资产", "权益", "equity")))
+                if not is_eq_var:
+                    continue
+                ba = _f(v.get("base"))
+                if ba is None or ba <= 0 or fm["ordinaryEquity"] <= 0:
+                    continue
+                if ba > fm["ordinaryEquity"] * 1.01:
+                    fac = fm["ordinaryEquity"] / ba
+                    for k in ("low", "base", "high"):
+                        if _f(v.get(k)) is not None:
+                            v[k] = round(float(v[k]) * fac, 4)
+                    _rule("system", "OTHER_EQUITY_DEDUCTED",
+                          f"普通股权益变量 {v.get('label') or v.get('id')} 按扣除其他权益工具/永续债后的普通股净资产 "
+                          f"{round(fm['ordinaryEquity'],2)} 亿校正（原 {round(ba,2)} 亿，×{round(fac,4)}）")
+                    gaps.append("普通股权益已扣除其他权益工具（永续债/优先股）后建模")
+    ex_contract = _f(fx.get("exContractDebtRatio"))
+    roe = fm["roe"]
+    fcf3 = _f(fx.get("fcf3ySum"))
+    ev_true_pe = _f(fx.get("truePeFullObligationNetCash")) or _f(fx.get("truePeFullLiabExContractLiab")) or _f(fx.get("truePeIbMarketCapAfterNetCash"))
+    # 含债真实回本年数 (baseCap + netIbDebt) / 前瞻归母利润：仅对真正净有息负债且净有息债/市值>25% 的非存款类生效（V3 EV 门禁同口径）
+    ev_payback = None
+    ev_payback_bad = False
+    try:
+        _ev_l5 = _v4_safe_eval(bp, raw, fx)
+        _caps_l5 = (_ev_l5 or {}).get("caps") or {}
+        _base_cap_l5 = _f(_caps_l5.get("baseCap"))
+        _fwd_np_l5 = _f((((_ev_l5 or {}).get("scenario_details") or {}).get("base") or {}).get("parent_profit"))
+        if _fwd_np_l5 is None or _fwd_np_l5 <= 0:
+            _fwd_np_l5 = _f(fx.get("sustainableProfit")) or _f(fx.get("normalProfitRef")) or fm["np_ttm"]
+        _nibd_l5 = _f(fx.get("netIbDebt"))
+        _mcap_l5 = _f(fx.get("mcap")) or _f(((raw.get("quote") or {}).get("market_cap")))
+        if (_base_cap_l5 and _base_cap_l5 > 0 and _nibd_l5 is not None and _nibd_l5 > 0
+                and _mcap_l5 and _mcap_l5 > 0 and (_nibd_l5 / _mcap_l5) > 0.25
+                and _fwd_np_l5 is not None and _fwd_np_l5 > 0):
+            ev_payback = round((_base_cap_l5 + _nibd_l5) / _fwd_np_l5, 2)
+            ev_payback_bad = bool(ev_payback > 20.0)
+    except Exception:  # noqa: BLE001
+        ev_payback = None
+        ev_payback_bad = False
+    if (not _v4_is_deposit_structure(raw, fx, bp) and ex_contract is not None and ex_contract > 0.60
+            and roe is not None and roe < 20.0 and ((fcf3 is not None and fcf3 < 0) or ev_payback_bad)):
+        _cap_status("reference_only")
+        _rule("system", "BALANCE_SHEET_PRIORITY",
+              f"扣合同负债真实负债率 {round(ex_contract*100,1)}%>60%、ROE {round(roe,1)}%<20%，"
+              f"且近3年累计FCF={fcf3}亿 / 含债真实回本年数={ev_payback} 超标：清偿优先，封顶 reference_only 不给可执行买点",
+              "reference_only")
+        gaps.append("资产负债表清偿优先：高扣合同负债负债率叠加低 ROE 与失血/含债回本偏长，仅给参考区间不给可执行买点")
+
+    # 薄利业务刚性成本压力测试（合并净利率<8%）
+    nm = fm["net_margin"]
+    rev_m = fm["revenue_for_margin"]
+    np_m = fm["np_ttm"]
+    if nm is not None and nm < 8.0:
+        if nm > 0 and np_m is not None and rev_m and rev_m > 0:
+            for cut in (5, 10):
+                evap = cut / nm * 100.0
+                new_np = np_m - rev_m * cut / 100.0
+                stress_tests.append({
+                    "scenario": f"终端降价{cut}%", "profit_evaporation_pct": round(evap, 1),
+                    "new_profit_yi": round(new_np, 2),
+                    "note": f"净利率 {round(nm,1)}% 下刚性成本不变，终端降价 {cut}% 使净利润蒸发约 {round(evap,1)}%（{round(np_m,2)}→{round(new_np,2)} 亿元）",
+                })
+        else:
+            for cut in (5, 10):
+                stress_tests.append({
+                    "scenario": f"终端降价{cut}%", "profit_evaporation_pct": None, "new_profit_yi": None,
+                    "note": f"合并净利率 {round(nm,1)}%（≤0）：终端降价 {cut}% 将直接放大亏损，刚性成本缺乏缓冲",
+                })
+        _rule("system", "THIN_MARGIN_STRESS", "合并净利率低于 8%：已计算终端降价 5%/10% 的刚性成本利润蒸发压力测试", "sensitivity_first")
+
+    # ---- 律 6：纯财务韧性折扣 + 定量触发器 / bullCap 减仓线 ----
+    gm_traj = fx.get("gm3yTrajectory") if isinstance(fx.get("gm3yTrajectory"), dict) else {}
+    gm_range = fm["gm_range"]
+    if gm_traj.get("range_pp") is not None:
+        gm_range = _f(gm_traj.get("range_pp")) if gm_range is None else max(gm_range, _f(gm_traj.get("range_pp")) or 0.0)
+    gm_mono = bool(gm_traj.get("monotonic_decline_3y"))
+    profit_stable = bool(gm_med is not None and gm_med > 10 and (gm_range is None or gm_range <= 10.0) and not gm_mono)
+    fcf_conv = _f(fx.get("fcfConversion"))
+    if fcf3 is not None and fcf3 < 0:
+        fcf_cls = "weak"
+    elif fcf_conv is not None and fcf_conv >= 0.8:
+        fcf_cls = "strong"
+    elif fcf_conv is not None and fcf_conv < 0.4:
+        fcf_cls = "weak"
+    else:
+        fcf_cls = "medium"
+    if ex_contract is not None:
+        balance_cls = "strong" if ex_contract <= 0.45 else ("weak" if ex_contract > 0.65 else "medium")
+    else:
+        nibd = _f(fx.get("netIbDebt"))
+        balance_cls = "strong" if (nibd is not None and nibd <= 0) else "medium"
+    moat_evidence = False
+    for ev in ev_by.values():
+        if not isinstance(ev, dict):
+            continue
+        txt = " ".join(str(ev.get(k) or "") for k in ("fact_summary", "verbatim_quote", "structural_fact"))
+        if ev.get("quote_verified") is True and any(w in txt for w in ("最低成本", "成本领先", "成本优势", "成本最低", "规模优势", "护城河")):
+            moat_evidence = True
+            break
+        if (ev.get("quote_verified") is True and ev.get("numeric_value") is not None
+                and "元/" in str(ev.get("unit") or "") and any(w in txt for w in ("完全成本", "单位成本"))):
+            moat_evidence = True
+            break
+    strong_n = sum([1 if profit_stable else 0, 1 if fcf_cls == "strong" else 0,
+                    1 if balance_cls == "strong" else 0, 1 if moat_evidence else 0])
+    weak_n = sum([1 if (gm_mono or (gm_range is not None and gm_range > 15.0)) else 0,
+                  1 if fcf_cls == "weak" else 0, 1 if balance_cls == "weak" else 0])
+    fragile = bool((nm is not None and nm < 8.0) or (fcf3 is not None and fcf3 < 0)
+                   or (ex_contract is not None and ex_contract > 0.65)
+                   or (roe is not None and roe < 5.0))
+    # V4.1：周期底部成本龙头校准（薄利/低 ROE 不等于脆弱组装厂）
+    _ord_eq_6 = fm["ordinaryEquity"] or fm["equity"]
+    _nibd_6 = _f(fx.get("netIbDebt"))
+    _lev_ratio_6 = (_nibd_6 / _ord_eq_6) if (_nibd_6 is not None and _ord_eq_6 and _ord_eq_6 > 0) else None
+    _fcf_ok_6 = bool((fcf3 is not None and fcf3 > 0) or bool(fx.get("capexHarvestInflection")))
+    _bottom_distress = bool((nm is not None and nm < 8.0) or (roe is not None and roe < 5.0))
+    _cost_leader_fin = bool((gm_med is not None and gm_med >= 15.0) and _fcf_ok_6
+                            and _lev_ratio_6 is not None and _lev_ratio_6 <= 0.75)
+    _cycle_cost_leader = bool(_bottom_distress and _cost_leader_fin
+                              and ((fm["np_ttm"] is not None and fm["np_ttm"] <= 0)
+                                   or (fm["roic"] is not None and fm["roic"] >= 6.0)))
+    if _cycle_cost_leader:
+        fragile = False
+    if _cycle_cost_leader:
+        if moat_evidence:
+            safety_discount = 0.9 if fcf_cls in ("strong", "medium") else 0.85
+        else:
+            safety_discount = 0.8
+        _rule("system", "CYCLE_COST_LEADER_RESILIENCE",
+              f"周期底部成本龙头豁免薄利脆弱误判（5年毛利中位={gm_med}≥15、3年FCF/过峰与杠杆≤0.75满足、"
+              f"已核成本护城河={moat_evidence}）→ 安全边际折扣 {safety_discount}", "discount")
+    elif strong_n >= 3 and weak_n == 0 and not fragile:
+        safety_discount = 0.9
+    elif weak_n >= 2 or fcf_cls == "weak" or fragile:
+        safety_discount = 0.7
+    else:
+        safety_discount = 0.8
+    if fragile and safety_discount > 0.8:
+        safety_discount = 0.8
+    resilience = {
+        "profitStable": profit_stable, "gmMedian": gm_med, "gmRangePp": gm_range,
+        "gmMonotonicDecline3y": gm_mono, "fcfClass": fcf_cls, "fcfConversion": fcf_conv,
+        "balanceClass": balance_cls, "exContractDebtRatio": ex_contract,
+        "netMarginPct": round(nm, 2) if nm is not None else None,
+        "moatEvidenceVerified": moat_evidence, "strongCount": strong_n, "weakCount": weak_n,
+        "fragile": fragile, "safetyDiscount": safety_discount,
+    }
+    _rule("system", "RESILIENCE_DISCOUNT",
+          f"纯财务韧性四指标（毛利稳定={profit_stable}, FCF={fcf_cls}, 负债={balance_cls}, 已核护城河={moat_evidence}）"
+          f"→ 安全边际折扣 {safety_discount}；脆弱业务不得给 0.9", "discount")
+
+    # 定量触发器（由叶变量三档反算；V4.1 剔除倍数变量与零带宽单点变量 + 负基准修复）
+    triggers: list[dict] = []
+    leaf_vars = []
+    for u in units:
+        if u.get("topology") == "T6" or u.get("role") == "pass_through_trade":
+            continue
+        for v in (u.get("variables") or []):
+            ba0 = _f(v.get("base"))
+            if ba0 is None:
+                continue
+            if _v4_is_multiple_var(v):
+                continue
+            _role0 = str(v.get("var_role") or "").lower()
+            _lbl0 = str(v.get("label") or "") + str(v.get("id") or "")
+            if fm["np_ttm"] is not None and fm["np_ttm"] <= 0 and ba0 <= 0 and (
+                    _role0 in ("profit", "equity") or any(w in _lbl0 for w in ("利润", "净利", "净资产"))):
+                continue  # TTM 亏损股禁止用负数利润变量生成“-12/-10/-8”式触发线
+            lo0, hi0 = _f(v.get("low")), _f(v.get("high"))
+            if lo0 is None or hi0 is None:
+                continue
+            if abs(hi0 - lo0) <= max(1e-6, 0.01 * abs(ba0)):
+                continue  # 零带宽单点常数不作为触发器
+            role_pri = {"qty": 0, "price": 1, "profit": 0, "equity": 0, "backlog": 1,
+                        "margin": 2, "cost": 2, "revenue": 1}.get(str(v.get("var_role") or ""), 3)
+            leaf_vars.append((role_pri, u, v))
+    leaf_vars.sort(key=lambda x: x[0])
+    for _, u, v in leaf_vars[:4]:
+        if len(triggers) >= 2:
+            break
+        lbl = str(v.get("label") or v.get("id") or "")
+        unit = str(v.get("unit") or "")
+        lo, ba, hi = _f(v.get("low")), _f(v.get("base")), _f(v.get("high"))
+        if None in (lo, ba, hi):
+            continue
+        if _v4_trigger_dup(lbl, triggers):
+            continue
+        direction = str(v.get("direction") or "higher_better")
+        if direction == "lower_better":
+            confirm_v, falsify_v = lo, hi
+            confirm_txt = f"持续 ≤ {_fmt_t(confirm_v)}{unit}（乐观/低成本档）"
+            falsify_txt = f"高于 {_fmt_t(falsify_v)}{unit}（保守档）"
+            action = f"降至 ≤{_fmt_t(confirm_v)}{unit} 兑现乐观情景；升破 {_fmt_t(falsify_v)}{unit} 下修至悲观情景并减仓"
+        else:
+            confirm_v, falsify_v = hi, lo
+            confirm_txt = f"持续 ≥ {_fmt_t(confirm_v)}{unit}（乐观档）"
+            falsify_txt = f"跌破 {_fmt_t(falsify_v)}{unit}（保守档）"
+            action = f"达到 ≥{_fmt_t(confirm_v)}{unit} 兑现乐观情景并分批减仓；跌破 {_fmt_t(falsify_v)}{unit} 下修至悲观情景"
+        triggers.append({
+            "t": f"{u.get('name') or ''} · {lbl}（当前基准 {_fmt_t(ba)}{unit}）",
+            "confirm": confirm_txt, "falsify": falsify_txt, "action": action,
+        })
+        trigger_hints.append(f"{u.get('name') or ''}{lbl}：基准 {_fmt_t(ba)}{unit}，乐观 {_fmt_t(hi)}{unit} / 保守 {_fmt_t(lo)}{unit}")
+
+    # 单点利润/无带宽度量：按基准归母净利 ±10% + 毛利率/扣非/现金流自动生成真实带宽度量
+    auto_tr: list[dict] = []
+    _np_ttm_t = fm["np_ttm"]
+    if _np_ttm_t is not None and _np_ttm_t > 0:
+        _hi_t, _lo_t = round(_np_ttm_t * 1.10, 2), round(_np_ttm_t * 0.90, 2)
+        auto_tr.append({
+            "t": "滚动归母净利润", "confirm": f"滚动归母净利 ≥ {_hi_t}亿元（基准 +10%）",
+            "falsify": f"跌破 {_lo_t}亿元（基准 -10%）",
+            "action": "高于 +10% 确认景气上修；低于 -10% 下修至悲观档并减仓",
+        })
+    elif _np_ttm_t is not None and _np_ttm_t <= 0:
+        auto_tr.append({
+            "t": "扣非归母与经营现金流",
+            "confirm": "单季及滚动扣非归母净利扭亏转正（>0亿元）且经营现金流净额为正",
+            "falsify": "单季及滚动扣非归母净利继续为负或经营现金流净额转负",
+            "action": "扭亏且现金流转正确认修复；继续恶化维持谨慎并降低仓位",
+        })
+    _gm_t, _dy_t = fm.get("gm_now"), fm.get("deduct_yoy")
+    if _gm_t is not None:
+        auto_tr.append({
+            "t": "单季毛利率与扣非同比",
+            "confirm": f"单季毛利率不低于 {round(float(_gm_t), 1)}% 且扣非同比不再恶化",
+            "falsify": "单季毛利率环比下滑超2个百分点或扣非同比明显恶化",
+            "action": "毛利与扣非同步走弱则下修情景权重并降低仓位",
+        })
+    if len(auto_tr) < 2:
+        auto_tr.append({
+            "t": "经营现金流与资产负债安全垫",
+            "confirm": "经营现金流为正且扣合同负债真实负债率不上升",
+            "falsify": "经营现金流转负或真实负债率明显上升",
+            "action": "恶化则降低仓位并复核清偿优先底线",
+        })
+    for _at in auto_tr:
+        if len(triggers) >= 2:
+            break
+        if not _v4_trigger_dup(_at["t"], triggers):
+            triggers.append(_at)
+
+    # bullCap 乐观兑现减仓线（用当前模型评估的 bullCap 反算股价）
+    ev_caps = _v4_safe_eval(bp, raw, fx)
+    caps_now = (ev_caps or {}).get("caps") or {}
+    bull_sell = None
+    shares = _f(fx.get("shares"))
+    if bull_sell is None and shares and shares > 0 and caps_now.get("bullCap"):
+        bp_price = round(float(caps_now["bullCap"]) / shares, 2)
+        bull_sell = {
+            "bullPrice": bp_price,
+            "price": round(bp_price * 0.9, 2),
+            "note": f"乐观档目标价 {bp_price} 元；进入其 90%（{round(bp_price * 0.9, 2)} 元）以上分批兑现减仓",
+        }
+
+    final_status = status_cap
+    if final_status == "reliable" and non_fact_vars:
+        final_status = "reference_only"
+    actionable = bool(final_status == "reliable")
+    if final_status == "reference_only":
+        actionable = False
+
+    if stress_tests:
+        notes.append("薄利刚性成本压力测试已写入敏感性首行")
+    notes.extend([r["detail"] for r in rules[:8]])
+
+    return {
+        "blueprint": bp,
+        "status": final_status,
+        "actionable_buy": actionable,
+        "safety_discount": safety_discount,
+        "discount_origin": "system",
+        "discount_reason": f"纯财务韧性折扣（强项 {strong_n}/4，弱项 {weak_n}，脆弱={fragile}）",
+        "minority_ratio": _f(fx.get("minorityRatioEst")) or 0.0,
+        "minority_ratio_override": None,
+        "rules": rules,
+        "notes": notes,
+        "gaps": gaps,
+        "trigger_hints": trigger_hints,
+        "triggers": triggers,
+        "bullCapSellLine": bull_sell,
+        "stress_tests": stress_tests,
+        "dimension_errors": dim_errors,
+        "provenance": {"counts": prov_counts, "coreVars": core_var_n, "nonFactVars": non_fact_vars[:8]},
+        "resilience": resilience,
+        "ref_buy_note": (f"参考买价按安全边际折扣 {safety_discount} 计算；脆弱业务不得给可执行买点" if final_status != "reliable" else ""),
+    }

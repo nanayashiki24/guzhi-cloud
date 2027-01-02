@@ -31,6 +31,144 @@ _BANK_KW = ("银行", "城商行", "农商行")
 _CONTRACT_MFG_KW = ("代工", "组装", "精密制造", "消费电子", "EMS", "ODM", "电子制造", "客户集中")
 
 
+
+
+def compute_clean_dividend(raw_data: dict, price: Optional[float] = None,
+                           annual: Optional[list] = None, np_ttm: Optional[float] = None) -> dict:
+    """V4.2 清洗股息率：严控分红年份时效性，根治“陈旧分红÷暴跌现价”幽灵高股息。
+
+    规则：
+    - latest_fy 为最新已披露年报年份；仅当年报期有分红记录时采用该年 DPS；
+    - 年报期无分红时，仅在年报刚披露 60 天内 + 近 370 天确有实际除息 + 最新年度及 TTM 归母均 >0 时临时回退 trailing；
+    - 其余一律判定最新财年已停分红 annual_dps=0 / dividend_yield=0，绝不回退抓取更早年度陈旧分红；
+    - 当期 np_ttm<=0 且近 370 天无实际除息：强制股息率 0 并标 dividendSuspended=True。
+    """
+    raw = raw_data if isinstance(raw_data, dict) else {}
+    q = raw.get("quote") or {}
+    dividend = raw.get("dividend") or []
+    fin = raw.get("finance") or {}
+    if annual is None:
+        annual = fin.get("annual") or []
+    if price is None:
+        price = _f(q.get("price"))
+    if np_ttm is None:
+        np_ttm = _f((fin.get("ttm") or {}).get("net_profit"))
+    quote_y = _f(q.get("dividend_yield"))
+    annual_dps = None
+    dividend_suspended = False
+    trailing_cash = 0.0
+    trailing_used = False
+    interim_dps_cur_year = None
+    if dividend:
+        cutoff = date.today() - timedelta(days=370)
+        by_year: dict[int, float] = {}
+        for rec in dividend:
+            if not isinstance(rec, dict):
+                continue
+            cash10 = _f(rec.get("cash_div_per_10"))
+            if not cash10 or cash10 <= 0:
+                continue
+            cash_ps = cash10 / 10.0
+            date_s = str(rec.get("date") or rec.get("ex_date") or "")[:10]
+            try:
+                y = int(date_s[:4])
+                if 1990 < y <= date.today().year:
+                    by_year[y] = by_year.get(y, 0.0) + cash_ps
+            except Exception:  # noqa: BLE001
+                pass
+            ex = str(rec.get("ex_date") or "")[:10]
+            if ex:
+                try:
+                    if date.fromisoformat(ex) >= cutoff:
+                        trailing_cash += cash_ps
+                        trailing_used = True
+                except ValueError:
+                    pass
+        latest_fy = None
+        last_row = None
+        for a in (annual or []):
+            py = str((a or {}).get("period") or "")[:4]
+            if py.isdigit():
+                yy = int(py)
+                if latest_fy is None or yy > latest_fy:
+                    latest_fy = yy
+                    last_row = a
+        if latest_fy is None:
+            latest_fy = date.today().year - 1 if date.today().month >= 6 else date.today().year - 2
+            last_row = (annual or [{}])[0] if annual else {}
+        # 兼容仅给 ex_date 的分红记录：除息年 = 财年 + 1 时归属该最近财年（如 2026-06 派发 2025 年度分红）
+        if latest_fy and by_year.get(latest_fy, 0) <= 0:
+            for rec in dividend:
+                if not isinstance(rec, dict) or rec.get("date"):
+                    continue
+                cash10 = _f(rec.get("cash_div_per_10"))
+                ex = str(rec.get("ex_date") or "")[:10]
+                if cash10 and cash10 > 0 and ex[:4].isdigit() and int(ex[:4]) == int(latest_fy) + 1:
+                    by_year[latest_fy] = by_year.get(latest_fy, 0.0) + cash10 / 10.0
+        latest_fy_np = _f((last_row or {}).get("net_profit"))
+        if latest_fy_np is None:
+            for a in (annual or []):
+                if str((a or {}).get("period") or "")[:4] == str(latest_fy):
+                    latest_fy_np = _f((a or {}).get("net_profit"))
+                    break
+        if by_year.get(latest_fy, 0) > 0:
+            annual_dps = round(by_year[latest_fy], 4)
+        else:
+            notice_date = None
+            for k in ("notice_date", "disclose_date", "ann_date", "publish_date"):
+                ds = str((last_row or {}).get(k) or "")[:10]
+                if ds:
+                    try:
+                        notice_date = date.fromisoformat(ds)
+                        break
+                    except ValueError:
+                        pass
+            if notice_date is None:
+                try:
+                    notice_date = date(int(latest_fy) + 1, 4, 30)
+                except Exception:  # noqa: BLE001
+                    notice_date = None
+            window_ok = bool(notice_date and 0 <= (date.today() - notice_date).days <= 60)
+            if (window_ok and trailing_used and latest_fy_np is not None and latest_fy_np > 0
+                    and np_ttm is not None and np_ttm > 0):
+                annual_dps = round(trailing_cash, 4)
+            else:
+                annual_dps = 0.0
+                dividend_suspended = True
+        cur_year = date.today().year
+        if cur_year > latest_fy and by_year.get(cur_year, 0) > 0:
+            interim_dps_cur_year = round(by_year[cur_year], 4)
+        if np_ttm is not None and np_ttm <= 0:
+            # 全池体检硬门槛 RF4=0：当期 TTM 亏损，无论是否有历史/近期除息记录，一律清洗股息率为 0 并标停分红
+            annual_dps = 0.0
+            dividend_suspended = True
+            div_yield = 0.0
+        elif annual_dps is not None:
+            if annual_dps <= 0:
+                div_yield = 0.0
+            elif price and price > 0:
+                div_yield = round(annual_dps / price * 100.0, 2)
+            else:
+                div_yield = quote_y
+        else:
+            div_yield = quote_y
+    else:
+        if np_ttm is not None and np_ttm <= 0:
+            div_yield = 0.0
+            dividend_suspended = True
+        else:
+            div_yield = quote_y
+    return {
+        "dividend_yield": div_yield,
+        "annual_dps": annual_dps,
+        "dividend_suspended": bool(dividend_suspended),
+        "trailing_cash": round(trailing_cash, 4),
+        "trailing_used": bool(trailing_used),
+        "interim_dps_cur_year": interim_dps_cur_year,
+        "latest_fy": latest_fy if dividend else None,
+    }
+
+
 def _f(v) -> Optional[float]:
     try:
         x = float(v)
@@ -279,55 +417,12 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
     _pm = compute_peer_medians(peer_data)
     peer_pe_median = _pm.get("pe")
 
-    # 股息率/分红
-    # 2026-12-30 修复：原按“近370天除息”汇总会把跨会计年度的中期+年度+下一年中期叠加
-    # （格力 000651 被算成4.0元/股、伊利 83.5亿含不同分配期间）。改为按报告期 `date` 年份
-    # 汇总“最近一个完整会计年度”的分红总额；无完整年度记录时才回退近370天口径。
-    div_yield = _f(quote.get("dividend_yield"))
-    annual_dps = None
-    if dividend:
-        cutoff = date.today() - timedelta(days=370)
-        by_year: dict[int, float] = {}
-        trailing_cash = 0.0
-        trailing_used = False
-        for rec in dividend:
-            cash10 = _f(rec.get("cash_div_per_10"))
-            if not cash10 or cash10 <= 0:
-                continue
-            cash_ps = cash10 / 10.0
-            date_s = str(rec.get("date") or rec.get("ex_date") or "")[:10]
-            try:
-                y = int(date_s[:4])
-                if 1990 < y <= date.today().year:
-                    by_year[y] = by_year.get(y, 0.0) + cash_ps
-            except Exception:
-                pass
-            ex = str(rec.get("ex_date") or "")[:10]
-            if ex:
-                try:
-                    if date.fromisoformat(ex) >= cutoff:
-                        trailing_cash += cash_ps
-                        trailing_used = True
-                except ValueError:
-                    pass
-        cur_year = date.today().year
-        # 最近一个“年报已出”的会计年度：年初（如 1 月）上一财年只有中期分红记录，年度分红要等 3–4 月年报，
-        # 此时不能把只含中期的上一年当作完整年度；以 finance.annual 的最新年报期为准，缺则按 6 月后切换。
-        latest_fy = None
-        for a in (annual or []):
-            py = str((a or {}).get("period") or "")[:4]
-            if py.isdigit():
-                latest_fy = max(latest_fy or 0, int(py))
-        if latest_fy is None:
-            latest_fy = cur_year - 1 if date.today().month >= 6 else cur_year - 2
-        full_years = [y for y in by_year if 1990 < y <= latest_fy and by_year[y] > 0]
-        if full_years:
-            annual_dps = round(by_year[max(full_years)], 4)
-        elif trailing_used:
-            annual_dps = round(trailing_cash, 4)
-        if annual_dps:
-            if price and price > 0:
-                div_yield = round(annual_dps / price * 100.0, 2)
+    # 股息率/分红（V4.2：严格清洗陈旧分红，杜绝停分红股出现幽灵高股息）
+    _dq = compute_clean_dividend(raw_data, price=price, annual=annual, np_ttm=np_ttm)
+    div_yield = _f(_dq.get("dividend_yield"))
+    annual_dps = _dq.get("annual_dps")
+    dividend_suspended = bool(_dq.get("dividend_suspended"))
+    interim_dps_cur_year = _dq.get("interim_dps_cur_year")
     if annual_dps and shares:
         annual_dividend_total = annual_dps * shares
     elif div_yield is not None and mcap:
@@ -414,6 +509,8 @@ def build_profile(raw_data: dict, peer_data: Optional[list] = None) -> StockProf
         "dividend_yield": round(div_yield, 2) if div_yield is not None else None,
         "annual_dps": annual_dps, "annual_dividend_total": round(annual_dividend_total, 2) if annual_dividend_total else None,
         "payout_ratio": payout_ratio, "dividend_records": len(dividend),
+        "dividend_suspended": dividend_suspended,
+        "interim_dps_cur_year": interim_dps_cur_year,
         "gross_margin": round(current_gm, 2) if current_gm is not None else None,
         "contract_mfg": contract_mfg, "contract_mfg_score": contract_mfg_score,
         "contract_mfg_hits": contract_mfg_hits,

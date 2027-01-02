@@ -617,3 +617,102 @@ def build_driver_user_prompt(code: str, data_context: str, peers_context: str, r
 
     lines.append("请一次性输出 JSON（正文汉字总量 2400~2800 字，严禁超量堆砌），不要输出任何计算好的市值/区间/买卖价格字段。")
     return nl.join(lines)
+
+
+def build_feature_writer_user_prompt(code: str, data_context: str, peers_context: str, recipe,
+                                     case_mind_cards: str, evidence_pack: dict,
+                                     plan: dict, model: dict, audit: dict,
+                                     thesis_review: dict | None = None) -> str:
+    """V4 feature_first 主文 writer prompt：注入 Stage1 侦查规划、Stage2 核验证据、
+    Stage3 定制模型、Stage4 审计规则/压测/定量触发器，沿用同一六节契约与 Python 权威数值。"""
+    from .feature_investigator import plan_brief
+    from .model_synthesizer import model_brief
+    from .verified_evidence import evidence_brief
+
+    nl = chr(10)
+    s = recipe.summary() if recipe is not None else {}
+    caps_s = s.get("caps") or {}
+    lines = [
+        f"请为 A 股 {code} 撰写估值报告的完整定性推演（正文汉字 2600~3200 字，不要超到 3800 字以上！只输出系统提示词规定的 JSON 字段，严禁输出任何估值数值字段；bullBearBalance 多空条目与权重由你输出）。",
+        "## 一、Python 权威估值结果（权威锚，只解释不改数字）",
+        f"- 估值状态 status={s.get('status')}（actionableBuy={s.get('actionableBuy')}；false 表示非高确定性可执行买点，保留参考买价，原因见审计纪律）",
+        f"- 三档市值 caps（亿元）：保守 bearCap={caps_s.get('bearCap')} / 中性 baseCap={caps_s.get('baseCap')} / 乐观 bullCap={caps_s.get('bullCap')}",
+        f"- 安全折扣 safetyDiscount={s.get('safetyDiscount')}（buyCap = 保守市值 × 折扣）",
+        f"- 估值模式={((s.get('driverTree') or {}).get('valuationMode'))}，商业拓扑={((s.get('driverTree') or {}).get('topology'))}，定价权生态位={((s.get('driverTree') or {}).get('pricingPower'))}",
+    ]
+    shares_hint = None
+    try:
+        shares_hint = (recipe.kpis or {}).get("shares")
+    except Exception:  # noqa: BLE001
+        shares_hint = None
+    if caps_s.get("bearCap") and shares_hint:
+        fl_p = round(caps_s["bearCap"] / shares_hint, 2)
+        mid_p = round(caps_s["baseCap"] / shares_hint, 2)
+        fh_p = round(caps_s["bullCap"] / shares_hint, 2)
+        buy_p = round(fl_p * float(s.get("safetyDiscount") or 0.7), 2) if s.get("actionableBuy") else None
+        lines.append(f"- 对应股价区间：合理区间 [{fl_p}, {fh_p}] 元、中枢 {mid_p} 元、可执行买点 buyZone={buy_p} 元（无买点写 None）")
+
+    lines.append("## 二、Python 算术摘要与定量触发器")
+    for st in (s.get("formulaSteps") or [])[:14]:
+        lines.append(f"- {str(st)[:220]}")
+    ts = (s.get("driverTree") or {}).get("topSensitivity")
+    if ts:
+        lines.append(f"- 最敏感变量（Python 实测）：{ts.get('label')} 每变动 10%，估值中枢变动约 {ts.get('delta10PctProfitImpactPct')}%")
+    if s.get("downsideFloor"):
+        fl = s["downsideFloor"]
+        lines.append(f"- 资产参考底：{fl.get('formulaText')} → 每股约 {fl.get('floorPrice')} 元（资产清算参考，非目标价）")
+    for st in (audit.get("stress_tests") or [])[:4]:
+        lines.append(f"- [压力测试] {st.get('scenario')}：{st.get('note')}")
+    for tr in (audit.get("triggers") or [])[:4]:
+        if isinstance(tr, dict):
+            lines.append(f"- [定量触发器] {tr.get('t')}｜确认：{tr.get('confirm')}｜证伪：{tr.get('falsify')}｜动作：{tr.get('action')}")
+    bsl = audit.get("bullCapSellLine")
+    if isinstance(bsl, dict):
+        lines.append(f"- 乐观兑现减仓线：{bsl.get('note')}")
+
+    lines.append("## 三、Stage1 企业特征侦查规划（写作必须体现其真实利润引擎/矛盾/取证逻辑）")
+    lines.append(plan_brief(plan, 900))
+
+    lines.append("## 四、Stage2 已核验取证包（可直接引用已核验数值；未通过原句核验的只能作叙事参考，不得写成事实）")
+    lines.append(evidence_brief(evidence_pack, 1100))
+
+    lines.append("## 五、Stage3 定制算术模型（解释为什么这样选锚与拆桥）")
+    lines.append(model_brief(model, 1100))
+
+    lines.append("## 六、Stage4 通用保全规则与缺口（必须纳入 gaps 与 weighing，解释为什么给/不给可执行买点）")
+    for r in (audit.get("rules") or [])[:10]:
+        if isinstance(r, dict):
+            lines.append(f"- [{r.get('code')}] {str(r.get('detail') or '')[:160]}")
+    for g0 in (audit.get("gaps") or [])[:5]:
+        lines.append(f"- 缺口：{str(g0)[:140]}")
+    fx = s.get("forensics") or {}
+    if fx.get("redFlags"):
+        lines.append("## 七、财务体检红旗（第一节 traps 必须优先覆盖）")
+        for f in fx["redFlags"][:8]:
+            lines.append(f"- [{f.get('severity')}] {f.get('metric')}：{f.get('note')}")
+    if fx.get("netIbDebt") is not None:
+        lines.append(f"- 净有息负债 {fx.get('netIbDebt')} 亿、广义现金 {fx.get('broadCash')} 亿、按净利还债年数 {fx.get('ibRepayYears')} 年；近三年累计 FCF {fx.get('fcf3ySum')} 亿，FCF/净利转化 {fx.get('fcfConversion')}")
+
+    if thesis_review:
+        lines.append(f"## 八、上期假设追踪（若有变化在 gaps/weighing 交代）：{str(thesis_review.get('summary') or '')[:160]}")
+
+    lines.append("## 九、同构原案例思维卡（只借鉴原作者怎么找锚/去水分，事实以本案底座为准）")
+    lines.append(str(case_mind_cards or "")[:900])
+
+    lines.append("## 十、底座核心数据（行情/近 6 单季/年度/分部/资产负债/同业）")
+    lines.append(str(data_context or "")[:6500])
+    if peers_context:
+        lines.append("## 十一、同业基本面与估值明细（peersNote 与 peerBullets 必须基于这些数据）")
+        lines.append(str(peers_context)[:2200])
+
+    ref_supp = load_reference_supplement(str(data_context or ""))
+    if ref_supp:
+        lines.append("## 十二、方法论参考库（内化应用，不要在文中写“根据某文档”）")
+        lines.append(ref_supp[:6000])
+
+    lines.append("## 写作强制要求")
+    lines.append("- 必须把 Stage1 的真实利润引擎/核心矛盾、Stage3 的定制建模理由与拆桥逻辑写进核心逻辑与多空权衡，禁止写成通用模板套话；")
+    lines.append("- 第六节 triggers 前两条必须优先采用上方【定量触发器】的变量阈值与动作（可精简文字但不得改数字），可再补充其他跟踪指标；")
+    lines.append("- 严禁出现代码变量名（如 u1_*）、原作者笔名/账号、AI/模型/系统组件名；引用证据必须区分“已核验事实”与“估算假设”；")
+    lines.append("- 请一次性输出系统提示词规定的完整 JSON，正文汉字总量 2600~3200 字，不要重复输出任何已由 Python 算好的市值/区间/价格字段。")
+    return nl.join(lines)
