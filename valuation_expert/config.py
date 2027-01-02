@@ -74,7 +74,7 @@ class BatchConfig:
 
 @dataclass
 class PipelineConfig:
-    mode: str = "driver_tree"          # driver_tree（V3 兼容对照）/ feature_first（V4 四步侦查式无硬编码主路径，验收后切默认）/ legacy（旧 Playbook Recipe）
+    mode: str = "feature_first"        # feature_first（默认：V4 四步侦查式无硬编码主路径）/ driver_tree（V3 兼容对照）/ legacy（旧 Playbook Recipe）
     red_team_enabled: bool = False     # 默认关闭：不自动为前 15% 标的加跑红队 LLM
     announcements_enabled: bool = True # 近 180 天公告直连（未配置端点时自动降级）
 

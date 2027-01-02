@@ -13,8 +13,8 @@ on:
         description: "指定代码（逗号分隔，可选；留空=全池）"
         default: ""
       shard_size:
-        description: "每片股票数（单账号 cg2api 串行，80 只约 150 分钟，在 300 分钟预算内；减少分片排队开销）"
-        default: "80"
+        description: "每片股票数（单账号串行，50 只约 150 分钟，在 300 分钟预算内留足安全余量）"
+        default: "50"
       limit:
         description: "只取前 N 只（调试用，0=不限）"
         default: "0"
@@ -25,8 +25,8 @@ on:
         description: "Layer 2 独立空头红队自动核验候选买点数量（0=关闭；schedule 周更默认自动 60，手动可设）"
         default: "0"
       pipeline_mode:
-        description: "估值管线模式（driver_tree=默认 / feature_first=V4侦查式管线）"
-        default: "driver_tree"
+        description: "估值管线模式（feature_first=默认V4侦查式管线 / driver_tree=旧版对照）"
+        default: "feature_first"
       deploy_site:
         description: "是否部署到线上正式站（true=部署 / false=仅上传产物不部署，彩排专用）"
         default: "true"
@@ -78,10 +78,10 @@ jobs:
       - id: gen
         env:
           CODES: ${{ inputs.codes || '' }}
-          SHARD_SIZE: ${{ inputs.shard_size || '80' }}
+          SHARD_SIZE: ${{ inputs.shard_size || '50' }}
           LIMIT: ${{ inputs.limit || '0' }}
         run: |
-          SHARD_SIZE="${SHARD_SIZE:-80}"
+          SHARD_SIZE="${SHARD_SIZE:-50}"
           LIMIT="${LIMIT:-0}"
           if [ -n "$CODES" ]; then
             M=$(python scripts/make_shards.py --size "$SHARD_SIZE" --codes "$CODES")
@@ -148,7 +148,7 @@ jobs:
           GUZHI_LLM_MAX_CONCURRENCY: "1"
           GUZHI_SEARCH_SUPPLEMENT: "1"
           GUZHI_LIVE_BASE: "https://guzhi-cloud.pages.dev"
-          GUZHI_PIPELINE_MODE: ${{ inputs.pipeline_mode || 'driver_tree' }}
+          GUZHI_PIPELINE_MODE: ${{ inputs.pipeline_mode || 'feature_first' }}
           GUZHI_SHARD_BUDGET_MIN: "300"
           GUZHI_SHARD_BUDGET_RESERVE_MIN: "10"
           SHARD_CODES: ${{ matrix.codes }}

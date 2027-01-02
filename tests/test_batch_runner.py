@@ -20,6 +20,7 @@ def test_normalize_data_timestamp_current_no_warning():
 def test_value_single_transport_failure_skips_repair_round():
     eng = object.__new__(ValuationEngine)
     eng.config = SimpleNamespace(
+        pipeline=SimpleNamespace(mode="legacy"),
         method_routing=SimpleNamespace(enabled=False),
         output=SimpleNamespace(copy_templates=False, deploy_cf_pages=False),
         data=SimpleNamespace(timeout=1),
