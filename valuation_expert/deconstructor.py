@@ -1697,7 +1697,7 @@ def resolve_assumptions(bp: dict, profile, forensics: dict, raw_data: dict,
             _vol_ann_factor = 4.0 if _is_q_vol else 1.0
             if _is_q_vol and _vol_ann_factor == 4.0:
                 # 季度销量年化处理（仅当单位是物理量而非“家/店”等时点存量）
-                if any(w in _vol_u_s for w in ("吨", "条", "件", "台", "头", "辆", "P", "GW", "Wh", "公斤")):
+                if any(w in vol_u_s for w in ("吨", "条", "件", "台", "头", "辆", "P", "GW", "Wh", "公斤")):
                     for kk in ("low", "base", "high"):
                         if _f(vol_v.get(kk)) is not None:
                             vol_v[kk] = round(float(vol_v[kk]) * 4.0, 4)
@@ -1751,6 +1751,7 @@ def _unit_equiv_ratio(ev_unit: str, var_unit: str):
     """计算把 ev_unit 数值转换为 var_unit 数值所需的乘数（如 ev='38000 P', var='万P' → 返回 0.0001，得 3.8 万P）。
     无法确认属于同一量纲族且已知前缀时返回 None（不冒险换算）。
     """
+    from .formula_engine import money_unit_to_yi_factor
     u1 = str(ev_unit or "").replace(" ", "")
     u2 = str(var_unit or "").replace(" ", "")
     if not u1 or not u2 or u1 == u2:

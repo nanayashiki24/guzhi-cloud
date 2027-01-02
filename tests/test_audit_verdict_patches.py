@@ -137,3 +137,15 @@ def test_p1_3_redflag_labels_are_chinese_not_metric_truncation():
         got = _redflag_label(code, "some_metric_name")
         assert got == label and got.startswith("排雷：")
         assert "_" not in got and got == got.upper().replace("ROE", "ROE") and "ROE" in got or not any(c.isascii() and c.islower() for c in got), got
+
+
+def test_deconstructor_undefined_name_regressions():
+    # 回归：_unit_equiv_ratio 必须自带 money_unit_to_yi_factor 导入（全池 000811/000581 NameError）
+    from valuation_expert.deconstructor import _unit_equiv_ratio
+    r = _unit_equiv_ratio("万元", "元")
+    assert r is not None and r > 0
+    # 回归：T1 季度销量年化分支变量名为 vol_u_s，不得出现 _vol_u_s（全池 000893 NameError）
+    import inspect
+    import valuation_expert.deconstructor as _dc
+    src = inspect.getsource(_dc.resolve_assumptions)
+    assert "_vol_u_s" not in src and "vol_u_s" in src
